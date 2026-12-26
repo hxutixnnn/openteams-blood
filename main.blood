@@ -97,6 +97,10 @@ enum Msg {
     ToggleMsgActions(u64)
     SetThreadReplyTarget(Option<u64>)
     ToggleSidebar
+    ToggleTheme
+    ToggleFilterBar
+    ToggleSection(u8)
+    ShowConversation
     PreviewTick
     GifTick
     CustomEmojiTick
@@ -152,6 +156,12 @@ struct State {
     expanded_actions_msg_id: Option<u64> = .None
     thread_reply_target_id: Option<u64> = .None
     sidebar_visible: bool = true
+    dark_mode: bool = true
+    filter_bar_open: bool = false
+    collapsed_pinned: bool = false
+    collapsed_chats: bool = false
+    collapsed_channels: bool = false
+    now_ms: i64 = 0
     action_sync: actions.ActionSync = actions.ActionSync {}
     sched_sync: schedule.ScheduleSync = schedule.ScheduleSync {}
     scheduled_drafts: Vec<schedule.Draft> = Vec.with_capacity<schedule.Draft>(0)
@@ -264,12 +274,57 @@ fn sync_dock_badge(s: State) needs { auth.MacNative } {
     }
 }
 
+@derive(Copy, std.Json)
+struct UiPrefs {
+    dark_mode: bool = true
+}
+
+fn ui_prefs_path() -> Option<str> needs { std.sys.Env } {
+    let override_dir = std.sys.Env.var("OPENTEAMS_BLOOD_CACHE_DIR") ?? ""
+    if !override_dir.is_empty() {
+        return .Some(std.path.join(override_dir, "ui_prefs.json"))
+    }
+    let .Some(home) = std.sys.Env.var("HOME") else { return .None }
+    if home.is_empty() { return .None }
+    .Some(std.path.join(home, "Library/Application Support/OpenTeamsBlood/ui_prefs.json"))
+}
+
+fn load_dark_mode() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let .Some(path) = ui_prefs_path() else { return true }
+    try {
+        let text = std.sys.Fs.read_text(path)?
+        let prefs = std.json.decode<UiPrefs>(text)?
+        prefs.dark_mode
+    } catch {
+        std.sys.IoError { .. } => true
+        std.Malformed { .. } => true
+        std.json.Bad { .. } => true
+    }
+}
+
+fn save_dark_mode(dark: bool) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let .Some(path) = ui_prefs_path() else { return false }
+    let parent = std.path.parent(path) ?? ""
+    try {
+        if !parent.is_empty() {
+            std.sys.Fs.make_dir_all(parent)?
+        }
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode(UiPrefs { dark_mode: dark })))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
 fn room_matches(r: teams.Room, filter_tab: u64, query: str) -> bool {
     if filter_tab == 1 && r.unread == 0 { return false }
+    if filter_tab == 2 && r.kind != .Direct { return false }
+    if filter_tab == 3 && r.kind != .Channel { return false }
     let q = query.trim()
     if q.is_empty() { return true }
     if r.title.contains(q) { return true }
     if r.topic.contains(q) { return true }
+    if r.preview.contains(q) { return true }
     false
 }
 
@@ -511,34 +566,88 @@ fn start_presence_batch(mut s: State, sess: auth.TeamsSession) -> bool needs { a
     started
 }
 
-fn draw_room_row(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme, i: u64, title_font: ui.StyleId, key_prefix: str) {
+fn draw_room_row(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme, i: u64, key_prefix: str) {
     let is_sel = i == s.selected_room
+    let room = s.rooms[i]
     let row_bg = if is_sel { t.bg_selected } else { ui.Color.clear() }
     let row_st = v.style(ui.Style {
-        radius: 7.0
-        corners: .Squircle
+        radius: 6.0
+        corners: .Rounded
         bg: .Some(row_bg)
         hover_bg: .Some(if is_sel { t.bg_selected } else { t.bg_hover })
-        pad: ui.Insets.xy(8.0, 6.0)
+        border_w: if is_sel { 1.0 } else { 0.0 }
+        border: .Some(t.border_hairline)
+        pad: ui.Insets.xy(10.0, 8.0)
     })
-    let av_bg = ui.Color.from_rgb(s.rooms[i].avatar_rgb, 1.0)
-    v.row("${key_prefix}_${i}", ui.Box { align: .Center, gap: 7.0, style: row_st }) { mut v =>
+    let title_st = v.style(ui.Style {
+        font: ui.Font.sized(13.5, if room.unread > 0 { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+        color: .Some(t.text_primary)
+    })
+    let time_st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+        color: .Some(t.text_muted)
+    })
+    let prev_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+        color: .Some(if room.unread > 0 { t.text_secondary } else { t.text_muted })
+    })
+    let draft_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+        color: .Some(t.status_danger_text)
+    })
+    let unread_dot_st = v.style(ui.Style {
+        radius: 4.0
+        corners: .Circle
+        bg: .Some(t.accent)
+    })
+    let av_bg = ui.Color.from_rgb(room.avatar_rgb, 1.0)
+    let av_shape = if room.kind == .Channel { ui.kit.AvatarShape.Rounded } else { ui.kit.AvatarShape.Circle }
+    let ts_label = if room.last_arrival_ms > 0 { teams.format_time_label(room.last_arrival_ms) } else { "" }
+    let has_draft = !room.draft.trim().is_empty() && !is_sel
+
+    v.row("${key_prefix}_${i}", ui.Box { align: .Center, gap: 10.0, style: row_st }) { mut v =>
         v.on_click(.SelectRoom(i))
-        ui.kit.avatar_initials(mut v, "${key_prefix}_av_${i}", s.rooms[i].initials, 22.0, av_bg, t.white, .Circle)
-        if !s.rooms[i].availability.is_empty() {
-            draw_presence_dot(mut v, t, "${key_prefix}_pd_${i}", s.rooms[i].availability)
+        ui.kit.avatar_initials(mut v, "${key_prefix}_av_${i}", room.initials, 32.0, av_bg, t.white, av_shape)
+        v.col("${key_prefix}_col_${i}", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            v.row("${key_prefix}_l1_${i}", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
+                if room.kind == .Direct && !room.availability.is_empty() {
+                    ui_theme.presence_dot(mut v, t, "${key_prefix}_pd_${i}", room.availability)
+                }
+                v.text("${key_prefix}_t_${i}", short_line(room.title, 22u64), title_st)
+                v.space()
+                if !ts_label.is_empty() {
+                    v.text("${key_prefix}_ts_${i}", ts_label, time_st)
+                }
+                if room.muted {
+                    v.system_symbol("${key_prefix}_m_${i}", "bell.slash", 12.0, 11.0, 1u8, ui.IconTint.Color { color: t.text_muted })
+                }
+                if room.unread > 0 {
+                    v.row("${key_prefix}_ud_${i}", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: unread_dot_st }) { mut _v => () }
+                }
+            }
+            if has_draft {
+                v.text("${key_prefix}_d_${i}", "Draft: ${short_line(room.draft, 26u64)}", draft_st)
+            } else {
+                let sub_txt = if !room.preview.is_empty() { room.preview.clone() } else { room.topic.clone() }
+                v.text("${key_prefix}_p_${i}", short_line(sub_txt, 30u64), prev_st)
+            }
         }
-        v.text("${key_prefix}_t_${i}", short_line(s.rooms[i].title, 20u64), title_font)
+    }
+}
+
+fn draw_section_hdr(mut v: ui.View<Msg>, t: ui_theme.AppTheme, key: str, title: str, collapsed: bool, sec_id: u8) {
+    let hdr_st = v.style(ui.Style {
+        radius: 4.0
+        hover_bg: .Some(t.bg_hover)
+        pad: ui.Insets.xy(6.0, 4.0)
+    })
+    let sec_font = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(t.text_muted) })
+    v.row(key, ui.Box { align: .Center, gap: 4.0, style: hdr_st }) { mut v =>
+        v.on_click(.ToggleSection(sec_id))
+        let chev = if collapsed { "chevron.right" } else { "chevron.down" }
+        v.system_symbol("${key}_cv", chev, 12.0, 10.0, 1u8, ui.IconTint.Color { color: t.text_muted })
+        v.text("${key}_lbl", title, sec_font)
         v.space()
-        if s.rooms[i].muted {
-            ui_theme.chip(mut v, t, "${key_prefix}_m_${i}", "Muted", .Neutral)
-        }
-        if !s.rooms[i].draft.trim().is_empty() && !is_sel {
-            ui_theme.chip(mut v, t, "${key_prefix}_d_${i}", "Draft", .Warn)
-        }
-        if s.rooms[i].unread > 0 {
-            ui_theme.count_pill(mut v, t, "${key_prefix}_u_${i}", "${s.rooms[i].unread}", true)
-        }
     }
 }
 
@@ -551,19 +660,19 @@ fn draw_pinned_group(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
         false
     }
     if !any { return }
-    let sec_font = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), color: .Some(t.text_muted) })
-    let title_font = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(t.text_primary) })
     v.col("pin_grp", ui.Box { gap: 2.0 }) { mut v =>
-        v.text("pin_hdr", "PINNED", sec_font)
-        for i in 0..s.rooms.len() {
-            if s.rooms[i].pinned && room_matches(s.rooms[i], s.filter_tab, s.search.value) {
-                draw_room_row(s, mut v, t, i, title_font, "pin")
+        draw_section_hdr(mut v, t, "pin_hdr", "Pinned", s.collapsed_pinned, 0u8)
+        if !s.collapsed_pinned {
+            for i in 0..s.rooms.len() {
+                if s.rooms[i].pinned && room_matches(s.rooms[i], s.filter_tab, s.search.value) {
+                    draw_room_row(s, mut v, t, i, "pin")
+                }
             }
         }
     }
 }
 
-fn draw_room_group(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme, kind: teams.RoomKind, section_title: str, key_prefix: str) {
+fn draw_room_group(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme, kind: teams.RoomKind, section_title: str, key_prefix: str, collapsed: bool, sec_id: u8) {
     let any = for i in 0..s.rooms.len() {
         if !s.rooms[i].pinned && s.rooms[i].kind == kind && room_matches(s.rooms[i], s.filter_tab, s.search.value) {
             break true
@@ -572,121 +681,124 @@ fn draw_room_group(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme, kind: te
         false
     }
     if !any { return }
-    let sec_font = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), color: .Some(t.text_muted) })
-    let title_font = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(t.text_primary) })
     v.col("${key_prefix}_grp", ui.Box { gap: 2.0 }) { mut v =>
-        v.text("${key_prefix}_hdr", section_title, sec_font)
-        for i in 0..s.rooms.len() {
-            if !s.rooms[i].pinned && s.rooms[i].kind == kind && room_matches(s.rooms[i], s.filter_tab, s.search.value) {
-                draw_room_row(s, mut v, t, i, title_font, key_prefix)
+        draw_section_hdr(mut v, t, "${key_prefix}_hdr", section_title, collapsed, sec_id)
+        if !collapsed {
+            for i in 0..s.rooms.len() {
+                if !s.rooms[i].pinned && s.rooms[i].kind == kind && room_matches(s.rooms[i], s.filter_tab, s.search.value) {
+                    draw_room_row(s, mut v, t, i, key_prefix)
+                }
             }
+        }
+    }
+}
+
+fn draw_top_bar(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
+    let bar_st = v.style(ui.Style {
+        bg: .Some(t.bg_titlebar)
+        pad: ui.Insets.xy(12.0, 0.0)
+    })
+    let brand_st = v.style(ui.Style {
+        font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD)
+        color: .Some(t.text_primary)
+    })
+    let search_pill_st = v.style(ui.Style {
+        bg: .Some(t.bg_input)
+        hover_bg: .Some(t.bg_hover)
+        border_w: 1.0
+        border: .Some(t.border_hairline)
+        hover_border: .Some(t.border_strong)
+        radius: 6.0
+        corners: .Rounded
+        pad: ui.Insets.xy(10.0, 0.0)
+    })
+    let search_txt_st = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+        color: .Some(t.text_muted)
+    })
+    let prof_btn_st = v.style(ui.Style {
+        bg: .Some(if s.status_panel_open { t.accent_soft } else { ui.Color.clear() })
+        hover_bg: .Some(t.bg_hover)
+        radius: 16.0
+        corners: .Capsule
+        pad: ui.Insets.xy(4.0, 2.0)
+    })
+    let is_unauth = s.auth_ctrl.tier == .SignedOut
+    let prof_initials = if is_unauth { "?" } else { teams.initials_for(s.auth_ctrl.account_label) }
+    let prof_bg = if is_unauth { t.status_offline } else { t.accent }
+    let prof_avail = if is_unauth { "Offline" } else { s.own_availability }
+
+    v.row("top_bar", ui.Box { w: .Fill, h: .Fixed(48.0), align: .Center, gap: 10.0, style: bar_st }) { mut v =>
+        ui_theme.icon_btn(mut v, t, "toggle_sb_top", "sidebar.left", !s.sidebar_visible, .ToggleSidebar)
+        v.system_symbol("brand_ic", "bubble.left.and.bubble.right.fill", 18.0, 14.0, 1u8, ui.IconTint.Color { color: t.accent })
+        v.text("brand_lbl", "OpenTeams", brand_st)
+        v.space()
+        v.row("top_search_pill", ui.Box { w: .Fixed(420.0), h: .Fixed(30.0), align: .Center, gap: 8.0, style: search_pill_st }) { mut v =>
+            v.on_click(.ToggleSearchPanel)
+            v.system_symbol("top_search_ic", "magnifyingglass", 14.0, 12.5, 1u8, ui.IconTint.Color { color: t.text_muted })
+            v.text("top_search_lbl", "Search (⌘K)", search_txt_st)
+            v.space()
+        }
+        v.space()
+        let theme_ic = if s.dark_mode { "sun.max" } else { "moon" }
+        ui_theme.icon_btn(mut v, t, "theme_toggle_btn", theme_ic, false, .ToggleTheme)
+        v.row("top_prof_btn", ui.Box { align: .Center, gap: 4.0, style: prof_btn_st }) { mut v =>
+            v.on_click(.ToggleStatusPanel)
+            ui.kit.avatar_initials(mut v, "top_prof_av", prof_initials, 26.0, prof_bg, t.white, .Circle)
+            ui_theme.presence_dot(mut v, t, "top_prof_pd", prof_avail)
         }
     }
 }
 
 fn draw_sidebar(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
     let sidebar_bg = v.style(ui.Style { bg: .Some(t.bg_sidebar) })
-    let pad_top = v.style(ui.Style { pad: ui.Insets.xy(12.0, 10.0) })
-    let pad_list = v.style(ui.Style { pad: ui.Insets.xy(8.0, 8.0) })
-    let pad_dock = v.style(ui.Style { pad: ui.Insets.xy(8.0, 6.0) })
-    let pad_foot = v.style(ui.Style { pad: ui.Insets.xy(10.0, 8.0) })
-    let sess_card_st = v.style(ui.Style {
-        radius: 8.0
-        corners: .Squircle
-        bg: .Some(t.bg_elevated)
-        pad: ui.Insets.all(8.0)
-    })
-    let brand_font = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(t.text_primary) })
-    let acct_font = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(t.text_primary) })
-    let sub_font = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(t.text_muted) })
+    let hdr_st = v.style(ui.Style { pad: ui.Insets.xy(14.0, 0.0) })
+    let filter_input_pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 4.0) })
+    let pill_pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 6.0) })
+    let pad_list = v.style(ui.Style { pad: ui.Insets.xy(8.0, 6.0) })
+    let title_st = v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_BOLD), color: .Some(t.text_primary) })
+    let sub_font = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.text_muted) })
     let unread_total = total_unread(s)
-    let is_unauth = s.auth_ctrl.tier == .SignedOut
-    let mode_label = match s.auth_ctrl.tier {
-        .Live => "Live"
-        .SignedOut => "Signed out"
-        _ => "Connecting"
-    }
 
-    v.col("sidebar", ui.Box { w: .Fixed(264.0), h: .Fill, style: sidebar_bg }) { mut v =>
-        v.col("sb_top", ui.Box { gap: 8.0, style: pad_top }) { mut v =>
-            v.row("brand_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                v.text("brand", "OpenTeams", brand_font)
-                ui_theme.chip(mut v, t, "mode_chip", mode_label, tier_badge_tone(s.auth_ctrl.tier))
-                if s.rt_connected {
-                    ui_theme.chip(mut v, t, "ws_live_chip", "WS", .Ok)
-                }
-                v.space()
-                let s_var = if s.search_panel_open && s.search_tab == 0 { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Ghost }
-                ui_theme.btn(mut v, t, "open_search_btn", "⌘K", ui_theme.BtnSpec { variant: s_var, size: .Xs }, .ToggleSearchPanel)
-                let nc_var = if s.search_panel_open && s.search_tab == 1 { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Ghost }
-                ui_theme.btn(mut v, t, "new_chat_btn", "+", ui_theme.BtnSpec { variant: nc_var, size: .Xs }, .OpenNewChat)
+    v.col("sidebar", ui.Box { w: .Fixed(304.0), h: .Fill, style: sidebar_bg }) { mut v =>
+        v.row("sb_hdr", ui.Box { h: .Fixed(48.0), align: .Center, gap: 4.0, style: hdr_st }) { mut v =>
+            v.text("sb_title", "Chat", title_st)
+            v.space()
+            ui_theme.icon_btn(mut v, t, "sb_filter_btn", "line.3.horizontal.decrease", s.filter_bar_open || !s.search.value.is_empty(), .ToggleFilterBar)
+            ui_theme.icon_btn(mut v, t, "sb_new_chat_btn", "square.and.pencil", s.search_panel_open && s.search_tab == 1, .OpenNewChat)
+        }
+        if s.filter_bar_open || !s.search.value.is_empty() {
+            v.col("sb_filter_wrap", ui.Box { style: filter_input_pad }) { mut v =>
+                ui_theme.input_field(mut v, t, "search_field", "Filter by name", s.search) { move ch => .SearchChange(move ch) }
             }
-            ui_theme.input_field(mut v, t, "search_field", "Filter rooms", s.search) { move ch => .SearchChange(move ch) }
-            v.row("filter_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                v.col("filter_seg_w", ui.Box { w: .Fill }) { mut v =>
-                    ui_theme.segmented_two(mut v, t, "filter_seg", ui_theme.SegPair { left_label: "All", right_label: "Unread", active: s.filter_tab }, .SetFilter(0u64), .SetFilter(1u64))
-                }
-                if unread_total > 0 {
-                    ui_theme.btn(mut v, t, "mark_all_read", "Read all", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .MarkAllRead)
-                }
+        }
+        v.row("sb_pills", ui.Box { align: .Center, gap: 6.0, style: pill_pad }) { mut v =>
+            ui_theme.filter_pill(mut v, t, "fp_unread", "Unread", s.filter_tab == 1, .SetFilter(if s.filter_tab == 1 { 0u64 } else { 1u64 }))
+            ui_theme.filter_pill(mut v, t, "fp_chats", "Chats", s.filter_tab == 2, .SetFilter(if s.filter_tab == 2 { 0u64 } else { 2u64 }))
+            ui_theme.filter_pill(mut v, t, "fp_chans", "Channels", s.filter_tab == 3, .SetFilter(if s.filter_tab == 3 { 0u64 } else { 3u64 }))
+            v.space()
+            if unread_total > 0 {
+                ui_theme.icon_btn_xs(mut v, t, "mark_all_read", "checkmark.circle", false, .MarkAllRead)
             }
         }
         ui_theme.hairline_h(mut v, t, "sb_top_div")
 
-        v.scroll("room_list", ui.Box { h: .Fill, gap: 10.0, style: pad_list }) { mut v =>
+        v.scroll("room_list", ui.Box { h: .Fill, gap: 8.0, style: pad_list }) { mut v =>
             if s.rooms.is_empty() {
                 let empty_sb = if s.auth_ctrl.tier == .SignedOut {
-                    "Sign in to load chats"
+                    "Sign in to see your chats and channels"
                 } else if s.auth_ctrl.tier != .Live || s.sync.chats_in_flight {
                     "Loading chats..."
                 } else {
                     "No conversations yet"
                 }
-                v.row("sb_empty_row", ui.Box { align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(8.0, 10.0) }) }) { mut v =>
+                v.col("sb_empty_box", ui.Box { align: .Start, style: v.style(ui.Style { pad: ui.Insets.xy(10.0, 12.0) }) }) { mut v =>
                     v.text("sb_empty_lbl", empty_sb, sub_font)
                 }
             } else {
                 draw_pinned_group(s, mut v, t)
-                draw_room_group(s, mut v, t, .Channel, "CHANNELS", "ch")
-                draw_room_group(s, mut v, t, .Direct, "DIRECT MESSAGES", "dm")
-            }
-        }
-
-        ui_theme.hairline_h(mut v, t, "sb_dock_div")
-        v.row("side_dock", ui.Box { align: .Center, gap: 2.0, justify: .SpaceBetween, style: pad_dock }) { mut v =>
-            let sv_var = if s.saved_panel_open { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Ghost }
-            ui_theme.btn(mut v, t, "saved_btn", "Saved", ui_theme.BtnSpec { variant: sv_var, size: .Xs }, .ToggleSavedPanel)
-            let sc_var = if s.schedule_panel_open { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Ghost }
-            ui_theme.btn(mut v, t, "sched_btn", "Later", ui_theme.BtnSpec { variant: sc_var, size: .Xs }, .ToggleSchedulePanel)
-            let ppl_var = if s.people_panel_open { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Ghost }
-            ui_theme.btn(mut v, t, "people_btn", "People", ui_theme.BtnSpec { variant: ppl_var, size: .Xs }, .TogglePeoplePanel)
-            let mt_var = if s.meetings_panel_open { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Ghost }
-            ui_theme.btn(mut v, t, "meet_btn", "Meet", ui_theme.BtnSpec { variant: mt_var, size: .Xs }, .ToggleMeetingsPanel)
-            let tb_var = if s.tabs_panel_open { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Ghost }
-            ui_theme.btn(mut v, t, "tabs_btn", "Tabs", ui_theme.BtnSpec { variant: tb_var, size: .Xs }, .ToggleTabsPanel)
-        }
-
-        v.col("sb_foot", ui.Box { style: pad_foot }) { mut v =>
-            v.col("sess_card", ui.Box { gap: 5.0, style: sess_card_st }) { mut v =>
-                v.row("sess_top_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                    draw_presence_dot(mut v, t, "own_pres_dot", if is_unauth { "Offline" } else { s.own_availability })
-                    v.text("sess_acct", short_line(s.auth_ctrl.account_label, 18u64), acct_font)
-                    v.space()
-                    let st_var = if s.status_panel_open { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Ghost }
-                    ui_theme.btn(mut v, t, "own_status_btn", "Status", ui_theme.BtnSpec { variant: st_var, size: .Xs }, .ToggleStatusPanel)
-                }
-                v.row("sess_act_row", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
-                    let sess_text = short_line(s.auth_ctrl.status_detail, 24u64)
-                    v.text("sess_detail", sess_text, sub_font)
-                    v.space()
-                    if is_unauth {
-                        ui_theme.btn(mut v, t, "sess_signin", "Sign in", ui_theme.BtnSpec { variant: .Primary, size: .Xs }, .SignIn)
-                        ui_theme.btn(mut v, t, "sess_refresh", "Sync", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .RefreshSession)
-                    } else {
-                        ui_theme.btn(mut v, t, "sess_refresh", "Sync", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .RefreshSession)
-                        ui_theme.btn(mut v, t, "sess_signout", "Out", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .SignOut)
-                    }
-                }
+                draw_room_group(s, mut v, t, .Direct, "Chats", "dm", s.collapsed_chats, 1u8)
+                draw_room_group(s, mut v, t, .Channel, "Channels", "ch", s.collapsed_channels, 2u8)
             }
         }
     }
@@ -760,17 +872,33 @@ fn draw_status_panel(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
     let panel_st = ui_theme.panel_style(mut v, t)
     let label_font = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(t.text_primary) })
     let sub_font = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.text_muted) })
-    v.col("status_panel", ui.Box { gap: 8.0, style: panel_st }) { mut v =>
-        v.row("stp_hdr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            draw_presence_dot(mut v, t, "stp_dot", s.own_availability)
-            v.text("stp_title", "Your status", label_font)
-            if !s.own_status_note.is_empty() {
-                v.text("stp_cur_note", s.own_status_note, sub_font)
+    let is_unauth = s.auth_ctrl.tier == .SignedOut
+    let prof_initials = if is_unauth { "?" } else { teams.initials_for(s.auth_ctrl.account_label) }
+    let prof_bg = if is_unauth { t.status_offline } else { t.accent }
+    let prof_avail = if is_unauth { "Offline" } else { s.own_availability }
+
+    v.col("status_panel", ui.Box { gap: 10.0, style: panel_st }) { mut v =>
+        v.row("stp_hdr", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            ui.kit.avatar_initials(mut v, "stp_av", prof_initials, 34.0, prof_bg, t.white, .Circle)
+            v.col("stp_acct_col", ui.Box { gap: 1.0 }) { mut v =>
+                v.row("stp_name_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                    v.text("stp_title", short_line(s.auth_ctrl.account_label, 28u64), label_font)
+                    ui_theme.presence_dot(mut v, t, "stp_dot", prof_avail)
+                    ui_theme.chip(mut v, t, "stp_tier", auth.tier_name(s.auth_ctrl.tier), tier_badge_tone(s.auth_ctrl.tier))
+                }
+                v.text("stp_detail", short_line(s.auth_ctrl.status_detail, 42u64), sub_font)
             }
             v.space()
-            ui_theme.kbd_hint(mut v, t, "stp_esc", "Esc")
-            ui_theme.btn(mut v, t, "stp_close", "Close", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .ToggleStatusPanel)
+            if is_unauth {
+                ui_theme.btn(mut v, t, "stp_signin", "Sign in", ui_theme.BtnSpec { variant: .Primary, size: .Sm }, .SignIn)
+                ui_theme.btn(mut v, t, "stp_sync", "Sync", ui_theme.BtnSpec { variant: .Secondary, size: .Sm }, .RefreshSession)
+            } else {
+                ui_theme.btn(mut v, t, "stp_sync", "Sync", ui_theme.BtnSpec { variant: .Secondary, size: .Sm }, .RefreshSession)
+                ui_theme.btn(mut v, t, "stp_out", "Sign out", ui_theme.BtnSpec { variant: .Ghost, size: .Sm }, .SignOut)
+            }
+            ui_theme.icon_btn_xs(mut v, t, "stp_close", "xmark", false, .ToggleStatusPanel)
         }
+        ui_theme.hairline_h(mut v, t, "stp_div1")
         v.row("stp_choices", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
             let avail_list = ["Available", "Busy", "DoNotDisturb", "Away", "Offline"]
             for k in 0..5u64 {
@@ -778,13 +906,13 @@ fn draw_status_panel(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
                 let active = s.own_availability == opt
                 let av_var = if active { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Secondary }
                 let lbl = if opt == "DoNotDisturb" { "DND" } else { opt.clone() }
-                ui_theme.btn(mut v, t, "stp_av_${k}", lbl, ui_theme.BtnSpec { variant: av_var, size: .Sm }, .SetOwnAvailability(move opt))
+                ui_theme.btn(mut v, t, "stp_av_${k}", lbl, ui_theme.BtnSpec { variant: av_var, size: .Xs }, .SetOwnAvailability(move opt))
             }
         }
         v.row("stp_note_row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
             v.col("stp_note_w", ui.Box { w: .Fill }) { mut v =>
                 v.key(ui.KeyIn.Enter, ui.Mods {}, .SaveOwnStatusNote)
-                ui_theme.input_field(mut v, t, "stp_note_field", "Set a status note", s.status_note_field) { move ch => .StatusNoteChange(move ch) }
+                ui_theme.input_field(mut v, t, "stp_note_field", "Set status message", s.status_note_field) { move ch => .StatusNoteChange(move ch) }
             }
             ui_theme.btn(mut v, t, "stp_save", "Save", ui_theme.BtnSpec { variant: .Primary, size: .Sm }, .SaveOwnStatusNote)
         }
@@ -797,6 +925,24 @@ fn draw_status_panel(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
             let to_v = if s.work_location == .Some(.TimeOff) { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Secondary }
             ui_theme.btn(mut v, t, "stp_loc_to", "Time off", ui_theme.BtnSpec { variant: to_v, size: .Xs }, .SetWorkLocation(.TimeOff))
             ui_theme.btn(mut v, t, "stp_loc_clr", "Clear", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .ClearWorkLocation)
+        }
+        ui_theme.hairline_h(mut v, t, "stp_div2")
+        v.row("stp_foot", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            let saved_st = v.style(ui.Style { bg: .Some(t.bg_sidebar), hover_bg: .Some(t.bg_hover), radius: 6.0, pad: ui.Insets.xy(10.0, 5.0) })
+            v.row("stp_saved_btn", ui.Box { align: .Center, gap: 6.0, style: saved_st }) { mut v =>
+                v.on_click(.ToggleSavedPanel)
+                v.system_symbol("stp_sv_ic", "bookmark", 14.0, 12.0, 1u8, ui.IconTint.Color { color: t.text_secondary })
+                v.text("stp_sv_lbl", "Saved", sub_font)
+            }
+            v.row("stp_theme_btn", ui.Box { align: .Center, gap: 6.0, style: saved_st }) { mut v =>
+                v.on_click(.ToggleTheme)
+                let t_ic = if s.dark_mode { "sun.max" } else { "moon" }
+                let t_lbl = if s.dark_mode { "Switch to Light" } else { "Switch to Dark" }
+                v.system_symbol("stp_th_ic", t_ic, 14.0, 12.0, 1u8, ui.IconTint.Color { color: t.text_secondary })
+                v.text("stp_th_lbl", t_lbl, sub_font)
+            }
+            v.space()
+            ui_theme.kbd_hint(mut v, t, "stp_esc", "Esc")
         }
     }
 }
@@ -1072,6 +1218,7 @@ fn draw_manage_panel(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
             ui_theme.btn(mut v, t, "mg_ren_btn", "Rename", ui_theme.BtnSpec { variant: .Primary, size: .Sm }, .ConfirmRenameGroup)
         }
         v.row("mg_acts", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            ui_theme.btn(mut v, t, "mg_unread", "Mark unread", ui_theme.BtnSpec { variant: .Secondary, size: .Sm }, .MarkUnread)
             ui_theme.btn(mut v, t, "mg_leave", "Leave", ui_theme.BtnSpec { variant: .Secondary, size: .Sm }, .LeaveGroup)
             ui_theme.btn(mut v, t, "mg_delete", "Delete chat", ui_theme.BtnSpec { variant: .Danger, size: .Sm }, .DeleteCurrentChat)
             v.space()
@@ -1221,12 +1368,256 @@ fn draw_reaction_chip(mut v: ui.View<Msg>, t: ui_theme.AppTheme, m: teams.Messag
     ui_theme.btn(mut v, t, "react_${key}_${m.id}", lbl, ui_theme.BtnSpec { variant: r_var, size: .Xs, radius: 9.0 }, .React(m.id, key.clone()))
 }
 
+fn draw_panel_overlay(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
+    v.col("panel_slot", ui.Box { style: v.style(ui.Style { pad: ui.Insets.xy(16.0, 8.0) }) }) { mut v =>
+        if s.status_panel_open {
+            draw_status_panel(s, mut v, t)
+        } else if s.search_panel_open {
+            draw_search_panel(s, mut v, t)
+        } else if s.saved_panel_open {
+            draw_saved_panel(s, mut v, t)
+        } else if s.schedule_panel_open {
+            draw_schedule_panel(s, mut v, t)
+        } else if s.manage_panel_open {
+            draw_manage_panel(s, mut v, t)
+        } else if s.people_panel_open {
+            draw_people_panel(s, mut v, t)
+        } else if s.meetings_panel_open {
+            draw_meetings_panel(s, mut v, t)
+        } else if s.tabs_panel_open {
+            draw_tabs_panel(s, mut v, t)
+        } else if s.gif_panel_open {
+            draw_gif_panel(s, mut v, t)
+        } else if s.file_preview_panel_open {
+            draw_file_preview_panel(s, mut v, t)
+        } else if s.forward_msg_id.is_some() {
+            draw_forward_panel(s, mut v, t)
+        }
+    }
+}
+
+fn draw_msg_action_strip(mut v: ui.View<Msg>, t: ui_theme.AppTheme, m: teams.Message) {
+    let act_strip_st = v.style(ui.Style {
+        bg: .Some(t.bg_elevated)
+        border_w: 1.0
+        border: .Some(t.border_hairline)
+        radius: 6.0
+        corners: .Rounded
+        pad: ui.Insets.xy(6.0, 3.0)
+        fade_enter: true
+    })
+    v.row("act_strip_${m.id}", ui.Box { align: .Center, gap: 2.0, style: act_strip_st }) { mut v =>
+        ui_theme.icon_btn_xs(mut v, t, "pin_m_${m.id}", if m.pinned { "pin.fill" } else { "pin" }, m.pinned, .TogglePinMessage(m.id))
+        ui_theme.icon_btn_xs(mut v, t, "save_m_${m.id}", if m.saved { "bookmark.fill" } else { "bookmark" }, m.saved, .ToggleSaveMessage(m.id))
+        ui_theme.icon_btn_xs(mut v, t, "copy_${m.id}", "link", false, .CopyMsgLink(m.id))
+        ui_theme.icon_btn_xs(mut v, t, "fwd_${m.id}", "arrowshape.turn.up.right", false, .OpenForward(m.id))
+        ui_theme.icon_btn_xs(mut v, t, "tr_${m.id}", "globe", !m.translated_body.is_empty(), .TranslateMsg(m.id))
+        ui_theme.icon_btn_xs(mut v, t, "rem_${m.id}", if m.reminder_due_ms > 0 { "bell.fill" } else { "bell" }, m.reminder_due_ms > 0, .ToggleReminder(m.id))
+        if m.from_me {
+            ui_theme.icon_btn_xs(mut v, t, "edit_${m.id}", "pencil", false, .StartEdit(m.id))
+            ui_theme.icon_btn_tone(mut v, t, "del_${m.id}", "trash", .Danger, .DeleteMsg(m.id))
+        }
+    }
+}
+
+fn draw_msg_body(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme, m: teams.Message, is_editing: bool) {
+    let sub_font = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.text_muted) })
+    let body_font = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_REGULAR), color: .Some(t.text_primary) })
+    let muted_body_font = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(t.text_muted) })
+    let time_font = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(t.text_muted) })
+    let tr_box_st = v.style(ui.Style {
+        bg: .Some(t.bg_elevated)
+        radius: 6.0
+        corners: .Rounded
+        pad: ui.Insets.xy(10.0, 6.0)
+    })
+    if is_editing {
+        v.row("edit_row_${m.id}", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            v.col("edit_wrap_${m.id}", ui.Box { w: .Fill }) { mut v =>
+                ui_theme.input_field(mut v, t, "edit_field_${m.id}", "Edit message", s.edit_field) { move ch => .EditFieldChange(move ch) }
+            }
+            ui_theme.btn(mut v, t, "edit_save_${m.id}", "Save", ui_theme.BtnSpec { variant: .Primary, size: .Xs }, .CommitEdit)
+            ui_theme.btn(mut v, t, "edit_cancel_${m.id}", "Cancel", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .CancelEdit)
+        }
+        return
+    }
+    if m.deleted {
+        v.text("mb_${m.id}", m.body, muted_body_font)
+        return
+    }
+    v.text("mb_${m.id}", m.body, body_font)
+    if !m.translated_body.is_empty() {
+        v.col("mtr_box_${m.id}", ui.Box { style: tr_box_st }) { mut v =>
+            v.text("mtr_${m.id}", "Translated (${m.translated_lang}): ${m.translated_body}", sub_font)
+        }
+    }
+    if m.link_preview is .Some(lp) && lp.enabled {
+        let lp_card_st = v.style(ui.Style {
+            bg: .Some(t.bg_elevated)
+            border_w: 1.0
+            border: .Some(t.border_hairline)
+            radius: 6.0
+            corners: .Rounded
+            pad: ui.Insets.xy(10.0, 8.0)
+        })
+        let lp_bar_st = v.style(ui.Style { bg: .Some(t.accent), radius: 2.0 })
+        let lp_title_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.text_primary) })
+        let lp_desc_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.text_secondary) })
+        v.row("lp_card_${m.id}", ui.Box { gap: 10.0, align: .Center, style: lp_card_st }) { mut v =>
+            v.col("lp_bar_${m.id}", ui.Box { w: .Fixed(3.0), h: .Fixed(44.0), style: lp_bar_st }) { mut _v => () }
+            v.col("lp_body_${m.id}", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                if !lp.title.is_empty() {
+                    v.text("lp_t_${m.id}", short_line(lp.title, 72u64), lp_title_st)
+                }
+                if !lp.description.is_empty() {
+                    v.text("lp_d_${m.id}", short_line(lp.description, 96u64), lp_desc_st)
+                }
+                v.row("lp_ftr_${m.id}", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    v.text("lp_u_${m.id}", short_line(lp.url, 52u64), time_font)
+                    v.space()
+                    ui_theme.btn(mut v, t, "lp_op_${m.id}", "Open", ui_theme.BtnSpec { variant: .Secondary, size: .Xs }, .OpenMsgUrl(lp.url.clone()))
+                }
+            }
+        }
+    } else if links.extract_first_url(m.body) is .Some(found_url) {
+        v.row("msg_url_${m.id}", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            ui_theme.btn(mut v, t, "url_open_${m.id}", "Open link", ui_theme.BtnSpec { variant: .Secondary, size: .Xs }, .OpenMsgUrl(found_url.clone()))
+            if preview.web_url(found_url) {
+                ui_theme.btn(mut v, t, "url_prev_${m.id}", "Preview", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .FetchMsgPreview(m.id, found_url.clone()))
+            }
+            v.text("url_lbl_${m.id}", short_line(found_url, 44u64), time_font)
+        }
+    }
+    if !m.file_attachments.is_empty() || !m.attachments.is_empty() {
+        v.row("msg_att_${m.id}", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            for fi in 0..m.file_attachments.len() {
+                let att = m.file_attachments[fi]
+                let fmsg = if files.is_previewable(att.name) {
+                    Msg.OpenFilePreview(att.name.clone(), att.url.clone())
+                } else if files.safe_url(att.url) {
+                    Msg.OpenMsgUrl(att.url.clone())
+                } else {
+                    Msg.OpenFilePreview(att.name.clone(), att.url.clone())
+                }
+                ui_theme.btn(mut v, t, "mfile_${m.id}_${fi}", short_line(att.name, 28u64), ui_theme.BtnSpec { variant: .Secondary, size: .Xs }, move fmsg)
+            }
+            for ai in 0..m.attachments.len() {
+                if !m.file_attachments.is_empty() && m.attachments[ai].starts_with("File: ") {
+                    continue
+                }
+                ui_theme.chip(mut v, t, "matt_${m.id}_${ai}", m.attachments[ai], .Neutral)
+            }
+        }
+    }
+}
+
+fn draw_msg_badges(mut v: ui.View<Msg>, t: ui_theme.AppTheme, room: teams.Room, m: teams.Message) {
+    let time_font = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(t.text_muted) })
+    if m.importance == 1u8 && !m.deleted {
+        ui_theme.chip(mut v, t, "mimp_${m.id}", "Important", .Warn)
+    } else if m.importance == 2u8 && !m.deleted {
+        ui_theme.chip(mut v, t, "mimp_${m.id}", "Urgent", .Danger)
+        if !m.from_me {
+            if m.urgent_acked {
+                v.text("mackd_${m.id}", "Acked", time_font)
+            } else {
+                ui_theme.btn(mut v, t, "mack_${m.id}", "Ack", ui_theme.BtnSpec { variant: .Danger, size: .Xs }, .AckUrgent(m.id))
+            }
+        }
+    }
+    if m.pinned && !m.deleted {
+        v.system_symbol("mpin_${m.id}", "pin.fill", 12.0, 10.5, 1u8, ui.IconTint.Color { color: t.accent_text })
+    }
+    if m.saved && !m.deleted {
+        v.system_symbol("msav_${m.id}", "bookmark.fill", 12.0, 10.5, 1u8, ui.IconTint.Color { color: t.text_muted })
+    }
+    if m.reminder_due_ms > 0 && !m.deleted {
+        v.system_symbol("mrem_${m.id}", "bell.fill", 12.0, 10.5, 1u8, ui.IconTint.Color { color: t.accent_text })
+    }
+    if m.edited && !m.deleted {
+        v.text("me_${m.id}", "Edited", time_font)
+    }
+    if m.delivery_state == 1u8 {
+        v.system_symbol("md_${m.id}", "clock", 12.0, 10.5, 1u8, ui.IconTint.Color { color: t.text_muted })
+    } else if m.delivery_state == 2u8 {
+        ui_theme.btn(mut v, t, "retry_${m.id}", "Retry", ui_theme.BtnSpec { variant: .Danger, size: .Xs }, .RetryFailed(m.id))
+    } else if m.from_me && !m.deleted && room.read_by_peer_ms > 0 && m.arrival_ms > 0 && m.arrival_ms <= room.read_by_peer_ms {
+        v.system_symbol("mseen_${m.id}", "eye", 12.0, 10.5, 1u8, ui.IconTint.Color { color: t.text_muted })
+    } else if m.from_me && !m.deleted {
+        v.system_symbol("msent_${m.id}", "checkmark.circle", 12.0, 10.5, 1u8, ui.IconTint.Color { color: t.text_muted })
+    }
+}
+
+priv fn draw_msg_reactions(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme, m: teams.Message, more_open: bool, show_thread_pill: bool) {
+    let any_react = for cr in 0..m.reactions.len() {
+        if m.reactions[cr].count > 0u64 { break true }
+    } else {
+        m.likes > 0u64
+    }
+    let reply_count = m.replies.len()
+    if any_react || more_open || (show_thread_pill && reply_count > 0u64) {
+        v.row("msg_ftr_${m.id}", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
+            let all_keys = emoji.reaction_keys()
+            for rk in 0..all_keys.len() {
+                let kstr = all_keys[rk].clone()
+                if reaction_count(m, kstr) > 0u64 {
+                    draw_reaction_chip(mut v, t, m, kstr)
+                }
+            }
+            for cr in 0..m.reactions.len() {
+                let r = m.reactions[cr]
+                if r.count > 0u64 && !is_builtin_reaction(r.key) {
+                    let r_var = if r.by_me { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Secondary }
+                    ui_theme.btn(mut v, t, "creact_${m.id}_${cr}", ":${r.key}: ${r.count}", ui_theme.BtnSpec { variant: r_var, size: .Xs, radius: 9.0 }, .React(m.id, r.key.clone()))
+                }
+            }
+            if show_thread_pill && reply_count > 0u64 {
+                let th_lbl = if reply_count == 1u64 { "1 reply" } else { "${reply_count} replies" }
+                ui_theme.btn(mut v, t, "th_pill_${m.id}", th_lbl, ui_theme.BtnSpec { variant: .SoftAccent, size: .Xs, radius: 9.0 }, .OpenThread(m.id))
+            }
+        }
+    }
+    if more_open {
+        let pick_st = v.style(ui.Style {
+            bg: .Some(t.bg_elevated)
+            border_w: 1.0
+            border: .Some(t.border_hairline)
+            radius: 8.0
+            corners: .Rounded
+            pad: ui.Insets.xy(6.0, 4.0)
+            fade_enter: true
+        })
+        v.col("react_pick_col_${m.id}", ui.Box { gap: 4.0, style: pick_st }) { mut v =>
+            v.row("react_pick_${m.id}", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+                let all_keys = emoji.reaction_keys()
+                for rk in 0..all_keys.len() {
+                    let kstr = all_keys[rk].clone()
+                    draw_reaction_chip(mut v, t, m, kstr)
+                }
+            }
+            if !s.custom_emojis.is_empty() {
+                let max_ce = if s.custom_emojis.len() > 6u64 { 6u64 } else { s.custom_emojis.len() }
+                v.row("creact_pick_${m.id}", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+                    for ci in 0..max_ce {
+                        let ce = s.custom_emojis[ci]
+                        ui_theme.btn(mut v, t, "ce_r_${m.id}_${ci}", ":${ce.display_name}:", ui_theme.BtnSpec { variant: .Secondary, size: .Xs, radius: 9.0 }, .ReactCustom(m.id, ci))
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
     let sub_font = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.text_muted) })
     let canvas_st = v.style(ui.Style { bg: .Some(t.bg_canvas) })
     if s.rooms.is_empty() || s.selected_room >= s.rooms.len() {
-        let hdr_st = v.style(ui.Style { bg: .Some(t.bg_sidebar), pad: ui.Insets.xy(18.0, 6.0) })
-        let e_title_st = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(t.text_primary) })
+        let icon_badge_st = v.style(ui.Style {
+            bg: .Some(t.accent_soft)
+            radius: 22.0
+            corners: .Circle
+        })
+        let e_title_st = v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_BOLD), color: .Some(t.text_primary) })
         let e_sub_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(t.text_muted) })
         let e_title = match s.auth_ctrl.tier {
             .SignedOut => "Sign in to Microsoft Teams"
@@ -1235,16 +1626,17 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
         }
         let e_sub = match s.auth_ctrl.tier {
             .SignedOut => "Connect your Microsoft account to load chats, channels, and reply threads."
-            .Live => "Use + or Cmd+K to start or find a conversation."
+            .Live => "Select the compose icon or press ⌘K to start a chat."
             _ => s.auth_ctrl.status_detail.clone()
         }
         v.col("timeline_empty_pane", ui.Box { w: .Fill, h: .Fill, style: canvas_st }) { mut v =>
-            v.row("empty_hdr", ui.Box { h: .Fixed(54.0), align: .Center, gap: 8.0, style: hdr_st }) { mut v =>
-                ui_theme.btn(mut v, t, "empty_toggle_sb", if s.sidebar_visible { "«" } else { "»" }, ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .ToggleSidebar)
-                v.space()
+            if has_open_panel(s) {
+                draw_panel_overlay(s, mut v, t)
             }
-            ui_theme.hairline_h(mut v, t, "empty_hdr_div")
-            v.col("timeline_empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
+            v.col("timeline_empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+                v.row("empty_ic_ring", ui.Box { w: .Fixed(44.0), h: .Fixed(44.0), align: .Center, justify: .Center, style: icon_badge_st }) { mut v =>
+                    v.system_symbol("empty_ic", "bubble.left.and.bubble.right.fill", 22.0, 20.0, 1u8, ui.IconTint.Color { color: t.accent })
+                }
                 v.text("empty_title", e_title, e_title_st)
                 v.text("empty_sub", e_sub, e_sub_st)
                 if s.auth_ctrl.tier == .SignedOut {
@@ -1255,83 +1647,69 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
         return
     }
     let room = s.rooms[s.selected_room]
+    let is_channel = room.kind == .Channel
     let header_st = v.style(ui.Style {
-        bg: .Some(t.bg_sidebar)
-        pad: ui.Insets.xy(18.0, 6.0)
+        bg: .Some(t.bg_canvas)
+        pad: ui.Insets.xy(16.0, 0.0)
     })
     let pinned_st = v.style(ui.Style {
         bg: .Some(t.bg_selected_subtle)
-        pad: ui.Insets.xy(18.0, 7.0)
+        pad: ui.Insets.xy(16.0, 7.0)
     })
     let banner_st = v.style(ui.Style {
         bg: .Some(t.bg_elevated)
         border_w: 1.0
         border: .Some(t.border_hairline)
-        radius: 8.0
-        corners: .Squircle
+        radius: 6.0
+        corners: .Rounded
         pad: ui.Insets.xy(10.0, 6.0)
     })
-    let panel_slot_st = v.style(ui.Style { pad: ui.Insets.xy(16.0, 8.0) })
-    let title_font = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(t.text_primary) })
-    let sender_font = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(t.text_primary) })
-    let body_font = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_REGULAR), color: .Some(t.text_primary) })
-    let muted_body_font = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(t.text_muted) })
-    let div_font = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(t.text_muted) })
-    let time_font = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.text_muted) })
-    let composer_outer = v.style(ui.Style { pad: ui.Insets.xy(16.0, 12.0) })
+    let panel_slot_st = v.style(ui.Style { pad: ui.Insets.xy(16.0, 6.0) })
+    let title_font = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_BOLD), color: .Some(t.text_primary) })
+    let sender_font = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.text_primary) })
+    let div_font = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(t.text_muted) })
+    let time_font = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(t.text_muted) })
+    let accent_font = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(t.accent_text) })
+    let composer_outer = v.style(ui.Style { pad: ui.Insets.xy(20.0, 12.0) })
+    let has_text = !s.composer.value.trim().is_empty()
     let composer_tray = v.style(ui.Style {
-        bg: .Some(t.bg_elevated)
+        bg: .Some(t.bg_input)
         border_w: 1.0
-        border: .Some(t.border_hairline)
-        radius: 10.0
-        corners: .Squircle
-        pad: ui.Insets.xy(8.0, 6.0)
-    })
-    let tr_box_st = v.style(ui.Style {
-        bg: .Some(t.bg_elevated)
+        border: .Some(t.border_strong)
         radius: 6.0
-        corners: .Squircle
-        pad: ui.Insets.xy(10.0, 6.0)
+        corners: .Rounded
+        pad: ui.Insets.xy(8.0, 4.0)
     })
-    let act_strip_st = v.style(ui.Style {
-        bg: .Some(t.bg_elevated)
-        border_w: 1.0
-        border: .Some(t.border_hairline)
-        radius: 6.0
-        corners: .Squircle
-        pad: ui.Insets.xy(6.0, 4.0)
-        fade_enter: true
-    })
+    let focus_bar_st = v.style(ui.Style { bg: .Some(if has_text { t.accent } else { ui.Color.clear() }), radius: 1.0 })
+    let tb_div_st = v.style(ui.Style { bg: .Some(t.border_hairline) })
     let show_undo = match s.deleted_undo_room {
         .Some(ur) => ur == s.selected_room && s.deleted_undo_msg_id.is_some()
         .None => false
     }
-    let ref_now_ms = 1766743800000i64
+    let av_bg = ui.Color.from_rgb(room.avatar_rgb, 1.0)
+    let av_shape = if is_channel { ui.kit.AvatarShape.Rounded } else { ui.kit.AvatarShape.Circle }
 
     v.col("timeline_pane", ui.Box { w: .Fill, h: .Fill, style: canvas_st }) { mut v =>
-        v.row("room_header", ui.Box { h: .Fixed(54.0), align: .Center, gap: 8.0, style: header_st }) { mut v =>
-            ui_theme.btn(mut v, t, "toggle_sidebar_btn", if s.sidebar_visible { "«" } else { "»" }, ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .ToggleSidebar)
-            v.col("room_meta", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
-                v.row("room_title_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                    v.text("room_title", room.title, title_font)
-                    if room.kind == .Direct && !room.availability.is_empty() {
-                        draw_presence_dot(mut v, t, "hdr_pres_dot", room.availability)
-                        ui_theme.chip(mut v, t, "hdr_pres_b", room.availability, .Neutral)
-                    }
+        v.row("room_header", ui.Box { h: .Fixed(48.0), align: .Center, gap: 10.0, style: header_st }) { mut v =>
+            ui.kit.avatar_initials(mut v, "hdr_av", room.initials, 28.0, av_bg, t.white, av_shape)
+            v.row("hdr_title_wrap", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                v.text("room_title", short_line(room.title, 28u64), title_font)
+                if room.kind == .Direct && !room.availability.is_empty() {
+                    ui_theme.presence_dot(mut v, t, "hdr_pres_dot", room.availability)
                 }
-                let raw_topic = if !room.status_note.is_empty() { "${room.topic} · ${room.status_note}" } else { room.topic.clone() }
-                v.text("room_topic", short_line(raw_topic, 58u64), time_font)
             }
+            v.col("hdr_sep", ui.Box { w: .Fixed(1.0), h: .Fixed(18.0), style: tb_div_st }) { mut _v => () }
+            ui_theme.header_tab(mut v, t, "tab_chat", if is_channel { "Posts" } else { "Chat" }, !s.tabs_panel_open, .ShowConversation)
+            ui_theme.icon_btn(mut v, t, "tab_add", "plus", s.tabs_panel_open, .ToggleTabsPanel)
+            v.space()
             if !s.status_banner.is_empty() && !show_undo {
-                v.text("hdr_status", short_line(s.status_banner, 24u64), time_font)
+                v.text("hdr_status", short_line(s.status_banner, 22u64), time_font)
             }
-            let pin_var = if room.pinned { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Ghost }
-            ui_theme.btn(mut v, t, "pin_room_btn", if room.pinned { "Pinned" } else { "Pin" }, ui_theme.BtnSpec { variant: pin_var, size: .Xs }, .TogglePinRoom)
-            let mute_var = if room.muted { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Ghost }
-            ui_theme.btn(mut v, t, "mute_room_btn", if room.muted { "Unmute" } else { "Mute" }, ui_theme.BtnSpec { variant: mute_var, size: .Xs }, .ToggleMuteRoom)
-            let mg_var = if s.manage_panel_open { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Ghost }
-            ui_theme.btn(mut v, t, "manage_room_btn", "Manage", ui_theme.BtnSpec { variant: mg_var, size: .Xs }, .ToggleManagePanel)
-            ui_theme.btn(mut v, t, "mark_unread", "Unread", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .MarkUnread)
+            ui_theme.icon_btn(mut v, t, "hdr_meet_btn", "video", s.meetings_panel_open, .ToggleMeetingsPanel)
+            ui_theme.icon_btn(mut v, t, "hdr_people_btn", "person.2", s.people_panel_open, .TogglePeoplePanel)
+            ui_theme.icon_btn(mut v, t, "pin_room_btn", if room.pinned { "pin.fill" } else { "pin" }, room.pinned, .TogglePinRoom)
+            ui_theme.icon_btn(mut v, t, "mute_room_btn", if room.muted { "bell.slash.fill" } else { "bell" }, room.muted, .ToggleMuteRoom)
+            ui_theme.icon_btn(mut v, t, "manage_room_btn", "ellipsis", s.manage_panel_open, .ToggleManagePanel)
         }
         ui_theme.hairline_h(mut v, t, "hdr_div")
 
@@ -1344,7 +1722,7 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
         }
         if !pinned_preview.is_empty() {
             v.row("pinned_banner", ui.Box { align: .Center, gap: 8.0, style: pinned_st }) { mut v =>
-                ui_theme.chip(mut v, t, "pin_b_tag", "Pinned", .Accent)
+                v.system_symbol("pin_b_ic", "pin.fill", 12.0, 11.0, 1u8, ui.IconTint.Color { color: t.accent_text })
                 v.text("pin_b_txt", short_line(pinned_preview, 84u64), sub_font)
                 v.space()
             }
@@ -1352,31 +1730,7 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
         }
 
         if has_open_panel(s) {
-            v.col("panel_slot", ui.Box { style: panel_slot_st }) { mut v =>
-                if s.status_panel_open {
-                    draw_status_panel(s, mut v, t)
-                } else if s.search_panel_open {
-                    draw_search_panel(s, mut v, t)
-                } else if s.saved_panel_open {
-                    draw_saved_panel(s, mut v, t)
-                } else if s.schedule_panel_open {
-                    draw_schedule_panel(s, mut v, t)
-                } else if s.manage_panel_open {
-                    draw_manage_panel(s, mut v, t)
-                } else if s.people_panel_open {
-                    draw_people_panel(s, mut v, t)
-                } else if s.meetings_panel_open {
-                    draw_meetings_panel(s, mut v, t)
-                } else if s.tabs_panel_open {
-                    draw_tabs_panel(s, mut v, t)
-                } else if s.gif_panel_open {
-                    draw_gif_panel(s, mut v, t)
-                } else if s.file_preview_panel_open {
-                    draw_file_preview_panel(s, mut v, t)
-                } else if s.forward_msg_id.is_some() {
-                    draw_forward_panel(s, mut v, t)
-                }
-            }
+            draw_panel_overlay(s, mut v, t)
         }
 
         if show_undo {
@@ -1389,19 +1743,51 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
             }
         }
 
-        v.scroll("timeline_scroll", ui.Box { w: .Fill, h: .Fill, gap: 4.0, style: v.style(ui.Style { pad: ui.Insets.xy(16.0, 12.0) }) }) { mut v =>
+        v.scroll("timeline_scroll", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: v.style(ui.Style { pad: ui.Insets.xy(20.0, 14.0) }) }) { mut v =>
             if room.messages.is_empty() {
                 let empty_msg = if s.sync.msgs_in_flight { "Loading messages..." } else { "No messages in this conversation" }
                 v.text("timeline_no_msgs", empty_msg, sub_font)
             }
             let prev_date = ""
+            let self_bubble_st = v.style(ui.Style {
+                bg: .Some(t.bg_self_bubble)
+                border_w: 1.0
+                border: .Some(t.bg_self_border)
+                radii: .Some(ui.CornerRadii { tl: 8.0, tr: 8.0, br: 2.0, bl: 8.0 })
+                pad: ui.Insets.xy(12.0, 8.0)
+            })
+            let peer_bubble_st = v.style(ui.Style {
+                bg: .Some(t.bg_card)
+                border_w: 1.0
+                border: .Some(t.border_subtle)
+                radii: .Some(ui.CornerRadii { tl: 8.0, tr: 8.0, br: 8.0, bl: 2.0 })
+                pad: ui.Insets.xy(12.0, 8.0)
+            })
+            let post_card_st = v.style(ui.Style {
+                bg: .Some(t.bg_card)
+                border_w: 1.0
+                border: .Some(t.border_subtle)
+                radius: 8.0
+                corners: .Rounded
+                pad: ui.Insets.xy(14.0, 12.0)
+            })
+            let open_ring_st = v.style(ui.Style {
+                bg: .Some(t.bg_selected_subtle)
+                border_w: 1.0
+                border: .Some(t.accent)
+                radius: 8.0
+                corners: .Rounded
+                pad: ui.Insets.xy(14.0, 12.0)
+            })
+
             for j in 0..room.messages.len() {
                 let m = room.messages[j]
-                let day_lbl = if m.arrival_ms > 0 { teams.format_date_label(m.arrival_ms, ref_now_ms) } else { "" }
+                let day_lbl = if m.arrival_ms > 0 { teams.format_date_label(m.arrival_ms, s.now_ms) } else { "" }
                 if !day_lbl.is_empty() && day_lbl != prev_date {
-                    v.row("ddiv_${m.id}", ui.Box { align: .Center, gap: 10.0, style: v.style(ui.Style { pad: ui.Insets.xy(4.0, 6.0) }) }) { mut v =>
-                        v.text("ddiv_t_${m.id}", day_lbl, div_font)
+                    v.row("ddiv_${m.id}", ui.Box { align: .Center, gap: 12.0, style: v.style(ui.Style { pad: ui.Insets.xy(0.0, 6.0) }) }) { mut v =>
                         ui_theme.hairline_h(mut v, t, "ddiv_l_${m.id}")
+                        v.text("ddiv_t_${m.id}", day_lbl, div_font)
+                        ui_theme.hairline_h(mut v, t, "ddiv_r_${m.id}")
                     }
                     prev_date = day_lbl
                 }
@@ -1421,212 +1807,90 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
                     .Some(eid) => eid == m.id
                     .None => false
                 }
-                let row_st = v.style(ui.Style {
-                    radius: 8.0
-                    corners: .Squircle
-                    bg: .Some(if is_thread_open { t.bg_selected_subtle } else { ui.Color.clear() })
-                    hover_bg: .Some(if is_thread_open { t.bg_selected_subtle } else { t.bg_hover })
-                    pad: ui.Insets.xy(12.0, 10.0)
-                })
-                let av_bg = if m.from_me { t.accent } else { ui.Color.from_rgb(teams.avatar_rgb_for(m.sender), 1.0) }
+                let m_av_bg = if m.from_me { t.accent } else { ui.Color.from_rgb(teams.avatar_rgb_for(m.sender), 1.0) }
                 let reply_count = m.replies.len()
-                let thread_lbl = if reply_count == 0 {
-                    "Reply"
-                } else if reply_count == 1 {
-                    "1 reply · View thread"
-                } else {
-                    "${reply_count} replies · View thread"
-                }
 
-                v.row("msg_${m.id}", ui.Box { style: row_st, gap: 10.0, align: .Start }) { mut v =>
-                    ui.kit.avatar_initials(mut v, "mav_${m.id}", m.initials, 28.0, av_bg, t.white, .Circle)
-                    v.col("mc_${m.id}", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
-                        v.row("msg_hdr_${m.id}", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                if is_channel {
+                    v.col("msg_${m.id}", ui.Box { w: .Fill, gap: 8.0, style: if is_thread_open { open_ring_st } else { post_card_st } }) { mut v =>
+                        v.row("msg_hdr_${m.id}", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                            ui.kit.avatar_initials(mut v, "mav_${m.id}", m.initials, 30.0, m_av_bg, t.white, .Circle)
                             v.text("ms_${m.id}", m.sender, sender_font)
                             v.text("mt_${m.id}", m.time, time_font)
-                            if m.importance == 1u8 && !m.deleted {
-                                ui_theme.chip(mut v, t, "mimp_${m.id}", "Important", .Warn)
-                            } else if m.importance == 2u8 && !m.deleted {
-                                ui_theme.chip(mut v, t, "mimp_${m.id}", "Urgent", .Danger)
-                                if !m.from_me {
-                                    if m.urgent_acked {
-                                        v.text("mackd_${m.id}", "Acked", time_font)
-                                    } else {
-                                        ui_theme.btn(mut v, t, "mack_${m.id}", "Ack", ui_theme.BtnSpec { variant: .Danger, size: .Xs }, .AckUrgent(m.id))
-                                    }
-                                }
-                            }
-                            if m.pinned && !m.deleted {
-                                ui_theme.chip(mut v, t, "mpin_${m.id}", "Pinned", .Accent)
-                            }
-                            if m.saved && !m.deleted {
-                                ui_theme.chip(mut v, t, "msav_${m.id}", "Saved", .Neutral)
-                            }
-                            if m.reminder_due_ms > 0 && !m.deleted {
-                                ui_theme.chip(mut v, t, "mrem_${m.id}", "Reminder", .Accent)
-                            }
-                            if m.edited && !m.deleted {
-                                v.text("me_${m.id}", "(edited)", time_font)
-                            }
-                            if m.delivery_state == 1u8 {
-                                v.text("md_${m.id}", "Sending...", time_font)
-                            } else if m.delivery_state == 2u8 {
-                                ui_theme.btn(mut v, t, "retry_${m.id}", "Failed · Retry", ui_theme.BtnSpec { variant: .Danger, size: .Xs }, .RetryFailed(m.id))
-                            } else if m.from_me && !m.deleted && room.read_by_peer_ms > 0 && m.arrival_ms > 0 && m.arrival_ms <= room.read_by_peer_ms {
-                                v.text("mseen_${m.id}", "Seen", time_font)
-                            }
+                            draw_msg_badges(mut v, t, room, m)
                             v.space()
                             if !m.deleted && !is_editing {
-                                let act_v = if actions_open { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Ghost }
-                                ui_theme.btn(mut v, t, "more_${m.id}", "•••", ui_theme.BtnSpec { variant: act_v, size: .Xs }, .ToggleMsgActions(m.id))
+                                ui_theme.icon_btn_xs(mut v, t, "react_more_${m.id}", "face.smiling", more_open, .ToggleMoreReactions(m.id))
+                                ui_theme.icon_btn_xs(mut v, t, "more_${m.id}", "ellipsis", actions_open, .ToggleMsgActions(m.id))
                             }
                         }
-
                         if actions_open && !m.deleted && !is_editing {
-                            v.row("act_strip_${m.id}", ui.Box { align: .Center, gap: 4.0, style: act_strip_st }) { mut v =>
-                                ui_theme.btn(mut v, t, "pin_m_${m.id}", if m.pinned { "Unpin" } else { "Pin" }, ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .TogglePinMessage(m.id))
-                                ui_theme.btn(mut v, t, "save_m_${m.id}", if m.saved { "Saved" } else { "Save" }, ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .ToggleSaveMessage(m.id))
-                                ui_theme.btn(mut v, t, "copy_${m.id}", "Copy link", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .CopyMsgLink(m.id))
-                                ui_theme.btn(mut v, t, "fwd_${m.id}", "Forward", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .OpenForward(m.id))
-                                ui_theme.btn(mut v, t, "tr_${m.id}", if m.translated_body.is_empty() { "Translate" } else { "Original" }, ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .TranslateMsg(m.id))
-                                ui_theme.btn(mut v, t, "rem_${m.id}", if m.reminder_due_ms > 0 { "Unremind" } else { "Remind" }, ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .ToggleReminder(m.id))
-                                v.space()
-                                if m.from_me {
-                                    ui_theme.btn(mut v, t, "edit_${m.id}", "Edit", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .StartEdit(m.id))
-                                    ui_theme.btn(mut v, t, "del_${m.id}", "Delete", ui_theme.BtnSpec { variant: .Danger, size: .Xs }, .DeleteMsg(m.id))
-                                }
-                            }
+                            draw_msg_action_strip(mut v, t, m)
                         }
-
-                        if is_editing {
-                            v.row("edit_row_${m.id}", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                                v.col("edit_wrap_${m.id}", ui.Box { w: .Fill }) { mut v =>
-                                    ui_theme.input_field(mut v, t, "edit_field_${m.id}", "Edit message", s.edit_field) { move ch => .EditFieldChange(move ch) }
-                                }
-                                ui_theme.btn(mut v, t, "edit_save_${m.id}", "Save", ui_theme.BtnSpec { variant: .Primary, size: .Xs }, .CommitEdit)
-                                ui_theme.btn(mut v, t, "edit_cancel_${m.id}", "Cancel", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .CancelEdit)
-                            }
-                        } else if m.deleted {
-                            v.text("mb_${m.id}", m.body, muted_body_font)
-                        } else {
-                            v.text("mb_${m.id}", m.body, body_font)
-                            if !m.translated_body.is_empty() {
-                                v.col("mtr_box_${m.id}", ui.Box { style: tr_box_st }) { mut v =>
-                                    v.text("mtr_${m.id}", "Translated (${m.translated_lang}): ${m.translated_body}", sub_font)
-                                }
-                            }
-                            if m.link_preview is .Some(lp) && lp.enabled {
-                                let lp_card_st = v.style(ui.Style {
-                                    bg: .Some(t.bg_elevated)
-                                    border_w: 1.0
-                                    border: .Some(t.border_hairline)
-                                    radius: 8.0
-                                    corners: .Squircle
-                                    pad: ui.Insets.xy(10.0, 8.0)
-                                })
-                                let lp_bar_st = v.style(ui.Style {
-                                    bg: .Some(t.accent)
-                                    radius: 2.0
-                                })
-                                let lp_title_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.text_primary) })
-                                let lp_desc_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.text_secondary) })
-                                v.row("lp_card_${m.id}", ui.Box { gap: 10.0, align: .Center, style: lp_card_st }) { mut v =>
-                                    v.col("lp_bar_${m.id}", ui.Box { w: .Fixed(3.0), h: .Fixed(44.0), style: lp_bar_st }) { mut _v => () }
-                                    v.col("lp_body_${m.id}", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                                        if !lp.title.is_empty() {
-                                            v.text("lp_t_${m.id}", short_line(lp.title, 72u64), lp_title_st)
-                                        }
-                                        if !lp.description.is_empty() {
-                                            v.text("lp_d_${m.id}", short_line(lp.description, 96u64), lp_desc_st)
-                                        }
-                                        v.row("lp_ftr_${m.id}", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                                            v.text("lp_u_${m.id}", short_line(lp.url, 52u64), time_font)
-                                            v.space()
-                                            ui_theme.btn(mut v, t, "lp_op_${m.id}", "Open", ui_theme.BtnSpec { variant: .Secondary, size: .Xs }, .OpenMsgUrl(lp.url.clone()))
-                                        }
-                                    }
-                                }
-                            } else if links.extract_first_url(m.body) is .Some(found_url) {
-                                v.row("msg_url_${m.id}", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                                    ui_theme.btn(mut v, t, "url_open_${m.id}", "Open link", ui_theme.BtnSpec { variant: .Secondary, size: .Xs }, .OpenMsgUrl(found_url.clone()))
-                                    if preview.web_url(found_url) {
-                                        ui_theme.btn(mut v, t, "url_prev_${m.id}", "Preview", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .FetchMsgPreview(m.id, found_url.clone()))
-                                    }
-                                    v.text("url_lbl_${m.id}", short_line(found_url, 56u64), time_font)
-                                }
-                            }
-                            if !m.file_attachments.is_empty() || !m.attachments.is_empty() {
-                                v.row("msg_att_${m.id}", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                                    for fi in 0..m.file_attachments.len() {
-                                        let att = m.file_attachments[fi]
-                                        let fmsg = if files.is_previewable(att.name) {
-                                            Msg.OpenFilePreview(att.name.clone(), att.url.clone())
-                                        } else if files.safe_url(att.url) {
-                                            Msg.OpenMsgUrl(att.url.clone())
-                                        } else {
-                                            Msg.OpenFilePreview(att.name.clone(), att.url.clone())
-                                        }
-                                        ui_theme.btn(mut v, t, "mfile_${m.id}_${fi}", "File: ${short_line(att.name, 28u64)}", ui_theme.BtnSpec { variant: .Secondary, size: .Xs }, move fmsg)
-                                    }
-                                    for ai in 0..m.attachments.len() {
-                                        if !m.file_attachments.is_empty() && m.attachments[ai].starts_with("File: ") {
-                                            continue
-                                        }
-                                        ui_theme.chip(mut v, t, "matt_${m.id}_${ai}", m.attachments[ai], .Neutral)
-                                    }
-                                }
-                            }
-                        }
-
+                        draw_msg_body(s, mut v, t, m, is_editing)
                         if !m.deleted {
-                            v.row("msg_ftr_${m.id}", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
-                                let th_var = if reply_count > 0 || is_thread_open { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Ghost }
-                                ui_theme.btn(mut v, t, "th_${m.id}", thread_lbl, ui_theme.BtnSpec { variant: th_var, size: .Xs }, .OpenThread(m.id))
-                                let all_keys = emoji.reaction_keys()
-                                for rk in 0..all_keys.len() {
-                                    let kstr = all_keys[rk].clone()
-                                    if reaction_count(m, kstr) > 0u64 {
-                                        draw_reaction_chip(mut v, t, m, kstr)
-                                    }
-                                }
-                                for cr in 0..m.reactions.len() {
-                                    let r = m.reactions[cr]
-                                    if r.count > 0u64 && !is_builtin_reaction(r.key) {
-                                        let r_var = if r.by_me { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Secondary }
-                                        ui_theme.btn(mut v, t, "creact_${m.id}_${cr}", ":${r.key}: ${r.count}", ui_theme.BtnSpec { variant: r_var, size: .Xs, radius: 9.0 }, .React(m.id, r.key.clone()))
-                                    }
-                                }
-                                let p_var = if more_open { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Ghost }
-                                ui_theme.btn(mut v, t, "react_more_${m.id}", if more_open { "−" } else { "+" }, ui_theme.BtnSpec { variant: p_var, size: .Xs, radius: 9.0 }, .ToggleMoreReactions(m.id))
-                            }
-                            if more_open {
-                                v.col("react_pick_col_${m.id}", ui.Box { gap: 4.0, style: act_strip_st }) { mut v =>
-                                    v.row("react_pick_${m.id}", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
-                                        let all_keys = emoji.reaction_keys()
-                                        for rk in 0..all_keys.len() {
-                                            let kstr = all_keys[rk].clone()
-                                            draw_reaction_chip(mut v, t, m, kstr)
-                                        }
-                                    }
-                                    if !s.custom_emojis.is_empty() {
-                                        let max_ce = if s.custom_emojis.len() > 6u64 { 6u64 } else { s.custom_emojis.len() }
-                                        v.row("creact_pick_${m.id}", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
-                                            for ci in 0..max_ce {
-                                                let ce = s.custom_emojis[ci]
-                                                ui_theme.btn(mut v, t, "ce_r_${m.id}_${ci}", ":${ce.display_name}:", ui_theme.BtnSpec { variant: .Secondary, size: .Xs, radius: 9.0 }, .ReactCustom(m.id, ci))
-                                            }
-                                        }
-                                    }
-                                }
+                            draw_msg_reactions(s, mut v, t, m, more_open, false)
+                            ui_theme.hairline_h(mut v, t, "pdiv_${m.id}")
+                            let rep_lbl = if reply_count == 0u64 { "Reply" } else if reply_count == 1u64 { "1 reply" } else { "${reply_count} replies" }
+                            v.row("p_rep_row_${m.id}", ui.Box { align: .Center, gap: 6.0, style: v.style(ui.Style { radius: 4.0, hover_bg: .Some(t.bg_hover), pad: ui.Insets.xy(4.0, 2.0) }) }) { mut v =>
+                                v.on_click(.OpenThread(m.id))
+                                v.system_symbol("p_rep_ic_${m.id}", "arrowshape.turn.up.left", 13.0, 11.5, 1u8, ui.IconTint.Color { color: t.accent_text })
+                                v.text("p_rep_lbl_${m.id}", rep_lbl, accent_font)
+                                v.space()
                             }
                         }
+                    }
+                } else if m.from_me {
+                    v.row("msg_${m.id}", ui.Box { w: .Fill, gap: 8.0, align: .End }) { mut v =>
+                        v.space()
+                        v.col("mbub_${m.id}", ui.Box { w: .Hug, max_w: 540.0, gap: 4.0, style: self_bubble_st }) { mut v =>
+                            v.row("msg_hdr_${m.id}", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                                v.text("mt_${m.id}", m.time, time_font)
+                                draw_msg_badges(mut v, t, room, m)
+                                if !m.deleted && !is_editing {
+                                    ui_theme.icon_btn_xs(mut v, t, "react_more_${m.id}", "face.smiling", more_open, .ToggleMoreReactions(m.id))
+                                    ui_theme.icon_btn_xs(mut v, t, "th_${m.id}", "arrowshape.turn.up.left", is_thread_open, .OpenThread(m.id))
+                                    ui_theme.icon_btn_xs(mut v, t, "more_${m.id}", "ellipsis", actions_open, .ToggleMsgActions(m.id))
+                                }
+                            }
+                            if actions_open && !m.deleted && !is_editing {
+                                draw_msg_action_strip(mut v, t, m)
+                            }
+                            draw_msg_body(s, mut v, t, m, is_editing)
+                            if !m.deleted {
+                                draw_msg_reactions(s, mut v, t, m, more_open, true)
+                            }
+                        }
+                    }
+                } else {
+                    v.row("msg_${m.id}", ui.Box { w: .Fill, gap: 10.0, align: .Start }) { mut v =>
+                        ui.kit.avatar_initials(mut v, "mav_${m.id}", m.initials, 30.0, m_av_bg, t.white, .Circle)
+                        v.col("mbub_${m.id}", ui.Box { w: .Hug, max_w: 540.0, gap: 4.0, style: peer_bubble_st }) { mut v =>
+                            v.row("msg_hdr_${m.id}", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                                v.text("ms_${m.id}", m.sender, sender_font)
+                                v.text("mt_${m.id}", m.time, time_font)
+                                draw_msg_badges(mut v, t, room, m)
+                                if !m.deleted && !is_editing {
+                                    ui_theme.icon_btn_xs(mut v, t, "react_more_${m.id}", "face.smiling", more_open, .ToggleMoreReactions(m.id))
+                                    ui_theme.icon_btn_xs(mut v, t, "th_${m.id}", "arrowshape.turn.up.left", is_thread_open, .OpenThread(m.id))
+                                    ui_theme.icon_btn_xs(mut v, t, "more_${m.id}", "ellipsis", actions_open, .ToggleMsgActions(m.id))
+                                }
+                            }
+                            if actions_open && !m.deleted && !is_editing {
+                                draw_msg_action_strip(mut v, t, m)
+                            }
+                            draw_msg_body(s, mut v, t, m, is_editing)
+                            if !m.deleted {
+                                draw_msg_reactions(s, mut v, t, m, more_open, true)
+                            }
+                        }
+                        v.space()
                     }
                 }
             }
         }
 
         if !room.typing_who.is_empty() {
-            v.row("typing_bar", ui.Box { align: .Center, gap: 6.0, style: v.style(ui.Style { pad: ui.Insets.xy(18.0, 2.0) }) }) { mut v =>
+            v.row("typing_bar", ui.Box { align: .Center, gap: 6.0, style: v.style(ui.Style { pad: ui.Insets.xy(20.0, 2.0) }) }) { mut v =>
                 v.text("typing_lbl", "${room.typing_who} is typing...", time_font)
             }
         }
@@ -1702,7 +1966,7 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
                     v.text("cp_title", short_line(cp.title, 36u64), sender_font)
                     v.text("cp_url", short_line(cp.url, 48u64), time_font)
                     v.space()
-                    ui_theme.btn(mut v, t, "cp_rm", "Remove", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .ClearComposerPreview)
+                    ui_theme.icon_btn_xs(mut v, t, "cp_rm", "xmark", false, .ClearComposerPreview)
                 }
             }
         } else if links.extract_first_url(s.composer.value) is .Some(comp_url) {
@@ -1719,21 +1983,29 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
         }
 
         v.col("composer_outer", ui.Box { style: composer_outer }) { mut v =>
-            v.row("composer_bar", ui.Box { align: .Center, gap: 4.0, style: composer_tray }) { mut v =>
-                v.col("composer_wrap", ui.Box { w: .Fill }) { mut v =>
-                    v.key(ui.KeyIn.Enter, ui.Mods {}, .SendMessage)
-                    ui_theme.borderless_field(mut v, t, "composer_field", "Message ${room.title}", s.composer) { move ch => .ComposerChange(move ch) }
+            v.col("composer_shell", ui.Box { gap: 0.0, style: composer_tray }) { mut v =>
+                v.row("composer_bar", ui.Box { align: .Center, gap: 2.0 }) { mut v =>
+                    v.col("composer_wrap", ui.Box { w: .Fill }) { mut v =>
+                        v.key(ui.KeyIn.Enter, ui.Mods {}, .SendMessage)
+                        ui_theme.borderless_field(mut v, t, "composer_field", "Type a message", s.composer) { move ch => .ComposerChange(move ch) }
+                    }
+                    ui_theme.icon_btn_xs(mut v, t, "emoji_btn", "face.smiling", s.emoji_bar_open, .ToggleEmojiBar)
+                    ui_theme.icon_btn_xs(mut v, t, "img_btn", "photo", false, .PickImage)
+                    ui_theme.icon_btn_xs(mut v, t, "file_btn", "paperclip", false, .PickFile)
+                    ui_theme.icon_btn_xs(mut v, t, "gif_btn", "film", s.gif_panel_open, .ToggleGifPanel)
+                    let imp_tone = if s.composer_importance == 1u8 {
+                        ui_theme.ChipTone.Warn
+                    } else if s.composer_importance == 2u8 {
+                        ui_theme.ChipTone.Danger
+                    } else {
+                        ui_theme.ChipTone.Neutral
+                    }
+                    ui_theme.icon_btn_tone(mut v, t, "imp_btn", "exclamationmark.circle", imp_tone, .CycleImportance)
+                    ui_theme.icon_btn_xs(mut v, t, "sched_btn", "clock", s.schedule_panel_open, .ToggleSchedulePanel)
+                    v.col("comp_div", ui.Box { w: .Fixed(1.0), h: .Fixed(18.0), style: tb_div_st }) { mut _v => () }
+                    ui_theme.send_icon_btn(mut v, t, "send_btn", !has_text, .SendMessage)
                 }
-                ui_theme.btn(mut v, t, "img_btn", "Image", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .PickImage)
-                ui_theme.btn(mut v, t, "file_btn", "File", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .PickFile)
-                let gif_var = if s.gif_panel_open { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Ghost }
-                ui_theme.btn(mut v, t, "gif_btn", "GIF", ui_theme.BtnSpec { variant: gif_var, size: .Xs }, .ToggleGifPanel)
-                let imp_lbl = if s.composer_importance == 1u8 { "Imp" } else if s.composer_importance == 2u8 { "Urg" } else { "Std" }
-                let imp_var = if s.composer_importance > 0u8 { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Ghost }
-                ui_theme.btn(mut v, t, "imp_btn", imp_lbl, ui_theme.BtnSpec { variant: imp_var, size: .Xs }, .CycleImportance)
-                let em_var = if s.emoji_bar_open { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Ghost }
-                ui_theme.btn(mut v, t, "emoji_btn", "Emoji", ui_theme.BtnSpec { variant: em_var, size: .Xs }, .ToggleEmojiBar)
-                ui_theme.btn(mut v, t, "send_btn", "Send", ui_theme.BtnSpec { variant: .Primary, size: .Sm, disabled: s.composer.value.trim().is_empty() }, .SendMessage)
+                v.row("comp_focus_bar", ui.Box { w: .Fill, h: .Fixed(2.0), style: focus_bar_st }) { mut _v => () }
             }
         }
     }
@@ -1753,17 +2025,17 @@ fn draw_thread_drawer(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme, msg_i
     let is_chan = !room.team_id.is_empty() && !room.channel_id.is_empty()
 
     let drawer_st = v.style(ui.Style { bg: .Some(t.bg_sidebar) })
-    let hdr_st = v.style(ui.Style { pad: ui.Insets.xy(14.0, 6.0) })
+    let hdr_st = v.style(ui.Style { pad: ui.Insets.xy(14.0, 0.0) })
     let comp_outer = v.style(ui.Style { pad: ui.Insets.xy(12.0, 10.0) })
     let comp_tray = v.style(ui.Style {
-        bg: .Some(t.bg_elevated)
+        bg: .Some(t.bg_input)
         border_w: 1.0
-        border: .Some(t.border_hairline)
-        radius: 10.0
-        corners: .Squircle
-        pad: ui.Insets.xy(8.0, 6.0)
+        border: .Some(t.border_strong)
+        radius: 6.0
+        corners: .Rounded
+        pad: ui.Insets.xy(6.0, 4.0)
     })
-    let title_font = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(t.text_primary) })
+    let title_font = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_BOLD), color: .Some(t.text_primary) })
     let sub_font = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.text_muted) })
     let sender_font = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.text_primary) })
     let body_font = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(t.text_primary) })
@@ -1789,14 +2061,14 @@ fn draw_thread_drawer(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme, msg_i
     }
 
     ui_theme.hairline_v(mut v, t, "th_edge")
-    v.col("thread_drawer", ui.Box { w: .Fixed(344.0), h: .Fill, style: drawer_st }) { mut v =>
-        v.row("th_hdr", ui.Box { h: .Fixed(54.0), align: .Center, gap: 8.0, style: hdr_st }) { mut v =>
+    v.col("thread_drawer", ui.Box { w: .Fixed(348.0), h: .Fill, style: drawer_st }) { mut v =>
+        v.row("th_hdr", ui.Box { h: .Fixed(48.0), align: .Center, gap: 8.0, style: hdr_st }) { mut v =>
             v.col("th_hdr_meta", ui.Box { gap: 1.0 }) { mut v =>
                 v.text("th_title", "Thread", title_font)
-                v.text("th_sub", room.title, sub_font)
+                v.text("th_sub", short_line(room.title, 26u64), sub_font)
             }
             v.space()
-            ui_theme.btn(mut v, t, "th_close", "Close", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .CloseThread)
+            ui_theme.icon_btn(mut v, t, "th_close", "xmark", false, .CloseThread)
         }
         ui_theme.hairline_h(mut v, t, "th_hdr_div")
 
@@ -1826,8 +2098,8 @@ fn draw_thread_drawer(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme, msg_i
                     .None => false
                 }
                 let r_st = v.style(ui.Style {
-                    radius: 7.0
-                    corners: .Squircle
+                    radius: 6.0
+                    corners: .Rounded
                     bg: .Some(if is_targeted { t.bg_selected_subtle } else { ui.Color.clear() })
                     hover_bg: .Some(if is_targeted { t.bg_selected_subtle } else { t.bg_hover })
                     pad: ui.Insets.xy(6.0, 6.0)
@@ -1840,15 +2112,14 @@ fn draw_thread_drawer(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme, msg_i
                             v.text("rep_s_${rep.id}", rep.sender, sender_font)
                             v.text("rep_t_${rep.id}", rep.time, sub_font)
                             if rep.delivery_state == 1u8 {
-                                v.text("rep_d_${rep.id}", "Sending...", sub_font)
+                                v.system_symbol("rep_d_${rep.id}", "clock", 12.0, 10.5, 1u8, ui.IconTint.Color { color: t.text_muted })
                             } else if rep.delivery_state == 2u8 {
                                 v.text("rep_d_${rep.id}", "Failed", sub_font)
                             }
                             v.space()
                             if !is_chan {
-                                let tgt_v = if is_targeted { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Ghost }
                                 let next_tgt: Option<u64> = if is_targeted { .None } else { .Some(rep.id) }
-                                ui_theme.btn(mut v, t, "rep_tgt_${rep.id}", "Reply", ui_theme.BtnSpec { variant: tgt_v, size: .Xs }, .SetThreadReplyTarget(next_tgt))
+                                ui_theme.icon_btn_xs(mut v, t, "rep_tgt_${rep.id}", "arrowshape.turn.up.left", is_targeted, .SetThreadReplyTarget(next_tgt))
                             }
                         }
                         if !rep.reply_to_sender.is_empty() {
@@ -1866,26 +2137,26 @@ fn draw_thread_drawer(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme, msg_i
                 v.text("th_target_lbl", "Quoting ${target_sender}", sub_font)
                 v.space()
                 if has_custom_target {
-                    ui_theme.btn(mut v, t, "th_target_rst", "Reset", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .SetThreadReplyTarget(.None))
+                    ui_theme.icon_btn_xs(mut v, t, "th_target_rst", "xmark", false, .SetThreadReplyTarget(.None))
                 }
             }
         }
         v.col("th_comp_outer", ui.Box { style: comp_outer }) { mut v =>
-            v.row("th_comp", ui.Box { align: .Center, gap: 6.0, style: comp_tray }) { mut v =>
+            v.row("th_comp", ui.Box { align: .Center, gap: 4.0, style: comp_tray }) { mut v =>
                 v.col("th_comp_w", ui.Box { w: .Fill }) { mut v =>
                     v.key(ui.KeyIn.Enter, ui.Mods {}, .SendThreadReply)
-                    ui_theme.borderless_field(mut v, t, "th_field", "Reply in thread", s.thread_composer) { move ch => .ThreadComposerChange(move ch) }
+                    ui_theme.borderless_field(mut v, t, "th_field", "Reply", s.thread_composer) { move ch => .ThreadComposerChange(move ch) }
                 }
-                ui_theme.btn(mut v, t, "th_send", "Reply", ui_theme.BtnSpec { variant: .Primary, size: .Sm, disabled: s.thread_composer.value.trim().is_empty() }, .SendThreadReply)
+                ui_theme.send_icon_btn(mut v, t, "th_send", s.thread_composer.value.trim().is_empty(), .SendThreadReply)
             }
         }
     }
 }
 
 fn draw(s: State, mut v: ui.View<Msg>) {
-    let t = ui_theme.dark()
+    let t = ui_theme.for_mode(s.dark_mode)
     let root = v.style(ui.Style { bg: .Some(t.bg_canvas) })
-    v.row("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
         v.key(ui.KeyIn.Escape, ui.Mods {}, .EscapeKey)
         v.key(ui.KeyIn.Char { ch: 107u32 }, ui.Mods { cmd: true }, .ToggleSearchPanel)
         v.key(ui.KeyIn.Char { ch: 49u32 }, ui.Mods { cmd: true }, .JumpRoomSlot(0u64))
@@ -1894,14 +2165,20 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Char { ch: 52u32 }, ui.Mods { cmd: true }, .JumpRoomSlot(3u64))
         v.key(ui.KeyIn.Char { ch: 53u32 }, ui.Mods { cmd: true }, .JumpRoomSlot(4u64))
         v.key(ui.KeyIn.Char { ch: 92u32 }, ui.Mods { cmd: true }, .ToggleSidebar)
+        v.key(ui.KeyIn.Char { ch: 108u32 }, ui.Mods { cmd: true, shift: true }, .ToggleTheme)
+        v.key(ui.KeyIn.Char { ch: 76u32 }, ui.Mods { cmd: true, shift: true }, .ToggleTheme)
         v.key(ui.KeyIn.Up, ui.Mods { opt: true }, .StepRoom(-1i64))
         v.key(ui.KeyIn.Down, ui.Mods { opt: true }, .StepRoom(1i64))
-        if s.sidebar_visible {
-            draw_sidebar(s, mut v, t)
-        }
-        draw_timeline(s, mut v, t)
-        if s.open_thread_msg_id is .Some(mid) {
-            draw_thread_drawer(s, mut v, t, mid)
+        draw_top_bar(s, mut v, t)
+        ui_theme.hairline_h(mut v, t, "top_bar_div")
+        v.row("workspace_body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if s.sidebar_visible {
+                draw_sidebar(s, mut v, t)
+            }
+            draw_timeline(s, mut v, t)
+            if s.open_thread_msg_id is .Some(mid) {
+                draw_thread_drawer(s, mut v, t, mid)
+            }
         }
     }
 }
@@ -2280,9 +2557,34 @@ fn set_msg_delivery(mut s: State, remote_chat: str, local_id: u64, is_reply: boo
 }
 
 fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { auth.MacNative, std.sys.Env, std.sys.Fs } {
+    s.now_ms = auth.MacNative.now_unix_ms()
     match msg {
         .ToggleSidebar => {
             s.sidebar_visible = !s.sidebar_visible
+        }
+        .ToggleTheme => {
+            s.dark_mode = !s.dark_mode
+            if !save_dark_mode(s.dark_mode) {
+                s.status_banner = "Could not save theme"
+            }
+        }
+        .ToggleFilterBar => {
+            s.filter_bar_open = !s.filter_bar_open
+            if !s.filter_bar_open {
+                s.search.set("")
+            }
+        }
+        .ToggleSection(sec) => {
+            if sec == 0u8 {
+                s.collapsed_pinned = !s.collapsed_pinned
+            } else if sec == 1u8 {
+                s.collapsed_chats = !s.collapsed_chats
+            } else if sec == 2u8 {
+                s.collapsed_channels = !s.collapsed_channels
+            }
+        }
+        .ShowConversation => {
+            close_all_panels(mut s)
         }
         .SelectRoom(ix) => {
             if ix < s.rooms.len() {
@@ -4569,7 +4871,8 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
 }
 
 fn run_window(move state: State, start_live: bool) -> u8 needs { ui.WindowHost, auth.MacNative, std.sys.Env, std.sys.Fs } {
-    let sh = ui.Window.open(1240.0, 740.0, "OpenTeams", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard { min_w_pt: 960.0, min_h_pt: 620.0 })
+    let win_theme = if state.dark_mode { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+    let sh = ui.Window.open(1240.0, 740.0, "OpenTeams", win_theme, ui.SurfaceMode.Standard { min_w_pt: 960.0, min_h_pt: 620.0 })
     if !sh.is_open() { return 2u8 }
     defer sh.close()
     let scene = ui.Scene.new<Msg>(1240.0, 740.0)
@@ -4673,11 +4976,20 @@ pub fn main() -> u8 {
             return files.run_e2e_files(args[1])
         }
         let state = empty_state()
+        state.now_ms = auth.MacNative.now_unix_ms()
+        state.dark_mode = load_dark_mode()
         let no_auto = (std.sys.Env.var("OPENTEAMS_NO_AUTO_SIGNIN") ?? "") == "1"
         let start_live = !no_auto
         for i in 0..args.len() {
             if args[i] == "--no-live" || args[i] == "--signed-out" || args[i] == "--headless-render" {
                 start_live = false
+            }
+            if args[i] == "--theme" && i + 1 < args.len() {
+                if args[i + 1] == "light" {
+                    state.dark_mode = false
+                } else if args[i + 1] == "dark" {
+                    state.dark_mode = true
+                }
             }
         }
         run_window(move state, start_live)

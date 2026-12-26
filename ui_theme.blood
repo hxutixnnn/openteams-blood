@@ -1,8 +1,13 @@
 namespace openteams_blood.ui_theme
 
 pub struct AppTheme {
+    pub is_dark: bool
+    pub bg_titlebar: ui.Color
     pub bg_canvas: ui.Color
     pub bg_sidebar: ui.Color
+    pub bg_card: ui.Color
+    pub bg_self_bubble: ui.Color
+    pub bg_self_border: ui.Color
     pub bg_elevated: ui.Color
     pub bg_input: ui.Color
     pub bg_hover: ui.Color
@@ -33,35 +38,82 @@ pub struct AppTheme {
 
 pub fn dark() -> AppTheme {
     AppTheme {
-        bg_canvas: ui.Color.from_rgb(0x18191Du32, 1.0)
-        bg_sidebar: ui.Color.from_rgb(0x1E2026u32, 1.0)
-        bg_elevated: ui.Color.from_rgb(0x252830u32, 1.0)
-        bg_input: ui.Color.from_rgb(0x1A1C22u32, 1.0)
-        bg_hover: ui.Color.from_rgb(0x2A2D37u32, 1.0)
-        bg_pressed: ui.Color.from_rgb(0x323643u32, 1.0)
-        bg_selected: ui.Color.from_rgb(0x2C334Bu32, 1.0)
-        bg_selected_subtle: ui.Color.from_rgb(0x212536u32, 1.0)
-        border_hairline: ui.Color.from_rgb(0x2E313Bu32, 1.0)
-        border_subtle: ui.Color.from_rgb(0x252831u32, 1.0)
-        border_strong: ui.Color.from_rgb(0x3E4352u32, 1.0)
-        text_primary: ui.Color.from_rgb(0xF2F3F5u32, 1.0)
-        text_secondary: ui.Color.from_rgb(0xB8BDCBu32, 1.0)
-        text_muted: ui.Color.from_rgb(0x9198AAu32, 1.0)
-        accent: ui.Color.from_rgb(0x4E5EE8u32, 1.0)
-        accent_hover: ui.Color.from_rgb(0x5E6DF2u32, 1.0)
-        accent_pressed: ui.Color.from_rgb(0x4150D6u32, 1.0)
-        accent_soft: ui.Color.from_rgb(0x242B49u32, 1.0)
-        accent_text: ui.Color.from_rgb(0xC2CCFFu32, 1.0)
-        status_ok: ui.Color.from_rgb(0x34D862u32, 1.0)
-        status_ok_soft: ui.Color.from_rgb(0x182E21u32, 1.0)
-        status_warn: ui.Color.from_rgb(0xFFB340u32, 1.0)
-        status_warn_soft: ui.Color.from_rgb(0x342714u32, 1.0)
-        status_danger: ui.Color.from_rgb(0xFF453Au32, 1.0)
-        status_danger_text: ui.Color.from_rgb(0xFF6E66u32, 1.0)
-        status_danger_soft: ui.Color.from_rgb(0x382022u32, 1.0)
-        status_offline: ui.Color.from_rgb(0x636366u32, 1.0)
+        is_dark: true
+        bg_titlebar: ui.Color.from_rgb(0x141414u32, 1.0)
+        bg_canvas: ui.Color.from_rgb(0x292929u32, 1.0)
+        bg_sidebar: ui.Color.from_rgb(0x1F1F1Fu32, 1.0)
+        bg_card: ui.Color.from_rgb(0x242424u32, 1.0)
+        bg_self_bubble: ui.Color.from_rgb(0x2E3056u32, 1.0)
+        bg_self_border: ui.Color.from_rgb(0x3D4073u32, 1.0)
+        bg_elevated: ui.Color.from_rgb(0x2E2E2Eu32, 1.0)
+        bg_input: ui.Color.from_rgb(0x242424u32, 1.0)
+        bg_hover: ui.Color.from_rgb(0x333333u32, 1.0)
+        bg_pressed: ui.Color.from_rgb(0x3D3D3Du32, 1.0)
+        bg_selected: ui.Color.from_rgb(0x292929u32, 1.0)
+        bg_selected_subtle: ui.Color.from_rgb(0x262842u32, 1.0)
+        border_hairline: ui.Color.from_rgb(0x383838u32, 1.0)
+        border_subtle: ui.Color.from_rgb(0x303030u32, 1.0)
+        border_strong: ui.Color.from_rgb(0x525252u32, 1.0)
+        text_primary: ui.Color.from_rgb(0xFFFFFFu32, 1.0)
+        text_secondary: ui.Color.from_rgb(0xD6D6D6u32, 1.0)
+        text_muted: ui.Color.from_rgb(0xADADADu32, 1.0)
+        accent: ui.Color.from_rgb(0x5B5FC7u32, 1.0)
+        accent_hover: ui.Color.from_rgb(0x6F73D4u32, 1.0)
+        accent_pressed: ui.Color.from_rgb(0x4F52B2u32, 1.0)
+        accent_soft: ui.Color.from_rgb(0x323460u32, 1.0)
+        accent_text: ui.Color.from_rgb(0xA6A9DCu32, 1.0)
+        status_ok: ui.Color.from_rgb(0x6BB700u32, 1.0)
+        status_ok_soft: ui.Color.from_rgb(0x1B2E1Bu32, 1.0)
+        status_warn: ui.Color.from_rgb(0xF7B900u32, 1.0)
+        status_warn_soft: ui.Color.from_rgb(0x332914u32, 1.0)
+        status_danger: ui.Color.from_rgb(0xD13438u32, 1.0)
+        status_danger_text: ui.Color.from_rgb(0xF27077u32, 1.0)
+        status_danger_soft: ui.Color.from_rgb(0x3A1E21u32, 1.0)
+        status_offline: ui.Color.from_rgb(0x8A8A8Au32, 1.0)
         white: ui.Color.from_rgb(0xFFFFFFu32, 1.0)
     }
+}
+
+pub fn light() -> AppTheme {
+    AppTheme {
+        is_dark: false
+        bg_titlebar: ui.Color.from_rgb(0xEBEBEBu32, 1.0)
+        bg_canvas: ui.Color.from_rgb(0xFFFFFFu32, 1.0)
+        bg_sidebar: ui.Color.from_rgb(0xF5F5F5u32, 1.0)
+        bg_card: ui.Color.from_rgb(0xF5F5F5u32, 1.0)
+        bg_self_bubble: ui.Color.from_rgb(0xE8EBFAu32, 1.0)
+        bg_self_border: ui.Color.from_rgb(0xD2D6F4u32, 1.0)
+        bg_elevated: ui.Color.from_rgb(0xFFFFFFu32, 1.0)
+        bg_input: ui.Color.from_rgb(0xFFFFFFu32, 1.0)
+        bg_hover: ui.Color.from_rgb(0xEBEBEBu32, 1.0)
+        bg_pressed: ui.Color.from_rgb(0xE0E0E0u32, 1.0)
+        bg_selected: ui.Color.from_rgb(0xFFFFFFu32, 1.0)
+        bg_selected_subtle: ui.Color.from_rgb(0xF2F3FCu32, 1.0)
+        border_hairline: ui.Color.from_rgb(0xE0E0E0u32, 1.0)
+        border_subtle: ui.Color.from_rgb(0xEBEBEBu32, 1.0)
+        border_strong: ui.Color.from_rgb(0xC7C7C7u32, 1.0)
+        text_primary: ui.Color.from_rgb(0x242424u32, 1.0)
+        text_secondary: ui.Color.from_rgb(0x424242u32, 1.0)
+        text_muted: ui.Color.from_rgb(0x616161u32, 1.0)
+        accent: ui.Color.from_rgb(0x5B5FC7u32, 1.0)
+        accent_hover: ui.Color.from_rgb(0x4F52B2u32, 1.0)
+        accent_pressed: ui.Color.from_rgb(0x444791u32, 1.0)
+        accent_soft: ui.Color.from_rgb(0xE8EBFAu32, 1.0)
+        accent_text: ui.Color.from_rgb(0x4F52B2u32, 1.0)
+        status_ok: ui.Color.from_rgb(0x13A10Eu32, 1.0)
+        status_ok_soft: ui.Color.from_rgb(0xE6F4E6u32, 1.0)
+        status_warn: ui.Color.from_rgb(0xD88A00u32, 1.0)
+        status_warn_soft: ui.Color.from_rgb(0xFFF4CEu32, 1.0)
+        status_danger: ui.Color.from_rgb(0xC50F1Fu32, 1.0)
+        status_danger_text: ui.Color.from_rgb(0xB10E1Cu32, 1.0)
+        status_danger_soft: ui.Color.from_rgb(0xFDE7E9u32, 1.0)
+        status_offline: ui.Color.from_rgb(0x8A8A8Au32, 1.0)
+        white: ui.Color.from_rgb(0xFFFFFFu32, 1.0)
+    }
+}
+
+pub fn for_mode(is_dark: bool) -> AppTheme {
+    if is_dark { dark() } else { light() }
 }
 
 @derive(Copy, Eq)
@@ -113,9 +165,9 @@ priv struct BtnMetrics {
 
 priv fn btn_metrics(size: BtnSize) -> BtnMetrics {
     match size {
-        .Xs => BtnMetrics { h: 24.0, font_pt: 11.5, pad: ui.Insets.xy(6.0, 3.0) }
+        .Xs => BtnMetrics { h: 24.0, font_pt: 11.5, pad: ui.Insets.xy(8.0, 3.0) }
         .Sm => BtnMetrics { h: 28.0, font_pt: 12.0, pad: ui.Insets.xy(10.0, 4.0) }
-        .Md => BtnMetrics { h: 32.0, font_pt: 13.0, pad: ui.Insets.xy(14.0, 6.0) }
+        .Md => BtnMetrics { h: 32.0, font_pt: 13.0, pad: ui.Insets.xy(16.0, 6.0) }
     }
 }
 
@@ -160,7 +212,7 @@ priv fn btn_palette(t: AppTheme, variant: BtnVariant) -> BtnPalette {
         }
         .SoftAccent => BtnPalette {
             bg: t.accent_soft
-            hover_bg: t.bg_selected
+            hover_bg: t.bg_selected_subtle
             pressed_bg: t.bg_pressed
             fg: t.accent_text
             hover_fg: t.accent_text
@@ -216,6 +268,136 @@ pub fn btn<Msg>(mut v: ui.View<Msg>, t: AppTheme, key: str, label: str, spec: Bt
         focus_for: id
     })
     v.button_box(key, label, w, .Fixed(m.h), st, move msg)
+}
+
+pub fn icon_btn<Msg>(mut v: ui.View<Msg>, t: AppTheme, key: str, symbol: str, active: bool, move msg: Msg) {
+    let bg = if active { t.accent_soft } else { ui.Color.clear() }
+    let fg = if active { t.accent_text } else { t.text_secondary }
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(if active { t.accent_soft } else { t.bg_hover })
+        pressed_bg: .Some(t.bg_pressed)
+        radius: 6.0
+        corners: .Rounded
+        focus_for: id
+    })
+    v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.system_symbol("${key}_ic", symbol, 16.0, 14.0, 1u8, ui.IconTint.Color { color: fg })
+    }
+}
+
+pub fn icon_btn_xs<Msg>(mut v: ui.View<Msg>, t: AppTheme, key: str, symbol: str, active: bool, move msg: Msg) {
+    let bg = if active { t.accent_soft } else { ui.Color.clear() }
+    let fg = if active { t.accent_text } else { t.text_secondary }
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(if active { t.accent_soft } else { t.bg_hover })
+        pressed_bg: .Some(t.bg_pressed)
+        radius: 5.0
+        corners: .Rounded
+        focus_for: id
+    })
+    v.row(key, ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.system_symbol("${key}_ic", symbol, 14.0, 12.5, 1u8, ui.IconTint.Color { color: fg })
+    }
+}
+
+pub fn icon_btn_tone<Msg>(mut v: ui.View<Msg>, t: AppTheme, key: str, symbol: str, tone: ChipTone, move msg: Msg) {
+    let c = chip_colors(t, tone)
+    let bg = if tone == .Neutral { ui.Color.clear() } else { c.bg }
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(t.bg_hover)
+        pressed_bg: .Some(t.bg_pressed)
+        radius: 5.0
+        corners: .Rounded
+        focus_for: id
+    })
+    v.row(key, ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.system_symbol("${key}_ic", symbol, 14.0, 12.5, 1u8, ui.IconTint.Color { color: c.fg })
+    }
+}
+
+pub fn send_icon_btn<Msg>(mut v: ui.View<Msg>, t: AppTheme, key: str, disabled: bool, move msg: Msg) {
+    let fg = if disabled {
+        t.text_muted
+    } else if t.is_dark {
+        t.accent_text
+    } else {
+        t.accent
+    }
+    if disabled {
+        let _ = move msg
+        let st = v.style(ui.Style { radius: 6.0, corners: .Rounded, opacity: 0.5 })
+        v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
+            v.describe(ui.DISABLED, "")
+            v.system_symbol("${key}_ic", "paperplane.fill", 16.0, 14.0, 1u8, ui.IconTint.Color { color: fg })
+        }
+        return
+    }
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(t.accent_soft)
+        pressed_bg: .Some(t.bg_pressed)
+        radius: 6.0
+        corners: .Rounded
+        focus_for: id
+    })
+    v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.system_symbol("${key}_ic", "paperplane.fill", 16.0, 14.0, 1u8, ui.IconTint.Color { color: fg })
+    }
+}
+
+pub fn filter_pill<Msg>(mut v: ui.View<Msg>, t: AppTheme, key: str, label: str, active: bool, move msg: Msg) {
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(11.5, ui.FACE_MEDIUM, .Center)
+        bg: .Some(if active { t.accent_soft } else { ui.Color.clear() })
+        hover_bg: .Some(if active { t.accent_soft } else { t.bg_hover })
+        pressed_bg: .Some(t.bg_pressed)
+        color: .Some(if active { t.accent_text } else { t.text_secondary })
+        hover_color: .Some(if active { t.accent_text } else { t.text_primary })
+        border_w: 1.0
+        border: .Some(if active { t.accent } else { t.border_hairline })
+        radius: 12.0
+        corners: .Capsule
+        pad: ui.Insets.xy(10.0, 3.0)
+        focus_for: id
+    })
+    v.button_box(key, label, .Hug, .Fixed(24.0), st, move msg)
+}
+
+pub fn header_tab<Msg>(mut v: ui.View<Msg>, t: AppTheme, key: str, label: str, active: bool, move msg: Msg) {
+    let id = v.scope_id().child(key)
+    let wrap_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(t.bg_hover)
+        radius: 4.0
+        pad: ui.Insets.xy(8.0, 0.0)
+        focus_for: id
+    })
+    let lbl_st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+        color: .Some(if active { t.text_primary } else { t.text_secondary })
+    })
+    let ind_st = v.style(ui.Style {
+        bg: .Some(if active { t.accent } else { ui.Color.clear() })
+        radius: 1.5
+    })
+    v.col(key, ui.Box { w: .Hug, h: .Fill, align: .Center, justify: .SpaceBetween, style: wrap_st }) { mut v =>
+        v.on_click(move msg)
+        v.row("${key}_sp", ui.Box { h: .Fixed(3.0) }) { mut _v => () }
+        v.text("${key}_lbl", label, lbl_st)
+        v.row("${key}_ind", ui.Box { w: .Fill, h: .Fixed(2.5), style: ind_st }) { mut _v => () }
+    }
 }
 
 @derive(Copy)
@@ -292,7 +474,7 @@ pub fn input_field<Msg>(mut v: ui.View<Msg>, t: AppTheme, key: str, placeholder:
     let st = v.style(ui.Style {
         pad: ui.Insets.xy(10.0, 6.0)
         radius: 6.0
-        corners: .Squircle
+        corners: .Rounded
         focus_for: id
         bg: .Some(t.bg_input)
         color: .Some(t.text_primary)
@@ -307,7 +489,7 @@ pub fn borderless_field<Msg>(mut v: ui.View<Msg>, t: AppTheme, key: str, placeho
     let id = v.scope_id().child(key)
     let st = v.style(ui.Style {
         pad: ui.Insets.xy(8.0, 6.0)
-        radius: 6.0
+        radius: 4.0
         focus_for: id
         bg: .Some(ui.Color.clear())
         color: .Some(t.text_primary)
@@ -321,8 +503,8 @@ pub fn segmented_two<Msg>(mut v: ui.View<Msg>, t: AppTheme, key: str, pair: SegP
         bg: .Some(t.bg_input)
         border_w: 1.0
         border: .Some(t.border_hairline)
-        radius: 7.0
-        corners: .Squircle
+        radius: 6.0
+        corners: .Rounded
         pad: ui.Insets.all(2.0)
     })
     let left_active = pair.active == 0u64
@@ -336,7 +518,7 @@ pub fn segmented_two<Msg>(mut v: ui.View<Msg>, t: AppTheme, key: str, pair: SegP
         color: .Some(if left_active { t.text_primary } else { t.text_secondary })
         border_w: if left_active { 1.0 } else { 0.0 }
         border: .Some(t.border_strong)
-        radius: 5.0
+        radius: 4.0
         corners: .Rounded
         pad: ui.Insets.xy(8.0, 3.0)
         focus_for: l_id
@@ -348,7 +530,7 @@ pub fn segmented_two<Msg>(mut v: ui.View<Msg>, t: AppTheme, key: str, pair: SegP
         color: .Some(if !left_active { t.text_primary } else { t.text_secondary })
         border_w: if !left_active { 1.0 } else { 0.0 }
         border: .Some(t.border_strong)
-        radius: 5.0
+        radius: 4.0
         corners: .Rounded
         pad: ui.Insets.xy(8.0, 3.0)
         focus_for: r_id
@@ -369,8 +551,8 @@ pub fn hairline_v<Msg>(mut v: ui.View<Msg>, t: AppTheme, key: str) {
     v.col(key, ui.Box { w: .Fixed(1.0), h: .Fill, style: st }) { mut _v => () }
 }
 
-pub fn presence_dot<Msg>(mut v: ui.View<Msg>, t: AppTheme, key: str, avail: str) {
-    let color = if avail == "Available" {
+priv fn presence_color(t: AppTheme, avail: str) -> ui.Color {
+    if avail == "Available" {
         t.status_ok
     } else if avail == "Busy" || avail == "DoNotDisturb" || avail == "DND" {
         t.status_danger
@@ -379,8 +561,19 @@ pub fn presence_dot<Msg>(mut v: ui.View<Msg>, t: AppTheme, key: str, avail: str)
     } else {
         t.status_offline
     }
-    let st = v.style(ui.Style { radius: 4.0, corners: .Circle, bg: .Some(color) })
+}
+
+pub fn presence_dot<Msg>(mut v: ui.View<Msg>, t: AppTheme, key: str, avail: str) {
+    let st = v.style(ui.Style { radius: 4.0, corners: .Circle, bg: .Some(presence_color(t, avail)) })
     v.row(key, ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: st }) { mut _v => () }
+}
+
+pub fn presence_badge<Msg>(mut v: ui.View<Msg>, t: AppTheme, key: str, avail: str, ring_bg: ui.Color) {
+    let ring = v.style(ui.Style { radius: 5.5, corners: .Circle, bg: .Some(ring_bg) })
+    let dot = v.style(ui.Style { radius: 3.5, corners: .Circle, bg: .Some(presence_color(t, avail)) })
+    v.row(key, ui.Box { w: .Fixed(11.0), h: .Fixed(11.0), align: .Center, justify: .Center, style: ring }) { mut v =>
+        v.row("${key}_d", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot }) { mut _v => () }
+    }
 }
 
 pub fn panel_style<Msg>(mut v: ui.View<Msg>, t: AppTheme) -> ui.StyleId {
@@ -388,12 +581,12 @@ pub fn panel_style<Msg>(mut v: ui.View<Msg>, t: AppTheme) -> ui.StyleId {
         bg: .Some(t.bg_elevated)
         border_w: 1.0
         border: .Some(t.border_hairline)
-        radius: 10.0
-        corners: .Squircle
+        radius: 8.0
+        corners: .Rounded
         pad: ui.Insets.all(12.0)
         shadow_blur: 14.0
         shadow_dy: 4.0
-        shadow_alpha: 0.28
+        shadow_alpha: if t.is_dark { 0.32 } else { 0.14 }
         fade_enter: true
         enter_dy: -4.0
     })
