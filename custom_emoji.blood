@@ -1,0 +1,217 @@
+namespace openteams_blood.custom_emoji
+
+const SLOT_CUSTOM_EMOJI: i32 = 20
+const GRAPH: str = "https://graph.microsoft.com"
+const CATALOG: str = "/beta/teamwork/messaging/customEmojis"
+const RECENT_LIMIT: u64 = 24
+
+pub struct CustomEmoji {
+    pub id: str
+    pub display_name: str
+    pub content_type: str
+}
+
+priv fn valid_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) { continue }
+        if b != 45u8 && b != 46u8 && b != 95u8 { return false }
+    }
+    true
+}
+
+@derive(Copy, Eq)
+pub enum EmojiPhase {
+    Idle
+    Catalog
+    Reaction
+}
+
+priv struct Pages {
+    endpoint: str = ""
+    token: str = ""
+    seen: Set<str> = Set.new<str>()
+    ids: Set<str> = Set.new<str>()
+    items: Vec<CustomEmoji> = Vec.new<CustomEmoji>()
+}
+
+pub struct CustomEmojiSync {
+    pub graph_base: str = GRAPH
+    pub phase: EmojiPhase = .Idle
+    pub status: i32 = 0
+    pub ok: bool = false
+    pub needs_reauth: bool = false
+    pub catalog: Vec<CustomEmoji> = Vec.new<CustomEmoji>()
+    pages: Pages = Pages {}
+}
+
+priv fn begin(mut s: CustomEmojiSync, sess: openteams_blood.auth.TeamsSession, phase: EmojiPhase, path: str, body: str) -> bool needs { openteams_blood.auth.MacNative } {
+    if s.phase != .Idle || (s.graph_base != GRAPH && !openteams_blood.media.local_mock(s.graph_base)) { return false }
+    let method = if phase == .Catalog { "GET" } else { "POST" }
+    let req = openteams_blood.media.Request { method: move method, url: "${s.graph_base}${path}", token: sess.graph_token.clone() }
+    if !openteams_blood.media.start_request(SLOT_CUSTOM_EMOJI, req, std.bytes.of_str(body)) { return false }
+    s.phase = phase
+    s.status = 0
+    s.ok = false
+    s.needs_reauth = false
+    true
+}
+
+pub fn CustomEmojiSync.start_catalog(mut s: CustomEmojiSync, sess: openteams_blood.auth.TeamsSession) -> bool needs { openteams_blood.auth.MacNative } {
+    if !begin(mut s, sess, .Catalog, CATALOG, "") { return false }
+    s.catalog.clear()
+    s.pages = Pages { endpoint: "${s.graph_base}${CATALOG}", token: sess.graph_token.clone() }
+    true
+}
+
+priv fn valid_segment(id: str) -> bool {
+    !id.is_empty() && id != "." && id != ".."
+}
+
+pub fn CustomEmojiSync.start_reaction(mut s: CustomEmojiSync, sess: openteams_blood.auth.TeamsSession, chat: str, message: str, emoji: CustomEmoji, add: bool) -> bool needs { openteams_blood.auth.MacNative } {
+    if !valid_segment(chat) || !valid_segment(message) || emoji.id.is_empty() || !valid_name(emoji.display_name) { return false }
+    let action = if add { "setReaction" } else { "unsetReaction" }
+    let path = "/beta/chats/${openteams_blood.teams.url_encode(chat)}/messages/${openteams_blood.teams.url_encode(message)}/${action}"
+    let body = "{\"reactionType\":\"custom\",\"displayName\":${std.json.encode(emoji.display_name)},\"reactionId\":${std.json.encode(emoji.id)}}"
+    begin(mut s, sess, .Reaction, path, body)
+}
+
+priv fn read_page(mut pages: Pages, body: str) -> str fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(body))
+    let rows = root.field("value")?
+    loop {
+        let .Some(row) = rows.next_elem()? else { break }
+        let id = row.str_or("id", "")?
+        let name = row.str_or("displayName", "")?
+        let mime = row.str_or("contentType", "")?
+        if id.is_empty() || !valid_name(name) || (mime != "image/png" && mime != "image/gif") { continue }
+        if pages.ids.insert_str_view(id) {
+            pages.items.push(CustomEmoji { id: move id, display_name: move name, content_type: move mime })
+        }
+    }
+    root.str_or("@odata.nextLink", "")?
+}
+
+priv fn fetch_next(mut pages: Pages, url: str) -> bool needs { openteams_blood.auth.MacNative } {
+    if pages.seen.len() >= 9 || !url.starts_with("${pages.endpoint}?") || url.contains("#") { return false }
+    if !openteams_blood.preview.web_url(url) || !pages.seen.insert_str_view(url) { return false }
+    let req = openteams_blood.media.Request { method: "GET", url: url.clone(), token: pages.token.clone() }
+    openteams_blood.media.start_request(SLOT_CUSTOM_EMOJI, req, Vec.new<u8>())
+}
+
+pub fn CustomEmojiSync.poll(mut s: CustomEmojiSync) -> bool needs { openteams_blood.auth.MacNative } {
+    if s.phase == .Idle { return false }
+    let state = openteams_blood.auth.MacNative.http_async_state(SLOT_CUSTOM_EMOJI)
+    if state == 0i32 { return false }
+    let .Some(r) = openteams_blood.channels.poll_request(SLOT_CUSTOM_EMOJI) else { return false }
+    s.status = r.status
+    s.needs_reauth = r.status == 401i32
+    if state == 1i32 && r.status >= 200i32 && r.status < 300i32 {
+        if s.phase == .Reaction {
+            s.ok = true
+        } else {
+            let next = try read_page(mut s.pages, r.body)
+            if next is .Ok(url) {
+                if url.is_empty() {
+                    s.catalog = std.mem.take(mut s.pages.items)
+                    s.ok = true
+                } else if fetch_next(mut s.pages, url) {
+                    return false
+                }
+            }
+        }
+    }
+    s.pages = Pages {}
+    s.phase = .Idle
+    true
+}
+
+@derive(std.Json)
+pub struct RecentEmoji {
+    pub key: str
+    pub uses: u64
+}
+
+pub fn record_use(mut entries: Vec<RecentEmoji>, key: str) {
+    if key.is_empty() { return }
+    let recent = Vec.with_capacity<RecentEmoji>(RECENT_LIMIT)
+    recent.push(RecentEmoji { key: key.clone(), uses: 1 })
+    for i in 0..entries.len() {
+        if entries[i].key == key {
+            recent[0].uses = entries[i].uses.saturating_add(1)
+        } else if recent.len() < RECENT_LIMIT {
+            recent.push(entries[i].clone())
+        }
+    }
+    entries = move recent
+}
+
+pub fn load_recent(directory: str) -> Vec<RecentEmoji> needs { std.sys.Fs } {
+    try {
+        let text = std.sys.Fs.read_text(std.path.join(directory, "emoji_recent.json"))?
+        let entries = std.json.decode<Vec<RecentEmoji>>(text)?
+        if entries.len() > RECENT_LIMIT { return entries.slice(0, RECENT_LIMIT) }
+        entries
+    } catch {
+        std.sys.IoError { .. } => Vec.new<RecentEmoji>()
+        std.Malformed { .. } => Vec.new<RecentEmoji>()
+        std.json.Bad { .. } => Vec.new<RecentEmoji>()
+    }
+}
+
+pub fn save_recent(directory: str, entries: Vec<RecentEmoji>) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(directory)?
+        let path = std.path.join(directory, "emoji_recent.json")
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode(entries)))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn exercise_recent() -> bool needs { std.sys.Fs, std.sys.Env, openteams_blood.auth.MacNative } fails { std.sys.IoError } {
+    let dir = std.path.join(std.sys.temp_dir(), openteams_blood.auth.new_uuid())
+    if std.sys.Fs.exists(dir)? { return false }
+    std.sys.Fs.make_dir_all(dir)?
+    defer std.sys.Fs.remove(dir)?
+    let entries = load_recent(dir)
+    record_use(mut entries, "e1")
+    record_use(mut entries, "e2")
+    record_use(mut entries, "e1")
+    if !save_recent(dir, entries) { return false }
+    let saved = load_recent(dir)
+    let path = std.path.join(dir, "emoji_recent.json")
+    defer std.sys.Fs.remove(path)?
+    for i in 0..RECENT_LIMIT { record_use(mut entries, "r${i}") }
+    if entries.len() != RECENT_LIMIT || entries[RECENT_LIMIT - 1].key != "r0" { return false }
+    std.sys.write_text(path, "{")?
+    let invalid = load_recent(dir)
+    invalid.is_empty() && saved.len() == 2 && saved[0].key == "e1" && saved[0].uses == 2 && saved[1].key == "e2"
+}
+
+priv fn finish(mut s: CustomEmojiSync) -> bool needs { openteams_blood.auth.MacNative } {
+    for _i in 0..600u64 {
+        if s.poll() { return s.ok }
+        openteams_blood.auth.MacNative.sleep_ms(10u32)
+    }
+    false
+}
+
+pub fn run_e2e_custom_emoji(base: str) -> u8 needs { openteams_blood.auth.MacNative, std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    if !openteams_blood.media.local_mock(base) { return 1u8 }
+    let sess = openteams_blood.auth.TeamsSession { graph_token: "mock-graph" }
+    let s = CustomEmojiSync { graph_base: base.clone() }
+    if s.start_catalog(openteams_blood.auth.TeamsSession {}) || !s.start_catalog(sess) || s.start_catalog(sess) || !finish(mut s) { return 2u8 }
+    if s.catalog.len() != 2 || s.catalog[0].id != "e1" || s.catalog[1].id != "e2" || s.catalog[1].content_type != "image/gif" { return 3u8 }
+    let emoji = s.catalog[0].clone()
+    if s.start_reaction(sess, "..", "m", emoji, true) { return 4u8 }
+    if !s.start_reaction(sess, "19:room", "m/1", emoji, true) || !finish(mut s) { return 5u8 }
+    if !s.start_reaction(sess, "19:room", "m/1", emoji, false) || !finish(mut s) { return 6u8 }
+    if !s.start_catalog(sess) || finish(mut s) || s.needs_reauth || s.status != 200i32 || !s.catalog.is_empty() { return 7u8 }
+    if !s.start_catalog(sess) || finish(mut s) || !s.needs_reauth || !s.pages.token.is_empty() { return 8u8 }
+    if !s.start_reaction(sess, "19:room", "m/1", emoji, true) || finish(mut s) || !s.needs_reauth { return 9u8 }
+    let persisted = try { exercise_recent()? } catch { std.sys.IoError { .. } => false }
+    if !persisted { return 10u8 }
+    openteams_blood.auth.write_line("custom emoji ok")
+    0u8
+}

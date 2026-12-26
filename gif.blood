@@ -1,0 +1,301 @@
+namespace openteams_blood.gif
+
+const SLOT_GIF: i32 = 19
+const DIRECTORY: str = "https://teams.cloud.microsoft/api/mt"
+const POLICY: str = "/beta/users/effectivePolicies"
+const COMMAND: str = "/beta/commands/com.microsoft.teamspace.inputextension.giphy/execute?version=1.0"
+const LIMIT: u64 = 27
+
+@derive(Copy, Eq)
+pub enum Rating {
+    Strict
+    Moderate
+    NoRestriction
+}
+
+pub struct Gif {
+    pub src: str
+    pub preview: str
+    pub title: str
+    pub width: u64
+    pub height: u64
+    pub rating: Rating
+}
+
+pub fn media(raw: str) -> bool {
+    let prefix = "https://media"
+    if !raw.starts_with(prefix) || raw.contains("#") || !openteams_blood.preview.web_url(raw) { return false }
+    let end = prefix.len()
+    while end < raw.len() && raw.byte(end) >= 48u8 && raw.byte(end) <= 57u8 { end += 1 }
+    if !raw[end..raw.len()].starts_with(".giphy.com/") { return false }
+    let query = try { raw.find("?")? } catch { NotFound { .. } => raw.len() }
+    let path = raw[0..query]
+    path.ends_with(".gif") || path.ends_with(".webp")
+}
+
+priv fn preview_url(url: str) -> str {
+    let end = try { url.find("?")? } catch { NotFound { .. } => url.len() }
+    if url[0..end].ends_with(".gif") {
+        return "${url[0..end - 4]}.webp${url[end..url.len()]}"
+    }
+    url.clone()
+}
+
+priv fn valid_size(width: u64, height: u64) -> bool {
+    width > 0 && width <= 8192 && height > 0 && height <= 8192
+}
+
+pub fn build_gif_html(gif: Gif) -> str {
+    if !media(gif.src) || !valid_size(gif.width, gif.height) { return "" }
+    let src = openteams_blood.messaging.escape_html(gif.src)
+    let title = openteams_blood.messaging.escape_html(gif.title)
+    "<p><readonly aria-label=\"${title}\" contenteditable=\"false\" itemtype=\"http://schema.skype.com/Giphy\" title=\"${title}\"><img src=\"${src}\" width=\"${gif.width}\" height=\"${gif.height}\" alt=\"${title}\"></readonly></p>"
+}
+
+priv fn dimension(field: std.json.Cursor) -> u64 fails { std.json.Bad } {
+    let value = field.field("fieldValue")?
+    if value.kind()? != .Str { return value.as_u64()? }
+    let text = value.as_str()?
+    try { std.num.parse_u64(text)? } catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }
+}
+
+priv fn short_title(text: str) -> str {
+    if text.is_empty() { return "GIF" }
+    let count = 0u64
+    for i in 0..text.len() {
+        if !text.is_char_boundary(i) { continue }
+        if count == 180 { return text[0..i].clone() }
+        count += 1
+    }
+    text.clone()
+}
+
+priv fn read_gif(row: std.json.Cursor, rating: Rating) -> Option<Gif> fails { std.json.Bad } {
+    let src = row.str_or("composeValue", "")?
+    if !media(src) { return .None }
+    let fields = row.field("fieldValues")?
+    let title = ""
+    let image = ""
+    let width = 0u64
+    let height = 0u64
+    loop {
+        let .Some(field) = fields.next_elem()? else { break }
+        match field.str_or("fieldName", "")? {
+            "title" => { title = field.str_or("fieldValue", "")?.trim() }
+            "image" => { image = field.str_or("fieldValue", "")? }
+            "width" => { width = dimension(field)? }
+            "height" => { height = dimension(field)? }
+            _ => {}
+        }
+    }
+    if !valid_size(width, height) { return .None }
+    let preview = if media(image) { preview_url(image) } else { preview_url(src) }
+    .Some(Gif {
+        src: move src
+        preview: move preview
+        title: short_title(title)
+        width: width
+        height: height
+        rating: rating
+    })
+}
+
+priv fn read_results(root: std.json.Cursor, rating: Rating) -> Vec<Gif> fails { std.json.Bad } {
+    let rows = root.field("result")?
+    let items = Vec.with_capacity<Gif>(LIMIT)
+    let seen = Set.new<str>()
+    while items.len() < LIMIT {
+        let .Some(row) = rows.next_elem()? else { break }
+        let result = try { read_gif(row, rating)? } catch { std.json.Bad { .. } => .None }
+        if result is .Some(item) {
+            if seen.insert(item.src.clone()) { items.push(move item) }
+        }
+    }
+    items
+}
+
+@derive(Copy, Eq)
+pub enum GifPhase {
+    Idle
+    Policy
+    Search
+}
+
+struct Search {
+    base: str
+    token: str
+    query: str
+    locale: str
+}
+
+pub struct GifSync {
+    pub phase: GifPhase = .Idle
+    pub status: i32 = 0
+    pub ok: bool = false
+    pub needs_reauth: bool = false
+    pub display: bool = false
+    pub rating: Option<Rating> = .None
+    pub items: Vec<Gif> = Vec.with_capacity<Gif>(0)
+    session_id: str = ""
+    pending: Option<Search> = .None
+}
+
+priv fn trim_base(base: str) -> str {
+    let end = base.len()
+    while end > 0 && base.byte(end - 1) == 47u8 { end -= 1 }
+    base[0..end].clone()
+}
+
+priv fn regional_directory(base: str, prefix: str) -> str {
+    if !base.starts_with(prefix) { return "" }
+    let area = base[prefix.len()..base.len()]
+    if !openteams_blood.auth.is_valid_csa_base("https://teams.cloud.microsoft/api/csa/${area}") { return "" }
+    "${DIRECTORY}/${area}"
+}
+
+pub fn directory_base(sess: openteams_blood.auth.TeamsSession) -> str {
+    let base = trim_base(sess.directory_base)
+    if base == DIRECTORY || openteams_blood.media.local_mock(base) { return base }
+    let dir = regional_directory(base, "${DIRECTORY}/")
+    if !dir.is_empty() { return dir }
+    let csa = regional_directory(trim_base(sess.csa_base), "https://teams.cloud.microsoft/api/csa/")
+    if !csa.is_empty() { return csa }
+    regional_directory(trim_base(sess.messaging_base), "https://teams.cloud.microsoft/api/chatsvc/")
+}
+
+priv fn post(s: GifSync, url: str, token: str, body: str) -> bool needs { openteams_blood.auth.MacNative } {
+    let req = openteams_blood.media.Request {
+        method: "POST"
+        url: url.clone()
+        token: token.clone()
+        header: "x-ms-teams-giphy"
+        value: s.session_id.clone()
+    }
+    openteams_blood.media.start_request(SLOT_GIF, req, std.bytes.of_str(body))
+}
+
+priv fn begin(mut s: GifSync, base: str, token: str) -> bool needs { openteams_blood.auth.MacNative } {
+    if s.phase != .Idle || base.is_empty() { return false }
+    if s.session_id.is_empty() { s.session_id = openteams_blood.auth.new_uuid() }
+    if !post(s, "${base}${POLICY}", token, "[\"teamsMessagingPolicy\"]") { return false }
+    s.phase = .Policy
+    s.status = 0
+    s.ok = false
+    s.needs_reauth = false
+    s.display = false
+    s.rating = .None
+    s.items.clear()
+    true
+}
+
+pub fn GifSync.start_policy(mut s: GifSync, sess: openteams_blood.auth.TeamsSession) -> bool needs { openteams_blood.auth.MacNative } {
+    begin(mut s, directory_base(sess), sess.directory_token)
+}
+
+pub fn GifSync.start_search(mut s: GifSync, sess: openteams_blood.auth.TeamsSession, query: str, locale: str) -> bool needs { openteams_blood.auth.MacNative } {
+    let base = directory_base(sess)
+    if !begin(mut s, base, sess.directory_token) { return false }
+    s.pending = .Some(Search {
+        base: move base
+        token: sess.directory_token.clone()
+        query: query.clone()
+        locale: locale.clone()
+    })
+    true
+}
+
+priv fn search_body(item: Search, rating: Rating) -> str {
+    let wire = match rating {
+        .Strict => "y"
+        .Moderate => "g"
+        .NoRestriction => "pg-13"
+    }
+    "[{\"name\":\"query\",\"value\":${std.json.encode(item.query)}},{\"name\":\"rating\",\"value\":\"${wire}\"},{\"name\":\"limit\",\"value\":\"${LIMIT}\"},{\"name\":\"lang\",\"value\":${std.json.encode(item.locale)}}]"
+}
+
+priv fn advance(mut s: GifSync, text: str) -> bool needs { openteams_blood.auth.MacNative } fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(text))
+    if s.phase == .Search {
+        let .Some(rating) = s.rating else { return false }
+        s.items = read_results(root, rating)?
+        s.ok = true
+        return false
+    }
+    let entry = root.field("teamsMessagingPolicy")?
+    if entry.str_or("resultCode", "")? == "Error" || entry.opt_field("errorType")?.is_some() { return false }
+    let value = entry.field("value")?
+    let display = match value.get_field("allowGiphyDisplay")? {
+        .Some(flag) => flag.as_bool()?
+        .None => true
+    }
+    if display && value.bool_or("allowGiphy", false)? {
+        let rating: Rating = .Moderate
+        if value.get_field("giphyRatingType")? is .Some(kind) {
+            let name = if kind.kind()? == .Str { kind.as_str()? } else { "" }
+            rating = match name {
+                "Moderate" => .Moderate
+                "NoRestriction" => .NoRestriction
+                _ => .Strict
+            }
+        }
+        s.rating = .Some(rating)
+    }
+    s.display = display
+    let .Some(item) = std.mem.replace(mut s.pending, .None) else {
+        s.ok = true
+        return false
+    }
+    let .Some(rating) = s.rating else { return false }
+    if !post(s, "${item.base}${COMMAND}", item.token, search_body(item, rating)) { return false }
+    s.phase = .Search
+    true
+}
+
+pub fn GifSync.poll(mut s: GifSync) -> bool needs { openteams_blood.auth.MacNative } {
+    if s.phase == .Idle { return false }
+    let .Some(r) = openteams_blood.channels.poll_request(SLOT_GIF) else { return false }
+    s.status = r.status
+    s.needs_reauth = r.status == 401i32
+    if r.body.len() <= 1000000 && (r.status == 200i32 || (r.status == 206i32 && s.phase == .Policy)) {
+        let pending = try { advance(mut s, r.body)? } catch { std.json.Bad { .. } => false }
+        if pending { return false }
+    }
+    s.phase = .Idle
+    s.pending = .None
+    true
+}
+
+priv fn finish(mut s: GifSync) -> bool needs { openteams_blood.auth.MacNative } {
+    for _i in 0..600u64 {
+        if s.poll() { return s.ok }
+        openteams_blood.auth.MacNative.sleep_ms(10u32)
+    }
+    false
+}
+
+pub fn run_e2e_gif(mock_base: str) -> u8 needs { openteams_blood.auth.MacNative, std.sys.Stdio } {
+    if !openteams_blood.media.local_mock(mock_base) { return 1u8 }
+    let blocked = "http://media.giphy.com/a.gif,https://media.giphy.com:443/a.gif,https://media.giphy.com/a.gif#x,https://media.giphy.com.evil.com/a.gif,https://mediax.giphy.com/a.gif,https://media.giphy.com@evil.org/a.gif,https://media.giphy.com/a.png?x=.gif,https://media.giphy.com/a.jpg".split(",")
+    for i in 0..blocked.len() {
+        if media(blocked[i]) { return 2u8 }
+    }
+    if !media("https://media123.giphy.com/a.webp?x=1") { return 3u8 }
+    let fallback = openteams_blood.auth.TeamsSession { directory_base: "https://teams.cloud.microsoft.evil/api/mt/na" }
+    if !directory_base(fallback).is_empty() { return 11u8 }
+    fallback.csa_base = "https://teams.cloud.microsoft/api/csa/eu-1/"
+    if directory_base(fallback) != "${DIRECTORY}/eu-1" { return 12u8 }
+    fallback.directory_base = "${DIRECTORY}/na/"
+    if directory_base(fallback) != "${DIRECTORY}/na" { return 13u8 }
+    let sess = openteams_blood.auth.TeamsSession { directory_base: mock_base.clone(), directory_token: "mock-dir" }
+    let s = GifSync { session_id: "00000000-0000-4000-8000-000000000019" }
+    if !s.start_search(sess, "cats & dogs", "en-US") || s.start_policy(sess) || !finish(mut s) { return 4u8 }
+    if s.items.len() != 1 || !s.display || s.rating != .Some(.Moderate) { return 5u8 }
+    if s.items[0].preview != "https://media.giphy.com/small.webp" { return 6u8 }
+    let expected = "<p><readonly aria-label=\"Cats &amp; Dogs\" contenteditable=\"false\" itemtype=\"http://schema.skype.com/Giphy\" title=\"Cats &amp; Dogs\"><img src=\"https://media2.giphy.com/a.gif?x=1&amp;y=2\" width=\"320\" height=\"200\" alt=\"Cats &amp; Dogs\"></readonly></p>"
+    if build_gif_html(s.items[0]) != expected { return 7u8 }
+    if !s.start_search(sess, "", "en-US") || finish(mut s) || s.display || s.rating.is_some() || !s.items.is_empty() || s.status != 200i32 { return 8u8 }
+    if !s.start_search(sess, "cats & dogs", "en-US") || finish(mut s) || !s.needs_reauth || s.status != 401i32 { return 9u8 }
+    if !s.start_policy(sess) || finish(mut s) || !s.needs_reauth || s.status != 401i32 || s.pending.is_some() { return 10u8 }
+    openteams_blood.auth.write_line("gif ok")
+    0u8
+}

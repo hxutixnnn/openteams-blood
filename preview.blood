@@ -1,0 +1,249 @@
+namespace openteams_blood.preview
+
+const SLOT_PREVIEW: i32 = 18
+const AUTHZ: str = "https://teams.microsoft.com/api/authsvc/v1.0/authz"
+
+pub fn web_url(raw: str) -> bool {
+    if raw.len() > 8192 { return false }
+    for c in raw.chars() {
+        if c < 32 || (c >= 127 && c <= 159) || std.text.is_whitespace(c) { return false }
+        if c == 34 || c == 39 || c == 60 || c == 62 || c == 92 || c == 96 { return false }
+    }
+    try {
+        let url = std.url.parse_view(raw)?
+        let scheme = url.scheme.clone()
+        (std.text.eq_ignore_ascii_case(scheme, "http") || std.text.eq_ignore_ascii_case(scheme, "https")) && !url.host.is_empty() && url.userinfo.is_empty() && raw.byte(scheme.len() + 3) != 64u8
+    } catch { std.Malformed { .. } => false }
+}
+
+priv fn proxy_url(raw: str, thumbnail: bool) -> bool {
+    if !raw.starts_with("https://") || !web_url(raw) { return false }
+    try {
+        let url = std.url.parse_view(raw)?
+        if url.port.is_some() || url.fragment.is_some() { return false }
+        let host = "${url.host}"
+        host = std.text.ascii_lower_str(host)
+        if host != "urlp.asm.skype.com" && host != "urlp.sfbassets.com" && !host.ends_with(".asyncgw.teams.microsoft.com") { return false }
+        if host.starts_with(".") || host.contains("..") { return false }
+        for i in 0..host.len() {
+            let b = host.byte(i)
+            if !(b >= 97u8 && b <= 122u8) && !(b >= 48u8 && b <= 57u8) && b != 45u8 && b != 46u8 { return false }
+        }
+        let end = 8u64 + host.len()
+        if end < raw.len() && raw.byte(end) != 47u8 { return false }
+        let path = url.path
+        if !thumbnail { return url.query.is_none() && (path == "/" || path == "/urlp") }
+        url.query.is_some() && (path == "/v1/url/content" || path == "/urlp/v1/url/content" ||
+            path == "/v1/url/image/Favicon" || path == "/urlp/v1/url/image/Favicon")
+    } catch { std.Malformed { .. } => false }
+}
+
+pub struct Preview {
+    pub url: str
+    pub enabled: bool = true
+    pub title: str = ""
+    pub description: str = ""
+    pub thumbnail: str = ""
+    pub width: u64 = 0
+    pub height: u64 = 0
+}
+
+priv fn enough_content(title: str, description: str, thumbnail: str) -> bool {
+    if title.is_empty() { return !description.is_empty() && !thumbnail.is_empty() }
+    !description.is_empty() || !thumbnail.is_empty()
+}
+
+priv fn card(data: std.json.Cursor, url: str, modern: bool, enabled: bool) -> Option<Preview> fails { std.json.Bad } {
+    let title = data.str_or("title", "")?.trim()
+    let description = data.str_or("description", "")?.trim()
+    let image = if modern { "thumbnail" } else { "previewurl" }
+    let src = data.str_or(image, "")?.trim()
+    let thumbnail = if proxy_url(src, true) { src.clone() } else { "" }
+    if !enough_content(title, description, thumbnail) { return .None }
+    let result = Preview { url: url.clone(), enabled, title: move title, description: move description, thumbnail: move thumbnail }
+    let meta = if modern { "thumbnail_meta" } else { "previewmeta" }
+    if data.opt_field(meta)? is .Some(size) {
+        let dimensions = try { (size.field("width")?.as_u64()?, size.field("height")?.as_u64()?) } catch { std.json.Bad { .. } => (0u64, 0u64) }
+        result.width = dimensions.0
+        result.height = dimensions.1
+    }
+    .Some(move result)
+}
+
+pub fn parse_received_preview(properties: str) -> Option<Preview> {
+    try {
+        let root = std.json.Cursor.new(std.bytes.of_str(properties))
+        let previews = root.opt_field("urlpreviews")?
+        let modern = previews.is_some()
+        let raw = previews ?? root.field("links")?
+        let rows = match raw.kind()? {
+            .Str => std.json.Cursor.new(std.bytes.of_str(raw.as_str()?))
+            .Array => raw
+            _ => return .None
+        }
+        loop {
+            let .Some(item) = rows.next_elem()? else { return .None }
+            if item.get_field("fileShareUrlMeta")?.is_some() || item.get_field("recapSharingLinkMeta")?.is_some() { continue }
+            if modern {
+                let source = item.field("value")?
+                let url = source.str_or("url", "")?.trim()
+                if !web_url(url) || source.str_or("thumbnail", "")?.trim().is_empty() { return .None }
+                return card(source, url, true, true)?
+            }
+            let url = item.str_or("url", "")?.trim()
+            if !web_url(url) { return .None }
+            let enabled = item.opt_bool("previewenabled")? ?? false
+            if item.opt_field("preview")? is .Some(data) {
+                if card(data, url, false, enabled)? is .Some(value) { return .Some(move value) }
+            }
+            if enabled { return .None }
+            return .Some(Preview { url: move url, enabled: false })
+        }
+    } catch { std.json.Bad { .. } => .None }
+}
+
+pub fn build_preview_links_json(p: Preview) -> str {
+    if !web_url(p.url) { return "[]" }
+    let thumbnail = if proxy_url(p.thumbnail, true) { p.thumbnail.clone() } else { "" }
+    if p.enabled && !enough_content(p.title, p.description, thumbnail) { return "[]" }
+    let fields = Vec.with_capacity<str>(4)
+    if !p.title.is_empty() { fields.push("\"title\":${std.json.encode(p.title)}") }
+    if !p.description.is_empty() { fields.push("\"description\":${std.json.encode(p.description)}") }
+    if !thumbnail.is_empty() { fields.push("\"previewurl\":${std.json.encode(thumbnail)}") }
+    if p.width > 0 && p.height > 0 { fields.push("\"previewmeta\":{\"width\":${p.width},\"height\":${p.height}}") }
+    let body = std.text.join(fields, ",")
+    "[{\"@type\":\"http://schema.skype.com/HyperLink\",\"itemid\":\"0\",\"url\":${std.json.encode(p.url)},\"previewenabled\":${p.enabled},\"preview\":{${body}}}]"
+}
+
+@derive(Copy, Eq)
+pub enum PreviewPhase {
+    Idle
+    Discover
+    Lookup
+}
+
+pub struct PreviewSync {
+    pub phase: PreviewPhase = .Idle
+    pub status: i32 = 0
+    pub needs_reauth: bool = false
+    pub preview: Option<Preview> = .None
+    pub urlp_base: str = ""
+    mock_base: str = ""
+    token: str = ""
+    target: str = ""
+}
+
+priv fn lookup(s: PreviewSync, raw: str, token: str, url: str) -> bool needs { openteams_blood.auth.MacNative } {
+    let end = raw.len()
+    while end > 0 && raw.byte(end - 1) == 47u8 { end -= 1 }
+    let base = raw[0..end]
+    let mock = s.mock_base
+    if mock.is_empty() {
+        if !proxy_url(base, false) && !(s.urlp_base == raw && openteams_blood.media.local_mock(base)) { return false }
+    } else if base != mock && base != "${mock}/urlp" { return false }
+    let req = openteams_blood.media.Request {
+        method: "GET"
+        url: "${base}/v1/url/richInfo?url=${openteams_blood.teams.url_encode(url)}"
+        token: token.clone()
+        header: "x-ms-teams-urlp"
+    }
+    openteams_blood.media.start_request(SLOT_PREVIEW, req, Vec.with_capacity<u8>(0))
+}
+
+pub fn PreviewSync.start_lookup(mut s: PreviewSync, sess: openteams_blood.auth.TeamsSession, url: str) -> bool needs { openteams_blood.auth.MacNative } {
+    if s.phase != .Idle || !web_url(url) || sess.messaging_token.is_empty() { return false }
+    if !s.urlp_base.is_empty() {
+        if !lookup(s, s.urlp_base, sess.messaging_token, url) { return false }
+        s.phase = .Lookup
+    } else {
+        if !s.mock_base.is_empty() && !openteams_blood.media.local_mock(s.mock_base) { return false }
+        let endpoint = if s.mock_base.is_empty() { AUTHZ } else { "${s.mock_base}/api/authsvc/v1.0/authz" }
+        let req = openteams_blood.media.Request { method: "POST", url: move endpoint, token: sess.directory_token.clone() }
+        if !openteams_blood.media.start_request(SLOT_PREVIEW, req, Vec.with_capacity<u8>(0)) { return false }
+        s.phase = .Discover
+        s.token = sess.messaging_token.clone()
+    }
+    s.target = url.clone()
+    s.status = 0
+    s.needs_reauth = false
+    s.preview = .None
+    true
+}
+
+priv fn advance(mut s: PreviewSync, body: str) -> bool needs { openteams_blood.auth.MacNative } fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(body))
+    if s.phase == .Lookup {
+        s.preview = card(root.field("urlInfo")?, s.target, true, true)?
+        return false
+    }
+    let raw = root.field("regionGtms")?.field("urlpV2")?.as_str()?
+    if !lookup(s, raw, s.token, s.target) { return false }
+    s.phase = .Lookup
+    s.token = ""
+    true
+}
+
+pub fn PreviewSync.poll(mut s: PreviewSync) -> bool needs { openteams_blood.auth.MacNative } {
+    if s.phase == .Idle { return false }
+    let .Some(r) = openteams_blood.channels.poll_request(SLOT_PREVIEW) else { return false }
+    s.status = r.status
+    s.needs_reauth = r.status == 401i32
+    if r.status == 200i32 && r.body.len() <= 524288 {
+        let pending = try { advance(mut s, r.body)? } catch { std.json.Bad { .. } => false }
+        if pending { return false }
+    }
+    s.phase = .Idle
+    s.token = ""
+    s.target = ""
+    true
+}
+
+priv fn finish(mut s: PreviewSync) -> bool needs { openteams_blood.auth.MacNative } {
+    for _i in 0..600u64 {
+        if s.poll() { return s.preview.is_some() }
+        openteams_blood.auth.MacNative.sleep_ms(10u32)
+    }
+    false
+}
+
+pub fn run_e2e_preview(mock_base: str) -> u8 needs { openteams_blood.auth.MacNative, std.sys.Stdio } {
+    if !openteams_blood.media.local_mock(mock_base) { return 1u8 }
+    let target = "https://example.org/a?x=1&y=2"
+    let image = "https://urlp.asm.skype.com/v1/url/content?id=1"
+    let unsafe = "ftp://x,https:///x,https://@x,https://u:p@x,https://x/a b,https://x/a b,https://x/\t,https://x/\\a,https://x/<,https://x/>,https://x/\",https://x/',https://x/`".split(",")
+    for url in unsafe {
+        if web_url(url) { return 2u8 }
+    }
+    let long_url = "http://x/"
+    while long_url.len() < 8192 { long_url.push("a") }
+    if !web_url(long_url) { return 3u8 }
+    long_url.push("b")
+    if web_url(long_url) || !web_url("http://example.org:8080/a@b") { return 4u8 }
+    let blocked = "https://urlp.asm.skype.com.evil,https://urlp.asm.skype.com:443,https://urlp.sfbassets.com:,https://x@urlp.sfbassets.com,http://urlp.asm.skype.com,https://asyncgw.teams.microsoft.com,https://.asyncgw.teams.microsoft.com,https://x.asyncgw.teams.microsoft.com/other,https://urlp.sfbassets.com/urlp?x".split(",")
+    for base in blocked {
+        if proxy_url(base, false) { return 5u8 }
+    }
+    if !proxy_url("https://urlp.sfbassets.com", false) || !proxy_url("https://eu.asyncgw.teams.microsoft.com/urlp", false) { return 6u8 }
+    if proxy_url("${image}#frag", true) || proxy_url("https://urlp.asm.skype.com/v1/url/content", true) { return 7u8 }
+    let modern = "{\"urlpreviews\":[{\"fileShareUrlMeta\":{}},{\"recapSharingLinkMeta\":{}},{\"value\":{\"url\":\"${target}\",\"title\":\"A \\\"B\\\"\",\"thumbnail\":\"${image}\",\"thumbnail_meta\":{\"width\":12,\"height\":34}}}]}"
+    let .Some(received) = parse_received_preview(modern) else { return 8u8 }
+    let links = build_preview_links_json(received)
+    let .Some(legacy) = parse_received_preview("{\"links\":${std.json.encode(links)}}") else { return 9u8 }
+    if !legacy.enabled || legacy.url != target || legacy.title != "A \"B\"" || legacy.thumbnail != image || legacy.width != 12 || legacy.height != 34 { return 10u8 }
+    let .Some(removed) = parse_received_preview("{\"links\":[{\"url\":\"${target}\",\"previewenabled\":false}]}") else { return 11u8 }
+    if removed.enabled || !build_preview_links_json(removed).contains("\"previewenabled\":false") { return 12u8 }
+    if parse_received_preview("{\"links\":[{\"url\":\"javascript:bad\"}]}").is_some() { return 13u8 }
+    let sess = openteams_blood.auth.TeamsSession { directory_token: "mock-dir", messaging_token: "mock-msg" }
+    let s = PreviewSync { mock_base: mock_base.clone() }
+    if s.start_lookup(sess, "file:///tmp/test") || !s.start_lookup(sess, target) || s.start_lookup(sess, target) || !finish(mut s) { return 14u8 }
+    let .Some(p) = s.preview else { return 15u8 }
+    if p.url != target || p.title != "Blood" || p.description != "Preview" || p.thumbnail != image { return 16u8 }
+    if !s.start_lookup(sess, target) || finish(mut s) || s.phase != .Idle || s.status != 200i32 || s.needs_reauth { return 17u8 }
+    if !s.start_lookup(sess, target) || finish(mut s) || !s.needs_reauth || !s.token.is_empty() { return 18u8 }
+    s = PreviewSync { urlp_base: mock_base.clone() }
+    if !s.start_lookup(sess, target) || !finish(mut s) || s.needs_reauth { return 19u8 }
+    if !s.start_lookup(sess, target) || finish(mut s) || s.phase != .Idle || s.status != 200i32 || s.needs_reauth { return 20u8 }
+    if !s.start_lookup(sess, target) || finish(mut s) || !s.needs_reauth || !s.token.is_empty() { return 21u8 }
+    openteams_blood.auth.write_line("preview ok")
+    0u8
+}
