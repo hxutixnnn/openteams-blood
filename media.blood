@@ -1,0 +1,249 @@
+namespace openteams_blood.media
+
+const SLOT_MEDIA: i32 = 14
+const AUTHZ: str = "https://teams.microsoft.com/api/authsvc/v1.0/authz"
+
+@derive(Copy, Eq)
+pub enum MediaAccess {
+    Blocked
+    Skype
+    Public
+}
+
+priv fn alphanumeric(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}
+
+priv fn safe_id(id: str) -> bool {
+    if id.is_empty() { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if !alphanumeric(b) && b != 45u8 && b != 95u8 { return false }
+    }
+    true
+}
+
+pub fn media_access(url: str) -> MediaAccess {
+    if !url.starts_with("https://") { return .Blocked }
+    let end = url.len()
+    for i in 8u64..url.len() {
+        let b = url.byte(i)
+        if b == 47u8 || b == 63u8 || b == 35u8 {
+            end = i
+            break
+        }
+        if !alphanumeric(b) && b != 45u8 && b != 46u8 { return .Blocked }
+    }
+    let host = url[8..end]
+    if host.is_empty() || host.starts_with(".") || host.contains("..") { return .Blocked }
+    if host.ends_with(".teams.cdn.office.net") || host.ends_with(".giphy.com") { return .Public }
+    if host == "asyncgw.teams.microsoft.com" || host.ends_with(".asyncgw.teams.microsoft.com") || host.ends_with(".asm.skype.com") { return .Skype }
+    .Blocked
+}
+
+pub fn fullsize_image_url(url: str) -> str {
+    let end = url.len()
+    let start = 0u64
+    for i in 0..url.len() {
+        if url.byte(i) == 63u8 || url.byte(i) == 35u8 {
+            end = i
+            break
+        }
+        if url.byte(i) == 47u8 && url[i..url.len()].starts_with("/views/") { start = i + 7 }
+    }
+    if start == 0 { return url.clone() }
+    let view = if url[0..end].ends_with("_anim") { "imgpsh_fullsize_anim" } else { "imgpsh_fullsize" }
+    "${url[0..start]}${view}${url[end..url.len()]}"
+}
+
+pub fn build_image_html(id: str, url: str, alt: str) -> str {
+    if !safe_id(id) || media_access(url) != .Skype { return "" }
+    let src = openteams_blood.messaging.escape_html(url)
+    let label = if alt.is_empty() { "" } else { " alt=\"${openteams_blood.messaging.escape_html(alt)}\"" }
+    "<p><img id=\"${id}\" itemid=\"${id}\" href=\"${src}\" target-src=\"${src}\" src=\"${src}\"${label} itemtype=\"http://schema.skype.com/AMSImage\"></p>"
+}
+
+pub fn local_mock(base: str) -> bool {
+    let prefix = "http://127.0.0.1:"
+    if !base.starts_with(prefix) || base.len() <= prefix.len() { return false }
+    for i in prefix.len()..base.len() {
+        if base.byte(i) < 48u8 || base.byte(i) > 57u8 { return false }
+    }
+    true
+}
+
+pub struct Request {
+    pub method: str
+    pub url: str
+    pub token: str
+    pub header: str = ""
+    pub value: str = ""
+}
+
+pub fn start_request(slot: i32, req: Request, bytes: Vec<u8>) -> bool needs { openteams_blood.auth.MacNative } {
+    if req.token.is_empty() { return false }
+    let rc = -1i32
+    provide { std.mem.Arena } {
+        rc = try {
+            let method = std.ffi.CStr.from_str(req.method)?
+            let url = std.ffi.CStr.from_str(req.url)?
+            let token = std.ffi.CStr.from_str(req.token)?
+            let header = std.ffi.CStr.from_str(req.header)?
+            let value = std.ffi.CStr.from_str(req.value)?
+            openteams_blood.auth.MacNative.http_async_start(slot, method, url, token, header, value, bytes, bytes.len())
+        } catch { std.Malformed { .. } => -1i32 }
+    }
+    rc == 0i32
+}
+
+@derive(Copy, Eq)
+pub enum MediaPhase {
+    Idle
+    Discover
+    Create
+    Upload
+}
+
+pub struct MediaSync {
+    pub phase: MediaPhase = .Idle
+    pub status: i32 = 0
+    pub needs_reauth: bool = false
+    pub ok: bool = false
+    pub ams: str = ""
+    pub ams_v2: str = ""
+    pub image_id: str = ""
+    pub image_url: str = ""
+    mock_base: str = ""
+    token: str = ""
+    chat: str = ""
+    object_id: str = ""
+    image: Vec<u8> = Vec.with_capacity<u8>(0)
+}
+
+pub fn MediaSync.start_discovery(mut s: MediaSync, sess: openteams_blood.auth.TeamsSession) -> bool needs { openteams_blood.auth.MacNative } {
+    if s.phase != .Idle { return false }
+    let url = if s.mock_base.is_empty() { AUTHZ } else { "${s.mock_base}/api/authsvc/v1.0/authz" }
+    let req = Request { method: "POST", url: move url, token: sess.directory_token.clone() }
+    if !start_request(SLOT_MEDIA, req, Vec.with_capacity<u8>(0)) { return false }
+    s.phase = .Discover
+    s.status = 0
+    s.ok = false
+    s.needs_reauth = false
+    s.ams = ""
+    s.ams_v2 = ""
+    s.image_id = ""
+    s.image_url = ""
+    true
+}
+
+pub fn MediaSync.start_upload(mut s: MediaSync, sess: openteams_blood.auth.TeamsSession, chat: str, move image: Vec<u8>) -> bool needs { openteams_blood.auth.MacNative } {
+    if chat.is_empty() || image.is_empty() || sess.messaging_token.is_empty() || !s.start_discovery(sess) { return false }
+    s.token = sess.messaging_token.clone()
+    s.chat = chat.clone()
+    s.image = move image
+    true
+}
+
+priv fn media_base(raw: str, mock: str) -> Option<str> {
+    let end = raw.len()
+    while end > 0 && raw.byte(end - 1) == 47u8 { end -= 1 }
+    let base = raw[0..end]
+    if !mock.is_empty() {
+        if base != mock { return .None }
+    } else {
+        if media_access(base) != .Skype || base[8..end].contains("/") || base.contains("?") || base.contains("#") { return .None }
+    }
+    .Some(base.clone())
+}
+
+priv fn advance(mut s: MediaSync, text: str) -> bool needs { openteams_blood.auth.MacNative } fails { std.json.Bad } {
+    if s.phase == .Upload {
+        s.image_id = s.object_id.clone()
+        s.image_url = "${s.ams}/v1/objects/${s.image_id}/views/imgo"
+        s.ok = true
+        return false
+    }
+    let root = std.json.Cursor.new(std.bytes.of_str(text))
+    if s.phase == .Discover {
+        let gtms = root.field("regionGtms")?
+        let .Some(view) = media_base(gtms.str_or("ams", "")?, "") else { return false }
+        let .Some(base) = media_base(gtms.str_or("amsV2", "")?, s.mock_base) else { return false }
+        s.ams = move view
+        s.ams_v2 = move base
+        if s.image.is_empty() {
+            s.ok = true
+            return false
+        }
+        let body = "{\"type\":\"pish/image\",\"permissions\":{${std.json.encode(s.chat)}:[\"read\"]},\"sharingMode\":\"Inline\",\"filename\":\"MicrosoftTeams-image.png\"}"
+        let req = Request { method: "POST", url: "${s.ams_v2}/v1/objects/", token: s.token.clone(), header: "x-ms-teams-ams-create" }
+        if !start_request(SLOT_MEDIA, req, std.bytes.of_str(body)) { return false }
+        s.phase = .Create
+        return true
+    }
+    let id = root.str_or("id", "")?
+    if !safe_id(id) { return false }
+    let req = Request { method: "PUT", url: "${s.ams_v2}/v1/objects/${id}/content/imgpsh", token: s.token.clone(), header: "x-ms-teams-ams-upload" }
+    if !start_request(SLOT_MEDIA, req, s.image) { return false }
+    s.object_id = move id
+    s.phase = .Upload
+    true
+}
+
+pub fn MediaSync.poll(mut s: MediaSync) -> bool needs { openteams_blood.auth.MacNative } {
+    if s.phase == .Idle { return false }
+    let state = openteams_blood.auth.MacNative.http_async_state(SLOT_MEDIA)
+    if state == 0i32 { return false }
+    let .Some(r) = openteams_blood.channels.poll_request(SLOT_MEDIA) else { return false }
+    s.status = r.status
+    s.needs_reauth = r.status == 401i32
+    if state == 1i32 && r.status >= 200i32 && r.status < 300i32 {
+        let pending = try { advance(mut s, r.body)? } catch { std.json.Bad { .. } => false }
+        if pending { return false }
+    }
+    s.phase = .Idle
+    s.token = ""
+    s.chat = ""
+    s.object_id = ""
+    s.image = Vec.with_capacity<u8>(0)
+    true
+}
+
+priv fn finish(mut s: MediaSync) -> bool needs { openteams_blood.auth.MacNative } {
+    for _i in 0..600u64 {
+        if s.poll() { return s.ok }
+        openteams_blood.auth.MacNative.sleep_ms(10u32)
+    }
+    false
+}
+
+priv fn image_fixture() -> Vec<u8> {
+    let image = std.bytes.of_str("PNG")
+    image.push(0u8)
+    image.push(255u8)
+    image
+}
+
+pub fn run_e2e_media(base: str) -> u8 needs { openteams_blood.auth.MacNative, std.sys.Stdio } {
+    if !local_mock(base) { return 1u8 }
+    let unsafe = "https://asyncgw.teams.microsoft.com.evil.example,https://asyncgw.teams.microsoft.com@evil.example,https://evil.example@x.asm.skype.com,http://x.asm.skype.com,https://notasyncgw.teams.microsoft.com,https://evil.example:443@asyncgw.teams.microsoft.com".split(",")
+    for i in 0..unsafe.len() {
+        if media_access(unsafe[i]) != .Blocked { return 2u8 }
+    }
+    if media_access("https://media.giphy.com/a") != .Public || media_access("https://statics.teams.cdn.office.net/x") != .Public || media_access("https://eu.asyncgw.teams.microsoft.com/x") != .Skype { return 3u8 }
+    if fullsize_image_url("https://x.asm.skype.com/views/imgo_anim?q=1") != "https://x.asm.skype.com/views/imgpsh_fullsize_anim?q=1" { return 4u8 }
+    let sess = openteams_blood.auth.TeamsSession { directory_token: "mock-dir", messaging_token: "mock-msg" }
+    let s = MediaSync { mock_base: base.clone() }
+    if !s.start_upload(sess, "19:room", image_fixture()) || s.start_discovery(sess) || !finish(mut s) { return 5u8 }
+    let url = "https://eu.asm.skype.com/v1/objects/im-1_2/views/imgo"
+    if s.image_url != url || s.image_id != "im-1_2" || fullsize_image_url(url) != "https://eu.asm.skype.com/v1/objects/im-1_2/views/imgpsh_fullsize" { return 6u8 }
+    let html = build_image_html(s.image_id, url, "A & \"B\"")
+    if html != "<p><img id=\"im-1_2\" itemid=\"im-1_2\" href=\"${url}\" target-src=\"${url}\" src=\"${url}\" alt=\"A &amp; &quot;B&quot;\" itemtype=\"http://schema.skype.com/AMSImage\"></p>" { return 7u8 }
+    if !s.start_discovery(sess) || finish(mut s) || s.needs_reauth || s.status != 200i32 { return 8u8 }
+    if !s.start_discovery(sess) || finish(mut s) || !s.needs_reauth || !s.image_url.is_empty() { return 9u8 }
+    if !s.start_upload(sess, "19:room", image_fixture()) || finish(mut s) || s.needs_reauth || s.status != 201i32 { return 10u8 }
+    if !s.image_id.is_empty() || !s.image_url.is_empty() { return 11u8 }
+    if !s.start_upload(sess, "19:room", image_fixture()) || finish(mut s) || !s.needs_reauth { return 12u8 }
+    if !s.image_id.is_empty() || !s.image_url.is_empty() || !s.token.is_empty() || !s.image.is_empty() { return 13u8 }
+    openteams_blood.auth.write_line("media ok")
+    0u8
+}
