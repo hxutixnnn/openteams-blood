@@ -1,0 +1,179 @@
+namespace openteams_blood.schedule
+
+const SLOT_SCHEDULE: i32 = 13
+
+@derive(std.Json)
+pub struct Draft {
+    pub id: str = ""
+    pub chat_id: str
+    pub client_id: str
+    pub send_at_ms: i64
+    pub content: str
+    pub message_type: str = "Text"
+}
+
+@derive(Copy, Eq)
+pub enum Operation {
+    Idle
+    List
+    Create
+    Update
+    Delete
+}
+
+pub struct ScheduleSync {
+    pub pending: Operation = .Idle
+    pub drafts: Vec<Draft> = Vec.with_capacity<Draft>(0)
+    pub created_id: str = ""
+    pub needs_reauth: bool = false
+    pub status: i32 = 0
+    pub ok: bool = false
+    account: str = ""
+    tenant: str = ""
+}
+
+priv fn begin(mut s: ScheduleSync, sess: openteams_blood.auth.TeamsSession, op: Operation, method: str, path: str, body: str) -> bool needs { openteams_blood.auth.MacNative } {
+    if s.pending != .Idle || sess.messaging_base.is_empty() || sess.account_id.is_empty() { return false }
+    let url = "${sess.messaging_base}/v1/users/ME/${path}"
+    if !openteams_blood.actions.start_http(SLOT_SCHEDULE, method, url, sess.messaging_token, true, body) { return false }
+    if s.account != sess.account_id || s.tenant != sess.tenant_id { s.drafts = Vec.with_capacity<Draft>(0) }
+    s.account = sess.account_id.clone()
+    s.tenant = sess.tenant_id.clone()
+    s.pending = op
+    s.status = 0
+    s.ok = false
+    s.needs_reauth = false
+    s.created_id = ""
+    true
+}
+
+pub fn ScheduleSync.start_list(mut s: ScheduleSync, sess: openteams_blood.auth.TeamsSession) -> bool needs { openteams_blood.auth.MacNative } {
+    begin(mut s, sess, .List, "GET", "conversations/drafts/messages", "")
+}
+
+pub fn ScheduleSync.start_delete(mut s: ScheduleSync, sess: openteams_blood.auth.TeamsSession, id: str) -> bool needs { openteams_blood.auth.MacNative } {
+    if id.is_empty() || id == "." || id == ".." { return false }
+    begin(mut s, sess, .Delete, "DELETE", "conversations/drafts/messages/${openteams_blood.teams.url_encode(id)}", "")
+}
+
+priv fn draft_body(sess: openteams_blood.auth.TeamsSession, d: Draft, now: i64) -> str {
+    let update = !d.id.is_empty()
+    let id = if update { d.id.clone() } else { d.client_id.clone() }
+    let chat = std.json.encode(d.chat_id)
+    let sender = std.json.encode("8:orgid:${sess.account_id}")
+    let ms = std.text.show(1000i64 + d.send_at_ms % 1000i64)
+    let iso = openteams_blood.messaging.format_iso_utc(d.send_at_ms / 1000i64).replace("Z", ".${ms[1..4]}Z")
+    let stamp = openteams_blood.messaging.format_iso_utc(now / 1000i64)
+    let msg = "{\"type\":\"Message\",\"threadtype\":\"streamofdrafts\",\"innerThreadId\":${chat},\"draftDetails\":{\"sendAt\":\"${iso}\"}"
+    if update {
+        msg.push(",\"id\":${std.json.encode(id)},\"conversationid\":\"drafts\",\"conversationLink\":\"v1/users/ME/drafts\"")
+    } else {
+        msg.push(",\"id\":\"-1\",\"conversationid\":${chat},\"conversationLink\":${std.json.encode("blah/${d.chat_id}")}")
+    }
+    msg.push(",\"from\":${sender},\"fromUserId\":${sender},\"imdisplayname\":${std.json.encode(sess.display_name)},\"composetime\":\"${stamp}\",\"originalarrivaltime\":\"${stamp}\"")
+    msg.push(",\"clientmessageid\":${std.json.encode(d.client_id)},\"content\":${std.json.encode(d.content)},\"messagetype\":${std.json.encode(d.message_type)},\"contenttype\":\"Text\",\"amsreferences\":[]")
+    msg.push(",\"properties\":{\"draftId\":${std.json.encode(id)},\"importance\":\"\",\"links\":\"[]\",\"mentions\":\"[]\",\"files\":\"[]\",\"formatVariant\":\"TEAMS\"")
+    if update { msg.push(",\"edittime\":${now}") }
+    msg.push("}}")
+    "{\"draftType\":\"ScheduledDraft\",\"innerThreadId\":${chat},\"draftDetails\":{\"sendAt\":\"${d.send_at_ms}\"},\"message\":${msg}}"
+}
+
+pub fn ScheduleSync.start_save(mut s: ScheduleSync, sess: openteams_blood.auth.TeamsSession, d: Draft) -> bool needs { openteams_blood.auth.MacNative } {
+    let now = openteams_blood.auth.MacNative.now_unix_ms()
+    if d.send_at_ms <= now || d.send_at_ms >= 253402300800000i64 || d.chat_id.is_empty() || d.client_id.is_empty() || d.content.is_empty() { return false }
+    let body = draft_body(sess, d, now)
+    if d.id.is_empty() { return begin(mut s, sess, .Create, "POST", "drafts", body) }
+    begin(mut s, sess, .Update, "PUT", "drafts", body)
+}
+
+priv fn parse_drafts(text: str, account: str) -> Vec<Draft> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(text))
+    let rows = root.field("messages")?
+    let drafts = Vec.with_capacity<Draft>(8)
+    loop {
+        let .Some(row) = rows.next_elem()? else { break }
+        let kind = row.str_or("draftType", "")?
+        if kind != "ScheduledDraft" && (!kind.is_empty() || (row.str_or("threadtype", "")? != "streamofdrafts" && row.str_or("conversationid", "")? != "drafts")) { continue }
+        if row.opt_bool("isDeleted")? ?? false { continue }
+        let sender = row.str_or("fromUserId", "")?
+        if sender.is_empty() {
+            if row.opt_field("from")? is .Some(src) {
+                sender = match src.kind()? {
+                    .Str => src.as_str()?
+                    _ => src.str_or("mri", "")?
+                }
+            }
+        }
+        let segments = sender.split("/")
+        let who = segments[segments.len() - 1]
+        if who != account && who != "8:orgid:${account}" { continue }
+        let chat = row.str_or("innerThreadId", "")?
+        let id = row.str_or("id", "")?
+        let content = row.str_or("content", "")?
+        if chat.is_empty() || id.is_empty() || content.is_empty() { continue }
+        let .Some(details) = row.opt_field("draftDetails")? else { continue }
+        let .Some(at) = details.opt_field("sendAt")? else { continue }
+        let ms = match at.kind()? {
+            .Str => openteams_blood.teams.parse_arrival_ms(at.as_str()?)
+            _ => at.as_u64()?.to_i64()
+        }
+        if ms <= 0 || ms >= 253402300800000i64 { continue }
+        drafts.push(Draft { id: move id, chat_id: move chat, client_id: row.str_or("clientmessageid", "")?, send_at_ms: ms, content: move content, message_type: row.str_or("messagetype", "Text")? })
+    }
+    drafts
+}
+
+pub fn ScheduleSync.poll(mut s: ScheduleSync) -> bool needs { openteams_blood.auth.MacNative } {
+    let op = s.pending
+    if op == .Idle || openteams_blood.auth.MacNative.http_async_state(SLOT_SCHEDULE) == 0i32 { return false }
+    if op == .Create {
+        let buf = openteams_blood.auth.zero_buf(2048u64)
+        let n = openteams_blood.auth.MacNative.http_async_location(SLOT_SCHEDULE, mut buf, 2048u64)
+        s.created_id = openteams_blood.messaging.extract_location_message_id(openteams_blood.auth.decode_buf_utf8(buf, n) ?? "")
+    }
+    let .Some(r) = openteams_blood.channels.poll_request(SLOT_SCHEDULE) else { return false }
+    s.pending = .Idle
+    s.status = r.status
+    s.needs_reauth = r.status == 401i32
+    s.ok = r.status >= 200i32 && r.status < 300i32
+    if s.ok && op == .List {
+        s.ok = try {
+            s.drafts = parse_drafts(r.body, s.account)?
+            true
+        } catch { std.json.Bad { .. } => false }
+    }
+    if s.ok && op == .Create && s.created_id.is_empty() {
+        let root = std.json.Cursor.new(std.bytes.of_str(r.body))
+        s.ok = try {
+            s.created_id = root.field("id")?.as_str()?
+            !s.created_id.is_empty()
+        } catch { std.json.Bad { .. } => false }
+    }
+    true
+}
+
+priv fn finish(mut s: ScheduleSync) -> bool needs { openteams_blood.auth.MacNative } {
+    for _i in 0..500u64 {
+        if s.poll() { return s.ok }
+        openteams_blood.auth.MacNative.sleep_ms(10u32)
+    }
+    false
+}
+
+pub fn run_e2e_schedule(mock_base_url: str) -> u8 needs { openteams_blood.auth.MacNative, std.sys.Stdio } {
+    let sess = openteams_blood.auth.TeamsSession { account_id: "me", messaging_token: "mock-msg", messaging_base: mock_base_url.clone() }
+    let s = ScheduleSync {}
+    if !s.start_list(sess) || s.start_list(sess) || !finish(mut s) || s.drafts.len() != 1 { return 1u8 }
+    let d = s.drafts[0].clone()
+    if d.id != "123" || d.chat_id != "19:room" || d.content != "Later" || d.send_at_ms != 4102444800123i64 { return 2u8 }
+    d.id = ""
+    d.client_id = "555"
+    if !s.start_save(sess, d) || !finish(mut s) || s.created_id != "789" { return 3u8 }
+    d.id = s.created_id.clone()
+    d.content = "Edited \"note\""
+    if !s.start_save(sess, d) || !finish(mut s) { return 4u8 }
+    if !s.start_delete(sess, d.id) || !finish(mut s) { return 5u8 }
+    if !s.start_list(sess) || finish(mut s) || !s.needs_reauth { return 6u8 }
+    openteams_blood.auth.write_line("schedule ok")
+    0u8
+}
