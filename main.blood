@@ -2335,6 +2335,15 @@ pub fn main() -> u8 {
         if args.len() >= 2 && args[0] == "--e2e-presence" {
             return presence.run_e2e_presence(args[1])
         }
+        if args.len() >= 2 && args[0] == "--e2e-actions" {
+            return actions.run_e2e_actions(args[1])
+        }
+        if args.len() >= 2 && args[0] == "--e2e-schedule" {
+            return schedule.run_e2e_schedule(args[1])
+        }
+        if args.len() >= 2 && args[0] == "--e2e-cache" {
+            return cache.run_e2e_cache(args[1])
+        }
         let state = seed_state()
         let start_live = false
         for i in 0..args.len() {

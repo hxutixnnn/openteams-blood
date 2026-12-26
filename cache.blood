@@ -1,0 +1,148 @@
+namespace openteams_blood.cache
+
+@derive(std.Json)
+pub struct PanePrefs {
+    pub sidebar_width: u64 = 300
+    pub sidebar_open: bool = true
+    pub inspector_width: u64 = 340
+    pub inspector_open: bool = false
+    pub pinned_chats: Vec<str> = Vec.with_capacity<str>(0)
+    pub collapsed_sections: Vec<str> = Vec.with_capacity<str>(0)
+    pub chat_order: Vec<str> = Vec.with_capacity<str>(0)
+    pub notifications_enabled: bool = false
+    pub inspector_tab: str = ""
+    pub view_sort: str = ""
+}
+
+@derive(std.Json)
+pub struct CachedRoom {
+    pub remote_id: str
+    pub title: str
+    pub preview: str = ""
+    pub draft: str = ""
+    pub unread: u64 = 0
+    pub muted: bool = false
+}
+
+@derive(std.Json)
+pub struct Snapshot {
+    pub version: u64
+    pub account_id: str
+    pub tenant_id: str
+    pub rooms_snapshot: Vec<CachedRoom>
+    pub drafts: Vec<openteams_blood.schedule.Draft>
+    pub prefs: PanePrefs
+}
+
+pub struct ReadCache {
+    directory: str
+    account: str
+    tenant: str
+}
+
+priv fn partition(root: str, account: str, tenant: str) -> ReadCache {
+    let key = "${tenant.len()}:${tenant}${account}"
+    let hash = std.crypto.sha256(std.bytes.of_str(key))
+    let digits = "0123456789abcdef"
+    let name = ""
+    for i in 0..32u64 {
+        let hi = hash[i].to_u64() / 16
+        let lo = hash[i].to_u64() % 16
+        name.push(digits[hi..hi + 1])
+        name.push(digits[lo..lo + 1])
+    }
+    ReadCache { directory: std.path.join(root, name), account: account.clone(), tenant: tenant.clone() }
+}
+
+pub fn for_session(account: str, tenant: str) -> Option<ReadCache> needs { std.sys.Env } {
+    if account.is_empty() || tenant.is_empty() { return .None }
+    let root = std.sys.Env.var("OPENTEAMS_BLOOD_CACHE_DIR") ?? ""
+    if root.is_empty() {
+        let .Some(home) = std.sys.Env.var("HOME") else { return .None }
+        if home.is_empty() { return .None }
+        root = std.path.join(home, "Library/Application Support/OpenTeamsBlood/ReadCache")
+    }
+    .Some(partition(root, account, tenant))
+}
+
+priv fn matches(c: ReadCache, data: Snapshot) -> bool {
+    data.version == 1 && data.account_id == c.account && data.tenant_id == c.tenant
+}
+
+pub fn ReadCache.load(c: ReadCache) -> Option<Snapshot> needs { std.sys.Fs } {
+    try {
+        let text = std.sys.Fs.read_text(std.path.join(c.directory, "snapshot.json"))?
+        let data = std.json.decode<Snapshot>(text)?
+        if !matches(c, data) { return .None }
+        .Some(move data)
+    } catch {
+        std.sys.IoError { .. } => .None
+        std.Malformed { .. } => .None
+        std.json.Bad { .. } => .None
+    }
+}
+
+pub fn ReadCache.save(c: ReadCache, data: Snapshot) -> bool needs { std.sys.Fs, openteams_blood.auth.MacNative } {
+    if !matches(c, data) { return false }
+    let tmp = std.path.join(c.directory, "${openteams_blood.auth.new_uuid()}.tmp")
+    let path = std.path.join(c.directory, "snapshot.json")
+    try {
+        std.sys.Fs.make_dir_all(c.directory)?
+        std.sys.write_text(tmp, std.json.encode(data))?
+        std.sys.Fs.rename(tmp, path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => try {
+            if std.sys.Fs.exists(tmp)? { std.sys.Fs.remove(tmp)? }
+            false
+        } catch { std.sys.IoError { .. } => false }
+    }
+}
+
+priv fn exercise(root: str) -> bool needs { std.sys.Fs, openteams_blood.auth.MacNative, std.sys.Env } fails { std.sys.IoError } {
+    if root.is_empty() || (std.sys.Env.var("OPENTEAMS_BLOOD_CACHE_DIR") ?? root) != root { return false }
+    let user = openteams_blood.auth.new_uuid()
+    let c = partition(root, user, "tenant")
+    if std.sys.Fs.exists(c.directory)? { return false }
+    if std.sys.Env.var("OPENTEAMS_BLOOD_CACHE_DIR") is .Some(_) {
+        let .Some(resolved) = for_session(user, "tenant") else { return false }
+        if resolved.directory != c.directory { return false }
+    }
+    let rooms = Vec.with_capacity<CachedRoom>(1)
+    rooms.push(CachedRoom { remote_id: "19:room", title: "Design", draft: "Hello", unread: 3 })
+    let drafts = Vec.with_capacity<openteams_blood.schedule.Draft>(1)
+    drafts.push(openteams_blood.schedule.Draft { id: "7", chat_id: "19:room", client_id: "9", send_at_ms: 4102444800123i64, content: "Later" })
+    let snapshot = Snapshot { version: 1, account_id: user.clone(), tenant_id: "tenant", rooms_snapshot: move rooms, drafts: move drafts, prefs: PanePrefs { sidebar_width: 377 } }
+    if !c.save(snapshot) { return false }
+    snapshot.prefs.inspector_open = true
+    if !c.save(snapshot) { return false }
+    let .Some(copy) = c.load() else { return false }
+    if std.json.encode(copy) != std.json.encode(snapshot) { return false }
+    let path = std.path.join(c.directory, "snapshot.json")
+    let other = partition(root, "other", "tenant")
+    let foreign = partition(root, user, "other")
+    if other.load() is .Some(_) || foreign.load() is .Some(_) || other.save(snapshot) { return false }
+    snapshot.account_id = "other"
+    std.sys.write_text(path, std.json.encode(snapshot))?
+    if c.load() is .Some(_) { return false }
+    snapshot.account_id = user.clone()
+    snapshot.tenant_id = "other"
+    std.sys.write_text(path, std.json.encode(snapshot))?
+    if c.load() is .Some(_) { return false }
+    snapshot.tenant_id = "tenant"
+    snapshot.version = 2
+    std.sys.write_text(path, std.json.encode(snapshot))?
+    if c.load() is .Some(_) { return false }
+    std.sys.write_text(path, "{")?
+    if c.load() is .Some(_) { return false }
+    std.sys.Fs.remove(path)?
+    std.sys.Fs.remove(c.directory)?
+    true
+}
+
+pub fn run_e2e_cache(temp_dir: str) -> u8 needs { std.sys.Fs, std.sys.Env, openteams_blood.auth.MacNative, std.sys.Stdio } {
+    let ok = try { exercise(temp_dir)? } catch { std.sys.IoError { .. } => false }
+    if !ok { return 1u8 }
+    openteams_blood.auth.write_line("cache ok")
+    0u8
+}
