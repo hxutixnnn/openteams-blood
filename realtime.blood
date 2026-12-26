@@ -1,0 +1,322 @@
+namespace openteams_blood.realtime
+
+const SLOT_REALTIME_REG: i32 = 8
+const FRAME_CAP: u64 = 1048576
+
+pub enum RealtimeEvent {
+    Connected
+    Disconnected
+    Refresh { chat_id: str }
+    Incoming { chat_id: str, msg_id: str, sender: str, sender_id: str, preview: str, kind: str }
+    Typing { chat_id: str, who: str }
+    ReadReceipt { chat_id: str, by_me: bool, through_ms: i64 }
+    PresenceUpdate { person_id: str, availability: str }
+}
+
+@derive(Copy, Eq)
+pub enum Phase {
+    Idle
+    Connecting
+    Authenticating
+    Registering
+    Connected
+}
+
+pub struct RealtimeClient {
+    pub ws_url: str = ""
+    pub registrar_url: str = "https://teams.microsoft.com/registrar/prod/v3/registrations"
+    pub phase: Phase = .Idle
+    pub needs_reauth: bool = false
+    endpoint: str = ""
+    token: str = ""
+    account: str = ""
+    route: str = ""
+    deadline: i64 = 0
+    buffer: Vec<u8> = Vec.with_capacity<u8>(0)
+}
+
+priv fn socket_write(text: str, connect: bool) -> bool needs { openteams_blood.auth.MacNative } {
+    let rc = -1i32
+    provide { std.mem.Arena } {
+        rc = try {
+            let cstr = std.ffi.CStr.from_str(text)?
+            if connect { openteams_blood.auth.MacNative.ws_connect(cstr) } else { openteams_blood.auth.MacNative.ws_send(cstr) }
+        } catch { std.Malformed { .. } => -1i32 }
+    }
+    rc == 0i32
+}
+
+pub fn RealtimeClient.start(mut c: RealtimeClient, sess: openteams_blood.auth.TeamsSession) -> bool needs { openteams_blood.auth.MacNative } {
+    if c.phase != .Idle || sess.messaging_token.is_empty() { return false }
+    let now = openteams_blood.auth.MacNative.now_unix_ms()
+    c.endpoint = openteams_blood.auth.new_uuid()
+    let url = c.ws_url.clone()
+    if url.is_empty() {
+        let tc = openteams_blood.teams.url_encode("{\"cv\":\"2026.47.01.1\",\"ua\":\"TeamsCDL\",\"hr\":\"\",\"v\":\"1415/26113008715\"}")
+        let correlation = openteams_blood.auth.new_uuid()
+        url = "wss://go.trouter.teams.microsoft.com/v4/c?tc=${tc}&timeout=40&epid=${c.endpoint}&ccid=&cor_id=${correlation}&con_num=${now}_1"
+    }
+    if !socket_write(url, true) { return false }
+    c.token = sess.messaging_token.clone()
+    c.account = sess.account_id.clone()
+    c.buffer = openteams_blood.auth.zero_buf(FRAME_CAP)
+    c.deadline = now + 20000i64
+    c.needs_reauth = false
+    c.phase = .Connecting
+    true
+}
+
+pub fn RealtimeClient.stop(mut c: RealtimeClient) needs { openteams_blood.auth.MacNative } {
+    if c.phase != .Idle { openteams_blood.auth.MacNative.ws_close() }
+    c.phase = .Idle
+    c.token = ""
+    c.route = ""
+    c.buffer = Vec.with_capacity<u8>(0)
+}
+
+priv fn disconnect(mut c: RealtimeClient) -> Option<RealtimeEvent> needs { openteams_blood.auth.MacNative } {
+    c.stop()
+    .Some(RealtimeEvent.Disconnected)
+}
+
+priv fn register(c: RealtimeClient, path: str, ttl: i64) -> bool needs { openteams_blood.auth.MacNative } {
+    let body = "{\"clientDescription\":{\"appId\":\"TeamsCDLWebWorker\",\"aesKey\":\"\",\"languageId\":\"en-US\",\"platform\":\"safari\",\"templateKey\":\"TeamsCDLWebWorker_2.7\",\"platformUIVersion\":\"1415/26113008715\"},\"registrationId\":\"${c.endpoint}\",\"nodeId\":\"\",\"transports\":{\"TROUTER\":[{\"context\":\"\",\"path\":${std.json.encode(path)},\"ttl\":${ttl}}]}}"
+    let bytes = std.bytes.of_str(body)
+    let rc = -1i32
+    provide { std.mem.Arena } {
+        rc = try {
+            let url = std.ffi.CStr.from_str(c.registrar_url)?
+            let token = std.ffi.CStr.from_str(c.token)?
+            openteams_blood.auth.MacNative.http_async_start(SLOT_REALTIME_REG, c"POST", url, token, c"x-ms-teams-migration", c"", bytes, bytes.len())
+        } catch { std.Malformed { .. } => -1i32 }
+    }
+    rc == 0i32
+}
+
+priv fn number(field: std.json.Cursor) -> i64 fails { std.json.Bad } {
+    let raw = match field.kind()? {
+        .Str => field.as_str()?
+        _ => std.text.show(field.as_u64()?)
+    }
+    let parts = raw.split(";")
+    try { std.num.parse_i64(parts[0])? } catch { std.Malformed { .. } => -1i64, std.Overflow { .. } => -1i64 }
+}
+
+priv fn last_segment(link: str) -> str {
+    let parts = link.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+priv fn mine(id: str, account: str) -> bool {
+    id == account || id == "8:orgid:${account}"
+}
+
+priv fn chat_id(link: str) -> Option<str> {
+    let decoded = Vec.with_capacity<u8>(link.len())
+    let i = 0u64
+    while i < link.len() {
+        let b = link.byte(i)
+        if b == 37u8 && i + 3 <= link.len() && link.is_char_boundary(i + 3) {
+            let code = try { std.num.parse_u64_radix(link[i + 1..i + 3], 16u8)? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+            b = code.to_u8()
+            i += 2
+        }
+        if b == 59u8 { break }
+        decoded.push(b)
+        i += 1
+    }
+    try { .Some(std.text.from_utf8_slice(decoded)?) } catch { std.Malformed { .. } => .None }
+}
+
+priv fn message_kind(r: std.json.Cursor, account: str) -> str fails { std.json.Bad } {
+    let .Some(props) = r.opt_field("properties")? else { return "message" }
+    if props.opt_field("mentions")? is .Some(field) {
+        let mentions = match field.kind()? {
+            .Str => std.json.Cursor.new(std.bytes.of_str(field.as_str()?))
+            .Array => field
+            _ => return "message"
+        }
+        loop {
+            let .Some(entry) = mentions.next_elem()? else { break }
+            if mine(entry.str_or("mri", entry.str_or("id", "")?)?, account) { return "mention" }
+        }
+    }
+    if props.opt_field("qtdMsgs")? is .Some(q) {
+        return match q.kind()? {
+            .Str => if q.as_str()?.is_empty() { "message" } else { "reply" }
+            .Array => "reply"
+            _ => "message"
+        }
+    }
+    "message"
+}
+
+priv fn one_line(text: str) -> str {
+    let line = text.replace("\n", " ").trim()
+    let count = 0u64
+    for i in 0..line.len() {
+        if line.is_char_boundary(i) {
+            if count == 120 { return line[0..i].clone() }
+            count += 1
+        }
+    }
+    line
+}
+
+priv fn notification(body: str, account: str) -> Option<RealtimeEvent> fails { std.json.Bad } {
+    let event = std.json.Cursor.new(std.bytes.of_str(body))
+    let typ = event.str_or("resourceType", "")?
+    let r = event.field("resource")?
+    if typ == "PresenceUpdate" {
+        let id = r.str_or("mri", r.str_or("user", r.str_or("id", "")?)?)?
+        let avail = r.str_or("availability", "")?
+        if avail.is_empty() { avail = r.field("presence")?.str_or("availability", "")? }
+        if id.is_empty() || avail.is_empty() { return .None }
+        return .Some(RealtimeEvent.PresenceUpdate { person_id: move id, availability: move avail })
+    }
+    if typ == "ConversationUpdate" || typ == "ThreadUpdate" || typ == "ThreadPropertyUpdate" {
+        return .Some(RealtimeEvent.Refresh { chat_id: r.str_or("id", "")? })
+    }
+    if typ != "NewMessage" && typ != "MessageUpdate" && typ != "PartialMessageUpdate" { return .None }
+    let link = r.str_or("conversationid", last_segment(r.str_or("conversationLink", "")?))?
+    let .Some(chat) = chat_id(link) else { return .None }
+    if chat.is_empty() { return .None }
+    let sender = last_segment(r.str_or("from", "")?)
+    let name = r.str_or("imdisplayname", "Someone")?
+    let mt = r.str_or("messagetype", "")?
+    if mt == "Control/Typing" || mt == "Control/ClearTyping" {
+        if mine(sender, account) { return .None }
+        if mt == "Control/ClearTyping" { name = "" }
+        return .Some(RealtimeEvent.Typing { chat_id: move chat, who: move name })
+    }
+    let content = r.str_or("content", "")?
+    if mt == "ThreadActivity/MemberConsumptionHorizonUpdate" {
+        let payload = std.json.Cursor.new(std.bytes.of_str(content))
+        let user = payload.field("user")?.as_str()?
+        let through = number(payload.field("consumptionhorizon")?)?
+        if through < 0 { return .None }
+        return .Some(RealtimeEvent.ReadReceipt { chat_id: move chat, by_me: mine(user, account), through_ms: through })
+    }
+    if typ == "NewMessage" && (mt == "Text" || mt == "RichText/Html") && !sender.is_empty() && !mine(sender, account) {
+        let preview = one_line(openteams_blood.teams.parse_html_content(content).text)
+        let kind = try { message_kind(r, account)? } catch { std.json.Bad { .. } => "message" }
+        return .Some(RealtimeEvent.Incoming { chat_id: move chat, msg_id: r.str_or("id", "")?, sender: move name, sender_id: move sender, preview: move preview, kind: move kind })
+    }
+    .Some(RealtimeEvent.Refresh { chat_id: move chat })
+}
+
+priv fn ack_headers(req: std.json.Cursor) -> str fails { std.json.Bad } {
+    let out = "{\"trouter-client\":\"{\\\"cd\\\":0}\""
+    if req.opt_field("headers")? is .Some(headers) {
+        let keys = "trouter-request,trouter-is-broadcast,MS-CV".split(",")
+        for i in 0..keys.len() {
+            let key = keys[i]
+            let value = headers.str_or(key, "")?
+            if value.is_empty() { continue }
+            if key == "MS-CV" { value.push(".0") }
+            out.push(",\"${key}\":${std.json.encode(value)}")
+        }
+    }
+    out.push("}")
+    out
+}
+
+priv fn handle_data(mut c: RealtimeClient, push: bool, data: str) -> Option<RealtimeEvent> needs { openteams_blood.auth.MacNative } fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(data))
+    if push {
+        if c.phase != .Connected { return .None }
+        let id = number(root.field("id")?)?
+        if id < 0 { return .None }
+        let headers = ack_headers(root)?
+        let reply = "3:::{\"id\":${id},\"status\":200,\"headers\":${headers},\"body\":\"\"}"
+        if !socket_write(reply, false) { return disconnect(mut c) }
+        let url = root.str_or("url", "")?
+        if !url.starts_with(c.route) && root.str_or("shortUrl", "")?.is_empty() { return .None }
+        return notification(root.field("body")?.as_str()?, c.account)?
+    }
+    let name = root.str_or("name", "")?
+    if name == "trouter.reconnect" { return disconnect(mut c) }
+    if name == "trouter.message_loss" { return .Some(RealtimeEvent.Refresh { chat_id: "" }) }
+    if name != "trouter.connected" || c.phase != .Authenticating { return .None }
+    let args = root.field("args")?
+    let .Some(arg) = args.next_elem()? else { return disconnect(mut c) }
+    let surl = arg.str_or("surl", "")?
+    let ttl = number(arg.field("ttl")?)?
+    if ttl > 86400 { ttl = 86400 }
+    if !surl.starts_with("https://") || ttl <= 0 { return disconnect(mut c) }
+    let rest = surl[8..surl.len()]
+    let pos = try { rest.find("/")? } catch { NotFound { .. } => return disconnect(mut c) }
+    if pos == 0 || pos + 1 >= rest.len() || !register(c, surl, ttl) { return disconnect(mut c) }
+    c.route = rest[pos..rest.len()].clone()
+    c.deadline = openteams_blood.auth.MacNative.now_unix_ms() + ttl * 1000i64
+    c.phase = .Registering
+    .None
+}
+
+pub fn RealtimeClient.poll(mut c: RealtimeClient) -> Option<RealtimeEvent> needs { openteams_blood.auth.MacNative } {
+    if c.phase == .Idle { return .None }
+    if openteams_blood.auth.MacNative.now_unix_ms() >= c.deadline { return disconnect(mut c) }
+    if c.phase == .Registering {
+        let .Some(r) = openteams_blood.channels.poll_request(SLOT_REALTIME_REG) else { return .None }
+        c.needs_reauth = r.status == 401i32
+        if r.status < 200i32 || r.status >= 300i32 { return disconnect(mut c) }
+        c.phase = .Connected
+        return .Some(RealtimeEvent.Connected)
+    }
+    let n = openteams_blood.auth.MacNative.ws_poll(mut c.buffer, FRAME_CAP)
+    if n < 0 { return disconnect(mut c) }
+    if n == 0 { return .None }
+    let .Some(text) = openteams_blood.auth.decode_buf_utf8(c.buffer, n) else { return .None }
+    if text.starts_with("1:") && c.phase == .Connecting {
+        let token = openteams_blood.messaging.json_escape(c.token)
+        let auth = "5:::{\"name\":\"user.authenticate\",\"args\":[{\"headers\":{\"X-Ms-Test-User\":\"False\",\"X-MS-Migration\":\"True\",\"Authorization\":\"Bearer ${token}\"}}]}"
+        if !socket_write(auth, false) { return disconnect(mut c) }
+        c.phase = .Authenticating
+    } else if text.starts_with("2:") {
+        if !socket_write("2::", false) { return disconnect(mut c) }
+    } else if text.starts_with("0:") || text.starts_with("7:") {
+        return disconnect(mut c)
+    } else if text.starts_with("3:") || text.starts_with("5:") {
+        let pos = try { text.find("::")? } catch { NotFound { .. } => return .None }
+        let offset = if pos == 1 { 4u64 } else { pos + 2 }
+        if pos == 1 && !text.starts_with("3:::") && !text.starts_with("5:::") { return .None }
+        if offset >= text.len() { return .None }
+        if pos > 2 && text.byte(pos - 1) != 43u8 && !socket_write("6:::${text[2..pos]}", false) { return disconnect(mut c) }
+        return try { handle_data(mut c, text.starts_with("3:"), text[offset..text.len()])? } catch { std.json.Bad { .. } => .None }
+    }
+    .None
+}
+
+pub fn run_e2e_realtime(ws_url: str, reg_url: str) -> u8 needs { openteams_blood.auth.MacNative, std.sys.Stdio } {
+    if ws_url.is_empty() || reg_url.is_empty() { return 1u8 }
+    let sess = openteams_blood.auth.TeamsSession { account_id: "me", messaging_token: "mock-messaging" }
+    let c = RealtimeClient { ws_url: ws_url.clone(), registrar_url: reg_url.clone() }
+    if !c.start(sess) || c.start(sess) { return 1u8 }
+    let step = 0u8
+    for _i in 0..1000u64 {
+        if c.poll() is .Some(event) {
+            let valid = match event {
+                RealtimeEvent.Connected => step == 0
+                RealtimeEvent.Incoming { chat_id, msg_id, sender, sender_id, preview, kind } => ((step == 1 && kind == "message") || (step == 7 && kind == "mention")) && chat_id == "19:room" && msg_id == "123" && sender == "Ada" && sender_id == "8:orgid:ada" && preview == "Hello"
+                RealtimeEvent.Typing { chat_id, who } => step == 2 && chat_id == "19:room" && who == "Ada"
+                RealtimeEvent.ReadReceipt { chat_id, by_me, through_ms } => chat_id == "19:room" && through_ms == 1712345678901i64 && ((step == 3 && by_me) || (step == 4 && !by_me))
+                RealtimeEvent.PresenceUpdate { person_id, availability } => step == 5 && person_id == "8:orgid:ada" && availability == "Busy"
+                RealtimeEvent.Refresh { chat_id } => step == 6 && chat_id == "19:room"
+                RealtimeEvent.Disconnected => step == 8
+            }
+            if !valid {
+                c.stop()
+                return step + 2u8
+            }
+            step += 1u8
+            if step == 9 {
+                c.stop()
+                openteams_blood.auth.write_line("realtime ok")
+                return 0u8
+            }
+        }
+        openteams_blood.auth.MacNative.sleep_ms(10u32)
+    }
+    c.stop()
+    20u8
+}

@@ -1,0 +1,142 @@
+namespace openteams_blood.presence
+
+const SLOT_PRESENCE: i32 = 9
+
+pub struct PresenceEntry {
+    pub mri: str
+    pub availability: str
+    pub note: str = ""
+    pub out_of_office: str = ""
+}
+
+pub fn availability_rgb(avail: str) -> u32 {
+    if avail == "Available" || avail == "AvailableIdle" { return 0x13A10Eu32 }
+    if avail == "Busy" || avail == "DoNotDisturb" || avail == "BusyIdle" { return 0xC50F1Fu32 }
+    if avail == "Away" || avail == "BeRightBack" { return 0xFFAA44u32 }
+    0x8A8886u32
+}
+
+pub struct PresenceSync {
+    pub entries: Vec<PresenceEntry> = Vec.with_capacity<PresenceEntry>(0)
+    pub pending: bool = false
+    pub needs_reauth: bool = false
+    pub ok: bool = false
+    pub status: i32 = 0
+    pub presence_token: str = ""
+    requested: Vec<str> = Vec.with_capacity<str>(0)
+}
+
+priv fn begin(mut s: PresenceSync, sess: openteams_blood.auth.TeamsSession, method: str, url: str, body: str) -> bool needs { openteams_blood.auth.MacNative } {
+    if s.pending { return false }
+    let token = if s.presence_token.is_empty() { sess.messaging_token.clone() } else { s.presence_token.clone() }
+    if token.is_empty() { return false }
+    let bytes = std.bytes.of_str(body)
+    provide { std.mem.Arena } {
+        s.pending = try {
+            let m = std.ffi.CStr.from_str(method)?
+            let u = std.ffi.CStr.from_str(url)?
+            let b = std.ffi.CStr.from_str(token)?
+            openteams_blood.auth.MacNative.http_async_start(SLOT_PRESENCE, m, u, b, c"", c"", bytes, bytes.len()) == 0i32
+        } catch { std.Malformed { .. } => false }
+    }
+    s.needs_reauth = false
+    s.ok = false
+    s.status = 0
+    s.pending
+}
+
+pub fn PresenceSync.start_fetch_presence(mut s: PresenceSync, sess: openteams_blood.auth.TeamsSession, base: str, mris: Vec<str>) -> bool needs { openteams_blood.auth.MacNative } {
+    if mris.is_empty() || s.pending { return false }
+    let body = ""
+    for i in 0..mris.len() {
+        let id = openteams_blood.messaging.json_escape(mris[i])
+        if i > 0 { body.push(",") }
+        body.push("{\"mri\":\"${id}\"}")
+    }
+    if !begin(mut s, sess, "POST", "${base}/v1/presence/getpresence/", "[${body}]") { return false }
+    s.requested = mris.clone()
+    true
+}
+
+pub fn PresenceSync.start_set_availability(mut s: PresenceSync, sess: openteams_blood.auth.TeamsSession, base: str, availability: str) -> bool needs { openteams_blood.auth.MacNative } {
+    let a = openteams_blood.messaging.json_escape(availability)
+    begin(mut s, sess, "PUT", "${base}/v1/me/forceavailability/", "{\"availability\":\"${a}\"}")
+}
+
+pub fn PresenceSync.start_set_note(mut s: PresenceSync, sess: openteams_blood.auth.TeamsSession, base: str, message: str, expiry: str) -> bool needs { openteams_blood.auth.MacNative } {
+    let text = openteams_blood.messaging.json_escape(openteams_blood.messaging.escape_html(message.trim()))
+    let until = openteams_blood.messaging.json_escape(expiry)
+    let body = if text.is_empty() { "{\"message\":\"\"}" } else { "{\"message\":\"<p>${text}</p>\",\"expiry\":\"${until}\"}" }
+    begin(mut s, sess, "PUT", "${base}/v1/me/publishnote", body)
+}
+
+priv fn parse_rows(text: str, ids: Vec<str>) -> Vec<PresenceEntry> fails { std.json.Bad } {
+    let rows = std.json.Cursor.new(std.bytes.of_str(text))
+    let entries = Vec.with_capacity<PresenceEntry>(ids.len())
+    loop {
+        let .Some(row) = rows.next_elem()? else { break }
+        let id = row.str_or("mri", "")?
+        let wanted = false
+        for i in 0..ids.len() {
+            if ids[i] == id { wanted = true }
+        }
+        if !wanted { continue }
+        if row.opt_field("status")? is .Some(status) {
+            if status.as_u64()? != 20000u64 { continue }
+        }
+        let .Some(p) = row.opt_field("presence")? else { continue }
+        let note = ""
+        let office = ""
+        if p.opt_field("note")? is .Some(n) {
+            note = openteams_blood.teams.parse_html_content(n.str_or("message", "")?).text
+        }
+        if p.opt_field("calendarData")? is .Some(cal) {
+            if cal.opt_bool("isOutOfOffice")? ?? false {
+                office = openteams_blood.teams.parse_html_content(cal.str_or("outOfOfficeNote", "Out of office")?).text
+            }
+        }
+        entries.push(PresenceEntry { mri: move id, availability: p.str_or("availability", "")?, note: move note, out_of_office: move office })
+    }
+    entries
+}
+
+pub fn PresenceSync.poll(mut s: PresenceSync) -> bool needs { openteams_blood.auth.MacNative } {
+    if !s.pending { return false }
+    let .Some(r) = openteams_blood.channels.poll_request(SLOT_PRESENCE) else { return false }
+    s.pending = false
+    s.status = r.status
+    s.needs_reauth = r.status == 401i32
+    s.ok = r.status >= 200i32 && r.status < 300i32
+    if !s.requested.is_empty() {
+        if s.ok {
+            let entries = try { parse_rows(r.body, s.requested)? } catch { std.json.Bad { .. } => Vec.with_capacity<PresenceEntry>(0) }
+            s.ok = !entries.is_empty()
+            if s.ok { s.entries = move entries }
+        }
+        s.requested = Vec.with_capacity<str>(0)
+    }
+    true
+}
+
+priv fn finish(mut s: PresenceSync) -> bool needs { openteams_blood.auth.MacNative } {
+    for _i in 0..500u64 {
+        if s.poll() { return s.ok }
+        openteams_blood.auth.MacNative.sleep_ms(10u32)
+    }
+    false
+}
+
+pub fn run_e2e_presence(mock_base_url: str) -> u8 needs { openteams_blood.auth.MacNative, std.sys.Stdio } {
+    let sess = openteams_blood.auth.TeamsSession { messaging_token: "mock-messaging" }
+    let s = PresenceSync {}
+    let ids = Vec.with_capacity<str>(2)
+    ids.push("8:orgid:ada")
+    ids.push("8:orgid:me")
+    if !s.start_fetch_presence(sess, mock_base_url, ids) || s.start_set_availability(sess, mock_base_url, "Away") || !finish(mut s) { return 1u8 }
+    if s.entries.len() != 1 || s.entries[0].mri != ids[0] || s.entries[0].availability != "Busy" || s.entries[0].note != "Focus" || s.entries[0].out_of_office != "Away" { return 2u8 }
+    if !s.start_set_availability(sess, mock_base_url, "Available") || !finish(mut s) { return 3u8 }
+    if !s.start_set_note(sess, mock_base_url, "A & B", "2027-01-01T00:00:00Z") || !finish(mut s) { return 4u8 }
+    if !s.start_fetch_presence(sess, mock_base_url, ids) || finish(mut s) || !s.needs_reauth { return 5u8 }
+    openteams_blood.auth.write_line("presence ok")
+    0u8
+}
