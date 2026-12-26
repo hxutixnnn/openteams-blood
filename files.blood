@@ -1,0 +1,392 @@
+namespace openteams_blood.files
+
+const SLOT_FILES: i32 = 21
+pub const MAX_PREVIEW_BYTES: u64 = 5242880
+pub const MAX_CHAT_FILE_BYTES: u64 = 10485760
+const GRAPH: str = "https://graph.microsoft.com"
+
+@derive(Copy, Eq)
+pub enum PreviewKind {
+    Unsupported
+    Text
+    Image
+}
+
+priv fn extension(name: str) -> str {
+    let parts = name.split(".")
+    if parts.len() < 2 { return "" }
+    std.text.ascii_lower_str(parts[parts.len() - 1])
+}
+
+pub fn kind_for(name: str) -> PreviewKind {
+    let ext = extension(name)
+    if ext == "txt" || ext == "md" || ext == "csv" || ext == "log" || ext == "json" || ext == "xml" || ext == "yaml" || ext == "yml" { return .Text }
+    if ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "gif" || ext == "webp" { return .Image }
+    .Unsupported
+}
+
+pub fn is_previewable(name: str) -> bool {
+    kind_for(name) != .Unsupported
+}
+
+pub fn safe_url(url: str) -> bool {
+    url.starts_with("https://") && openteams_blood.preview.web_url(url)
+}
+
+priv fn matches_at(bytes: [u8], pos: u64, pattern: str) -> bool {
+    if bytes.len() < pos + pattern.len() { return false }
+    for i in 0..pattern.len() {
+        if bytes[pos + i] != pattern.byte(i) { return false }
+    }
+    true
+}
+
+priv fn image_mime(bytes: [u8]) -> str {
+    if bytes.len() >= 8 && bytes[0] == 137u8 && matches_at(bytes, 1, "PNG\r\n") && bytes[6] == 26u8 && bytes[7] == 10u8 { return "image/png" }
+    if bytes.len() >= 3 && bytes[0] == 255u8 && bytes[1] == 216u8 && bytes[2] == 255u8 { return "image/jpeg" }
+    if matches_at(bytes, 0, "GIF87a") || matches_at(bytes, 0, "GIF89a") { return "image/gif" }
+    if matches_at(bytes, 0, "RIFF") && matches_at(bytes, 8, "WEBP") { return "image/webp" }
+    ""
+}
+
+priv fn identifier(value: str, underscore: bool) -> bool {
+    if value.is_empty() { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) { continue }
+        if b != 45u8 && !(underscore && b == 95u8) { return false }
+    }
+    true
+}
+
+priv fn sharepoint_origin(origin: str) -> bool {
+    let suffix = ".sharepoint.com"
+    if !origin.starts_with("https://") || !origin.ends_with(suffix) || origin.len() <= 8 + suffix.len() { return false }
+    identifier(origin[8..origin.len() - suffix.len()], false)
+}
+
+priv fn graph_url(raw: str) -> str {
+    if !safe_url(raw) || raw.contains("#") { return "" }
+    if raw.starts_with("${GRAPH}/") { return raw.clone() }
+    let parts = raw.split("/")
+    if parts.len() < 4 || !sharepoint_origin("https://${parts[2]}") { return "" }
+    let id = std.enc.base64_str(std.bytes.of_str(raw), .Standard).replace("=", "").replace("/", "_").replace("+", "-")
+    "${GRAPH}/v1.0/shares/u!${id}/driveItem/content"
+}
+
+priv fn valid_name(name: str) -> bool {
+    if name.trim().is_empty() || name == "." || name == ".." || name.contains("/") || name.contains("\\") { return false }
+    for c in name.chars() {
+        if c < 32u32 || (c >= 127u32 && c <= 159u32) { return false }
+    }
+    true
+}
+
+priv fn oid(raw: str) -> str {
+    let id = if raw.starts_with("8:orgid:") { std.text.ascii_lower_str(raw[8..raw.len()].clone()) } else { std.text.ascii_lower_str(raw) }
+    if id.len() != 36 { return "" }
+    for i in 0..36u64 {
+        let b = id.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if b != 45u8 { return "" }
+        } else if !(b >= 48u8 && b <= 57u8) && !(b >= 97u8 && b <= 102u8) {
+            return ""
+        }
+    }
+    id
+}
+
+priv fn invite_body(account: str, members: Vec<str>) -> str {
+    let own = oid(account)
+    if own.is_empty() { return "" }
+    let recipients = Vec.new<str>()
+    for i in 0..members.len() {
+        let id = oid(members[i])
+        if id.is_empty() { return "" }
+        let entry = "{\"objectId\":\"${id}\"}"
+        if id != own && !recipients.contains(entry) { recipients.push(move entry) }
+        if recipients.len() > 100 { return "" }
+    }
+    if recipients.is_empty() { return "" }
+    recipients.sort()
+    let items = std.text.join(recipients, ",")
+    "{\"recipients\":[${items}]}"
+}
+
+pub struct DriveAccess {
+    pub origin: str
+    pub token: str
+}
+
+pub struct FileCard {
+    pub id: str = ""
+    pub item: str = ""
+    pub name: str = ""
+    pub site: str = ""
+    pub url: str = ""
+    pub list_id: str = ""
+    pub site_id: str = ""
+    pub web_id: str = ""
+    pub drive_id: str = ""
+    pub share_id: str = ""
+    pub share_url: str = ""
+}
+
+pub fn build_file_cards_json(cards: Vec<FileCard>) -> str {
+    let items = Vec.new<str>()
+    for i in 0..cards.len() {
+        let file = cards[i]
+        let id = std.json.encode(file.id)
+        let name = std.json.encode(file.name)
+        let ext = std.json.encode(extension(file.name))
+        let site = std.json.encode(file.site)
+        let url = std.json.encode(file.url)
+        let info = "{\"itemId\":${std.json.encode(file.item)},\"fileUrl\":${url},\"siteUrl\":${site},\"serverRelativeUrl\":\"\",\"shareUrl\":${std.json.encode(file.share_url)},\"shareId\":${std.json.encode(file.share_id)}}"
+        let ids = "{\"listId\":${std.json.encode(file.list_id)},\"listItemUniqueId\":${id},\"siteId\":${std.json.encode(file.site_id)},\"webId\":${std.json.encode(file.web_id)},\"siteUrl\":${site},\"driveId\":${std.json.encode(file.drive_id)}}"
+        let card = "{\"itemid\":${id},\"fileName\":${name},\"fileType\":${ext},\"fileInfo\":${info},\"sharepointIds\":${ids},"
+        card.push("\"fileChicletState\":{\"serviceName\":\"p2p\",\"state\":\"active\"},\"@type\":\"http://schema.skype.com/File\",\"version\":2,")
+        card.push("\"id\":${id},\"baseUrl\":${site},\"objectUrl\":${url},\"type\":${ext},\"title\":${name},\"state\":\"active\",\"isUploadError\":false,\"botFileProperties\":{},\"filePreview\":{}}")
+        items.push(move card)
+    }
+    let json = std.text.join(items, ",")
+    "[${json}]"
+}
+
+@derive(Copy, Eq)
+pub enum FilePhase {
+    Idle
+    Preview
+    Availability
+    Upload
+    Invite
+}
+
+pub struct FileSync {
+    pub phase: FilePhase = .Idle
+    pub status: i32 = 0
+    pub needs_reauth: bool = false
+    pub ok: bool = false
+    pub mime: str = ""
+    pub text: str = ""
+    pub image: Vec<u8> = Vec.new<u8>()
+    pub uploaded: Option<FileCard> = .None
+    mock_base: str = ""
+    name: str = ""
+    bytes: Vec<u8> = Vec.new<u8>()
+    origin: str = ""
+    token: str = ""
+    recipients: str = ""
+    pending: FileCard = FileCard {}
+}
+
+priv fn begin(mut s: FileSync, phase: FilePhase, req: openteams_blood.media.Request, name: str) -> bool needs { openteams_blood.auth.MacNative } {
+    if s.phase != .Idle || !openteams_blood.media.start_request(SLOT_FILES, req, Vec.new<u8>()) { return false }
+    s.phase = phase
+    s.name = name.clone()
+    s.status = 0
+    s.needs_reauth = false
+    s.ok = false
+    s.mime = ""
+    s.text = ""
+    s.image = Vec.new<u8>()
+    s.uploaded = .None
+    true
+}
+
+pub fn FileSync.start_preview(mut s: FileSync, sess: openteams_blood.auth.TeamsSession, name: str, url: str) -> bool needs { openteams_blood.auth.MacNative } {
+    if !is_previewable(name) { return false }
+    let target = graph_url(url)
+    if target.is_empty() { return false }
+    if !s.mock_base.is_empty() { target = "${s.mock_base}${target[GRAPH.len()..target.len()]}" }
+    let req = openteams_blood.media.Request { method: "GET", url: move target, token: sess.graph_token.clone() }
+    begin(mut s, .Preview, req, name)
+}
+
+pub fn FileSync.start_upload(mut s: FileSync, sess: openteams_blood.auth.TeamsSession, access: DriveAccess, members: Vec<str>, name: str, move bytes: Vec<u8>) -> bool needs { openteams_blood.auth.MacNative } {
+    if !valid_name(name) || bytes.is_empty() || bytes.len() > MAX_CHAT_FILE_BYTES { return false }
+    if access.token.is_empty() || !sharepoint_origin(access.origin) { return false }
+    let body = invite_body(sess.account_id, members)
+    let base = openteams_blood.gif.directory_base(sess)
+    if base.is_empty() || body.is_empty() { return false }
+    let req = openteams_blood.media.Request { method: "POST", url: "${base}/beta/me/files/availability", token: sess.directory_token.clone(), header: "x-ms-teams-migration" }
+    if !begin(mut s, .Availability, req, name) { return false }
+    s.origin = access.origin.clone()
+    s.token = access.token.clone()
+    s.recipients = move body
+    s.bytes = move bytes
+    true
+}
+
+priv fn read_preview(mut s: FileSync) -> bool needs { openteams_blood.auth.MacNative } {
+    let size = openteams_blood.auth.MacNative.http_async_len(SLOT_FILES)
+    let cap = if size <= MAX_PREVIEW_BYTES && s.status == 200i32 { size } else { 0u64 }
+    let buf = Vec.filled<u8>(cap, 0u8)
+    let n = openteams_blood.auth.MacNative.http_async_take(SLOT_FILES, mut buf, cap)
+    if size > MAX_PREVIEW_BYTES || s.status != 200i32 || n != size.to_i64() { return false }
+    if kind_for(s.name) == .Text {
+        s.text = try { std.text.from_utf8_slice(buf)? } catch { std.Malformed { .. } => return false }
+        s.mime = "text/plain"
+    } else {
+        s.mime = image_mime(buf)
+        if s.mime.is_empty() { return false }
+        s.image = move buf
+    }
+    true
+}
+
+priv fn drive_api(s: FileSync) -> str {
+    let site = s.pending.site
+    if s.mock_base.is_empty() { return "${site}/_api/v2.0" }
+    "${s.mock_base}${site[s.origin.len()..site.len()]}/_api/v2.0"
+}
+
+priv fn start_put(mut s: FileSync, root: std.json.Cursor) -> bool needs { openteams_blood.auth.MacNative } fails { std.json.Bad } {
+    let site = root.str_or("personalSiteUrl", "")?
+    while site.ends_with("/") { site = site[0..site.len() - 1].clone() }
+    let prefix = "${s.origin}/personal/"
+    if !site.starts_with(prefix) || !identifier(site[prefix.len()..site.len()], true) { return false }
+    let folder = root.str_or("personalRootFolderUrl", "")?
+    if !safe_url(folder) || !folder.starts_with("${site}/") { return false }
+    s.pending.site = move site
+    let name = openteams_blood.teams.url_encode(s.name)
+    let url = "${drive_api(s)}/drive/root:/Microsoft%20Teams%20Chat%20Files/${name}:/content?@name.conflictBehavior=rename&$$select=*,sharepointIds,webDavUrl"
+    let req = openteams_blood.media.Request { method: "PUT", url: move url, token: s.token.clone(), header: "x-ms-teams-file-upload" }
+    if !openteams_blood.media.start_request(SLOT_FILES, req, s.bytes) { return false }
+    s.bytes = Vec.new<u8>()
+    s.phase = .Upload
+    true
+}
+
+priv fn start_invite(mut s: FileSync, root: std.json.Cursor) -> bool needs { openteams_blood.auth.MacNative } fails { std.json.Bad } {
+    let ids = root.field("sharepointIds")?
+    let id = oid(ids.str_or("listItemUniqueId", "")?)
+    let item = root.str_or("id", "")?
+    let name = root.str_or("name", "")?
+    let file_url = root.str_or("webDavUrl", "")?
+    if id.is_empty() || item.is_empty() || !valid_name(name) || !safe_url(file_url) || !file_url.starts_with("${s.pending.site}/") { return false }
+    s.pending.id = id.clone()
+    s.pending.item = move item
+    s.pending.name = move name
+    s.pending.url = move file_url
+    s.pending.list_id = ids.str_or("listId", "")?
+    s.pending.site_id = ids.str_or("siteId", "")?
+    s.pending.web_id = ids.str_or("webId", "")?
+    if root.opt_field("parentReference")? is .Some(parent) { s.pending.drive_id = parent.str_or("driveId", "")? }
+    let url = "${drive_api(s)}/sites/root/items/${id}/driveItem/invite"
+    let req = openteams_blood.media.Request { method: "POST", url: move url, token: s.token.clone(), header: "x-ms-teams-file-invite" }
+    if !openteams_blood.media.start_request(SLOT_FILES, req, std.bytes.of_str(s.recipients)) { return false }
+    s.phase = .Invite
+    true
+}
+
+priv fn shared(mut s: FileSync, root: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let rows = root.field("value")?
+    loop {
+        let .Some(row) = rows.next_elem()? else { break }
+        if row.opt_field("error")? is .Some(err) {
+            if err.kind()? != .Null { return false }
+        }
+        if row.opt_field("failedRecipientResults")? is .Some(failures) {
+            let errors = failures
+            if errors.kind()? != .Null && errors.next_elem()?.is_some() { return false }
+        }
+        if row.opt_field("link")? is .Some(link) {
+            let url = link.str_or("webUrl", "")?
+            if !safe_url(url) || !url.starts_with("${s.origin}/") { return false }
+            s.pending.share_url = move url
+            s.pending.share_id = row.str_or("id", "")?
+        }
+    }
+    !s.pending.share_id.is_empty()
+}
+
+priv fn advance(mut s: FileSync, text: str) -> bool needs { openteams_blood.auth.MacNative } fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(text))
+    if s.phase == .Availability { return start_put(mut s, root)? }
+    if s.phase == .Upload { return start_invite(mut s, root)? }
+    s.ok = shared(mut s, root)?
+    if s.ok { s.uploaded = .Some(std.mem.replace(mut s.pending, FileCard {})) }
+    false
+}
+
+pub fn FileSync.poll(mut s: FileSync) -> bool needs { openteams_blood.auth.MacNative } {
+    if s.phase == .Idle || openteams_blood.auth.MacNative.http_async_state(SLOT_FILES) == 0i32 { return false }
+    s.status = openteams_blood.auth.MacNative.http_async_http_status(SLOT_FILES)
+    s.needs_reauth = s.status == 401i32
+    if s.phase == .Preview {
+        s.ok = read_preview(mut s)
+    } else {
+        let .Some(r) = openteams_blood.channels.poll_request(SLOT_FILES) else { return false }
+        if r.status >= 200i32 && r.status < 300i32 {
+            let pending = try { advance(mut s, r.body)? } catch { std.json.Bad { .. } => false }
+            if pending { return false }
+        }
+    }
+    s.phase = .Idle
+    s.bytes = Vec.new<u8>()
+    s.token = ""
+    s.recipients = ""
+    s.pending = FileCard {}
+    true
+}
+
+priv fn finish(mut s: FileSync) -> bool needs { openteams_blood.auth.MacNative } {
+    for _i in 0..600u64 {
+        if s.poll() { return s.ok }
+        openteams_blood.auth.MacNative.sleep_ms(10u32)
+    }
+    false
+}
+
+priv fn upload_fixture(mut s: FileSync, sess: openteams_blood.auth.TeamsSession, access: DriveAccess, members: Vec<str>) -> bool needs { openteams_blood.auth.MacNative } {
+    let body = std.bytes.of_str("Hello")
+    body.push(0u8)
+    body.push(255u8)
+    s.start_upload(sess, access, members, "plan & notes.txt", move body)
+}
+
+pub fn run_e2e_files(base: str) -> u8 needs { openteams_blood.auth.MacNative, std.sys.Stdio } {
+    if !openteams_blood.media.local_mock(base) { return 1u8 }
+    let sess = openteams_blood.auth.TeamsSession {
+        account_id: "00000000-0000-4000-8000-000000000001"
+        directory_base: base.clone()
+        directory_token: "mock-dir"
+        graph_token: "mock-graph"
+    }
+    let s = FileSync { mock_base: base.clone() }
+    let access = DriveAccess { origin: "https://contoso-my.sharepoint.com", token: "mock-drive" }
+    let members = Vec.new<str>()
+    members.push(sess.account_id.clone())
+    if upload_fixture(mut s, sess, access, members) { return 2u8 }
+    members.push("8:orgid:00000000-0000-4000-8000-000000000002")
+    members.push("00000000-0000-4000-8000-000000000002")
+    if s.start_upload(sess, access, members, "../bad", std.bytes.of_str("x")) || s.start_upload(sess, access, members, "empty", Vec.new<u8>()) { return 3u8 }
+    if s.start_upload(sess, access, members, "large", Vec.filled<u8>(MAX_CHAT_FILE_BYTES + 1, 0u8)) { return 4u8 }
+    let unsafe = "http://graph.microsoft.com/t,https://graph.microsoft.com@evil.invalid/t,https://graph.microsoft.com.evil.invalid/t,https://graph.microsoft.com/a b,https://graph.microsoft.com/\nt".split(",")
+    for i in 0..unsafe.len() {
+        if s.start_preview(sess, "test.txt", unsafe[i]) { return 5u8 }
+    }
+    if s.start_preview(sess, "app.exe", "${GRAPH}/t") || kind_for("a.YmL") != .Text || kind_for("a.JPEG") != .Image { return 6u8 }
+    if !s.start_preview(sess, "notes.MD", "${GRAPH}/text") || upload_fixture(mut s, sess, access, members) || !finish(mut s) || s.text != "Xin chào" { return 7u8 }
+    let images = "png,jpeg,gif,webp".split(",")
+    for i in 0..images.len() {
+        let ext = images[i]
+        if !s.start_preview(sess, "img.${ext}", "${GRAPH}/${ext}") || !finish(mut s) || s.mime != "image/${ext}" || s.image.is_empty() || !s.text.is_empty() { return 8u8 }
+    }
+    if !s.start_preview(sess, "bad.gif", "${GRAPH}/bad-magic") || finish(mut s) || !s.image.is_empty() { return 9u8 }
+    if !s.start_preview(sess, "bad.csv", "${GRAPH}/bad-text") || finish(mut s) || !s.text.is_empty() { return 10u8 }
+    if !s.start_preview(sess, "limit.png", "${GRAPH}/limit") || !finish(mut s) || s.image.len() != MAX_PREVIEW_BYTES { return 11u8 }
+    if !s.start_preview(sess, "large.png", "${GRAPH}/large") || finish(mut s) || !s.image.is_empty() || s.needs_reauth { return 12u8 }
+    if !s.start_preview(sess, "doc.txt", "${access.origin}/personal/me/docs/a.txt") || finish(mut s) || !s.needs_reauth { return 13u8 }
+    if !upload_fixture(mut s, sess, access, members) || !finish(mut s) || s.needs_reauth { return 14u8 }
+    let .Some(file) = s.uploaded else { return 15u8 }
+    let cards = Vec.new<FileCard>()
+    cards.push(file.clone())
+    openteams_blood.auth.write_line(build_file_cards_json(cards))
+    for i in 0..6u64 {
+        if !upload_fixture(mut s, sess, access, members) || finish(mut s) || s.uploaded.is_some() { return 16u8 }
+        if s.needs_reauth != (i >= 3) || s.phase != .Idle || !s.token.is_empty() || !s.bytes.is_empty() { return 17u8 }
+    }
+    openteams_blood.auth.write_line("files ok")
+    0u8
+}

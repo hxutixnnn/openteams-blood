@@ -3995,6 +3995,18 @@ pub fn main() -> u8 {
         if args.len() >= 2 && args[0] == "--e2e-workspace" {
             return workspace.run_e2e_workspace(args[1])
         }
+        if args.len() >= 2 && args[0] == "--e2e-preview" {
+            return preview.run_e2e_preview(args[1])
+        }
+        if args.len() >= 2 && args[0] == "--e2e-gif" {
+            return gif.run_e2e_gif(args[1])
+        }
+        if args.len() >= 2 && args[0] == "--e2e-custom-emoji" {
+            return custom_emoji.run_e2e_custom_emoji(args[1])
+        }
+        if args.len() >= 2 && args[0] == "--e2e-files" {
+            return files.run_e2e_files(args[1])
+        }
         let state = seed_state()
         let start_live = false
         for i in 0..args.len() {
