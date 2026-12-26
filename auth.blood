@@ -21,6 +21,7 @@ pub extern service MacNative {
     fn http_async_http_status(slot: i32) -> i32 = "ot_http_async_http_status"
     fn http_async_len(slot: i32) -> u64 = "ot_http_async_len"
     fn http_async_take(slot: i32, @ptr mut out_buf: [u8], out_cap: u64) -> i64 = "ot_http_async_take"
+    fn http_async_location(slot: i32, @ptr mut out_buf: [u8], out_cap: u64) -> i64 = "ot_http_async_location"
     fn renew_start(token_base_url: std.ffi.CStr, tenant_id: std.ffi.CStr, client_id: std.ffi.CStr, refresh_token: std.ffi.CStr, include_messaging: i32) -> i32 = "ot_renew_start"
     fn renew_poll(@ptr mut out_buf: [u8], out_cap: u64) -> i64 = "ot_renew_poll"
     fn renew_last_error(@ptr mut out_buf: [u8], out_cap: u64) -> i64 = "ot_renew_last_error"

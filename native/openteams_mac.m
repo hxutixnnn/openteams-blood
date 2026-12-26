@@ -204,6 +204,7 @@ static NSObject *ot_http_lock(void) {
 static int32_t g_http_state[OT_HTTP_SLOTS] = {-2, -2, -2, -2, -2, -2, -2, -2};
 static int32_t g_http_status[OT_HTTP_SLOTS] = {0};
 static NSData *g_http_data[OT_HTTP_SLOTS] = {nil};
+static NSString *g_http_location[OT_HTTP_SLOTS] = {nil};
 static uint64_t g_http_gen[OT_HTTP_SLOTS] = {0};
 
 int32_t ot_http_async_start(
@@ -228,7 +229,10 @@ int32_t ot_http_async_start(
             NSString *hdr = [NSString stringWithFormat:@"Bearer %s", bearer_token];
             [req setValue:hdr forHTTPHeaderField:@"Authorization"];
         }
-        if (extra_hdr_name && extra_hdr_name[0] != '\0' && extra_hdr_val && extra_hdr_val[0] != '\0') {
+        if (extra_hdr_name && strcmp(extra_hdr_name, "x-ms-teams-write") == 0) {
+            [req setValue:@"10" forHTTPHeaderField:@"x-ms-request-priority"];
+            [req setValue:[[NSUUID UUID] UUIDString] forHTTPHeaderField:@"x-ms-client-request-id"];
+        } else if (extra_hdr_name && extra_hdr_name[0] != '\0' && extra_hdr_val && extra_hdr_val[0] != '\0') {
             NSString *k = [NSString stringWithUTF8String:extra_hdr_name];
             NSString *v = [NSString stringWithUTF8String:extra_hdr_val];
             [req setValue:v forHTTPHeaderField:k];
@@ -244,18 +248,23 @@ int32_t ot_http_async_start(
             g_http_state[slot] = 0;
             g_http_status[slot] = 0;
             g_http_data[slot] = nil;
+            g_http_location[slot] = nil;
         }
         NSURLSessionDataTask *task = [[NSURLSession sharedSession]
             dataTaskWithRequest:req
             completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
                 int32_t statusCode = 0;
+                NSString *loc = nil;
                 if ([response isKindOfClass:[NSHTTPURLResponse class]]) {
-                    statusCode = (int32_t)((NSHTTPURLResponse *)response).statusCode;
+                    NSHTTPURLResponse *httpResp = (NSHTTPURLResponse *)response;
+                    statusCode = (int32_t)httpResp.statusCode;
+                    loc = [httpResp valueForHTTPHeaderField:@"Location"];
                 }
                 @synchronized (ot_http_lock()) {
                     if (g_http_gen[slot] != myGen) return;
                     g_http_status[slot] = statusCode;
                     g_http_data[slot] = data ? data : [NSData data];
+                    g_http_location[slot] = loc ? loc : @"";
                     g_http_state[slot] = error ? -1 : 1;
                 }
             }];
@@ -286,6 +295,23 @@ uint64_t ot_http_async_len(int32_t slot) {
     }
 }
 
+int64_t ot_http_async_location(int32_t slot, uint8_t *out_buf, uint64_t out_cap) {
+    @autoreleasepool {
+        if (slot < 0 || slot >= OT_HTTP_SLOTS) return -1;
+        NSString *loc = nil;
+        @synchronized (ot_http_lock()) {
+            loc = g_http_location[slot];
+        }
+        if (!loc || loc.length == 0) return 0;
+        NSData *data = [loc dataUsingEncoding:NSUTF8StringEncoding];
+        if (!data || data.length == 0 || !out_buf || out_cap == 0) return 0;
+        uint64_t n = (uint64_t)data.length;
+        if (n > out_cap) n = out_cap;
+        if (n > 0) memcpy(out_buf, data.bytes, (size_t)n);
+        return (int64_t)n;
+    }
+}
+
 int64_t ot_http_async_take(int32_t slot, uint8_t *out_buf, uint64_t out_cap) {
     @autoreleasepool {
         if (slot < 0 || slot >= OT_HTTP_SLOTS) return -1;
@@ -295,6 +321,7 @@ int64_t ot_http_async_take(int32_t slot, uint8_t *out_buf, uint64_t out_cap) {
             st = g_http_state[slot];
             data = g_http_data[slot];
             g_http_data[slot] = nil;
+            g_http_location[slot] = nil;
             g_http_state[slot] = -2;
         }
         if (st != 1) return -1;

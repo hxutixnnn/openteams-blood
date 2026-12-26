@@ -4,15 +4,26 @@ const SLOT_CHATS: i32 = 0
 const SLOT_MESSAGES: i32 = 1
 const SLOT_MARK_READ: i32 = 2
 
+pub struct ReactionEntry {
+    pub key: str
+    pub count: u64 = 0
+    pub by_me: bool = false
+}
+
 pub struct Reply {
     pub id: u64
     pub remote_id: str = ""
     pub sender: str
+    pub sender_id: str = ""
+    pub client_message_id: str = ""
     pub initials: str
     pub time: str
     pub arrival_ms: i64 = 0
     pub body: str
     pub from_me: bool
+    pub edited: bool = false
+    pub deleted: bool = false
+    pub delivery_state: u8 = 0
 }
 
 pub struct Message {
@@ -20,13 +31,18 @@ pub struct Message {
     pub remote_id: str = ""
     pub client_message_id: str = ""
     pub sender: str
+    pub sender_id: str = ""
     pub initials: str
     pub time: str
     pub arrival_ms: i64 = 0
     pub body: str
     pub from_me: bool
+    pub edited: bool = false
+    pub deleted: bool = false
+    pub delivery_state: u8 = 0
     pub likes: u64
     pub liked_by_me: bool
+    pub reactions: Vec<ReactionEntry> = Vec.with_capacity<ReactionEntry>(0)
     pub replies: Vec<Reply>
 }
 
@@ -39,6 +55,9 @@ pub enum RoomKind {
 pub struct Room {
     pub id: u64
     pub remote_id: str = ""
+    pub team_id: str = ""
+    pub channel_id: str = ""
+    pub draft: str = ""
     pub kind: RoomKind
     pub title: str
     pub initials: str
@@ -62,8 +81,11 @@ pub struct RawMessage {
     pub time_label: str
     pub body: str
     pub from_me: bool
+    pub edited: bool = false
+    pub deleted: bool = false
     pub likes: u64
     pub liked_by_me: bool
+    pub reactions: Vec<ReactionEntry> = Vec.with_capacity<ReactionEntry>(0)
 }
 
 pub struct HtmlResult {
@@ -215,6 +237,25 @@ pub fn format_time_label(ms: i64) -> str {
     let h = secs / 3600
     let m = (secs % 3600) / 60
     "${pad2(h)}:${pad2(m)}"
+}
+
+pub fn format_date_label(ms: i64, now_ms: i64) -> str {
+    if ms <= 0 { return "" }
+    let day = ms / 86400000
+    let today = if now_ms > 0 { now_ms / 86400000 } else { day }
+    if day == today { return "Today" }
+    if day + 1 == today { return "Yesterday" }
+    let z = day + 719468
+    let era = if z >= 0 { z / 146097 } else { (z - 146096) / 146097 }
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = if m <= 2 { y + 1 } else { y }
+    "${year}-${pad2(m)}-${pad2(d)}"
 }
 
 priv fn find_attr_value(tag: str, name: str) -> str {
@@ -399,10 +440,45 @@ priv fn extract_qtd_parent(props_opt: Option<std.json.Cursor>) -> Option<str> {
     }
 }
 
-@derive(Copy)
+priv fn is_edited_props(props_opt: Option<std.json.Cursor>) -> bool {
+    let .Some(props) = props_opt else { return false }
+    try {
+        let et = props.str_or("edittime", "")?
+        if !et.is_empty() && et != "0" { return true }
+        let et2 = props.str_or("editTime", "")?
+        if !et2.is_empty() && et2 != "0" { return true }
+        if props.opt_u64("edittime")? is .Some(n) {
+            if n > 0 { return true }
+        }
+        if props.opt_u64("editTime")? is .Some(n) {
+            if n > 0 { return true }
+        }
+        false
+    } catch {
+        std.json.Bad { .. } => false
+    }
+}
+
+priv fn is_supported_reaction(key: str) -> bool {
+    key == "like" || key == "heart" || key == "laugh" || key == "surprised" || key == "sad" || key == "angry"
+}
+
 priv struct ReactionStats {
     likes: u64 = 0
     liked_by_me: bool = false
+    entries: Vec<ReactionEntry> = Vec.with_capacity<ReactionEntry>(0)
+}
+
+priv fn add_reaction_entry(mut entries: Vec<ReactionEntry>, key: str, count: u64, by_me: bool) {
+    if !is_supported_reaction(key) || count == 0 { return }
+    for i in 0..entries.len() {
+        if entries[i].key == key {
+            entries[i].count += count
+            if by_me { entries[i].by_me = true }
+            return
+        }
+    }
+    entries.push(ReactionEntry { key: key.clone(), count: count, by_me: by_me })
 }
 
 priv fn extract_reactions(props_opt: Option<std.json.Cursor>, own_account_id: str) -> ReactionStats {
@@ -417,17 +493,29 @@ priv fn extract_reactions(props_opt: Option<std.json.Cursor>, own_account_id: st
         }
         loop {
             let .Some(entry) = ecur.next_elem()? else { break }
+            let rkey = entry.str_or("key", "")?
+            if rkey == "acks" { continue }
+            let key = if rkey.is_empty() { "like" } else { rkey }
+            let count: u64 = 0
+            let by_me = false
             if entry.opt_field("users")? is .Some(users_ref) {
                 let users = users_ref
                 loop {
                     let .Some(u) = users.next_elem()? else { break }
-                    stats.likes += 1
+                    count += 1
                     if !own_account_id.is_empty() {
                         let mri = u.str_or("mri", "")?
                         if mri.contains(own_account_id) {
-                            stats.liked_by_me = true
+                            by_me = true
                         }
                     }
+                }
+            }
+            if count > 0 {
+                add_reaction_entry(mut stats.entries, key, count, by_me)
+                if key == "like" {
+                    stats.likes += count
+                    if by_me { stats.liked_by_me = true }
                 }
             }
         }
@@ -589,7 +677,9 @@ pub fn parse_messages_json(text: str, own_account_id: str) -> Vec<RawMessage> {
             if parent_id.is_empty() {
                 parent_id = parsed_html.reply_parent_id
             }
-            let body = if is_deleted_props(props_opt) {
+            let deleted = is_deleted_props(props_opt)
+            let edited = !deleted && is_edited_props(props_opt)
+            let body = if deleted {
                 "This message has been deleted"
             } else {
                 parsed_html.text
@@ -617,8 +707,11 @@ pub fn parse_messages_json(text: str, own_account_id: str) -> Vec<RawMessage> {
                 time_label: format_time_label(arr_ms)
                 body: body
                 from_me: from_me
+                edited: edited
+                deleted: deleted
                 likes: rstats.likes
                 liked_by_me: rstats.liked_by_me
+                reactions: move rstats.entries
             })
         }
         true
@@ -686,13 +779,18 @@ pub fn project_threads(raw: Vec<RawMessage>) -> Vec<Message> {
                 remote_id: raw[idx].remote_id.clone()
                 client_message_id: raw[idx].client_message_id.clone()
                 sender: raw[idx].sender.clone()
+                sender_id: raw[idx].sender_id.clone()
                 initials: initials_for(raw[idx].sender)
                 time: raw[idx].time_label.clone()
                 arrival_ms: raw[idx].arrival_ms
                 body: raw[idx].body.clone()
                 from_me: raw[idx].from_me
+                edited: raw[idx].edited
+                deleted: raw[idx].deleted
+                delivery_state: 0u8
                 likes: raw[idx].likes
                 liked_by_me: raw[idx].liked_by_me
+                reactions: raw[idx].reactions.clone()
                 replies: Vec.with_capacity<Reply>(0)
             })
             next_id += 1
@@ -709,11 +807,16 @@ pub fn project_threads(raw: Vec<RawMessage>) -> Vec<Message> {
                         id: next_id
                         remote_id: raw[idx].remote_id.clone()
                         sender: raw[idx].sender.clone()
+                        sender_id: raw[idx].sender_id.clone()
+                        client_message_id: raw[idx].client_message_id.clone()
                         initials: initials_for(raw[idx].sender)
                         time: raw[idx].time_label.clone()
                         arrival_ms: raw[idx].arrival_ms
                         body: raw[idx].body.clone()
                         from_me: raw[idx].from_me
+                        edited: raw[idx].edited
+                        deleted: raw[idx].deleted
+                        delivery_state: 0u8
                     })
                     next_id += 1
                     break

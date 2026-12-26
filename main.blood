@@ -6,17 +6,27 @@ enum Msg {
     SearchChange(ui.FieldChange)
     ComposerChange(ui.FieldChange)
     ThreadComposerChange(ui.FieldChange)
+    EditFieldChange(ui.FieldChange)
     SendMessage
     SendThreadReply
     OpenThread(u64)
     CloseThread
-    ToggleLike(u64)
+    React(u64, str)
+    StartEdit(u64)
+    CommitEdit
+    CancelEdit
+    DeleteMsg(u64)
+    UndoDeleteMsg
+    RetryFailed(u64)
     MarkUnread
+    MarkAllRead
+    EscapeKey
     SignIn
     SignOut
     RefreshSession
     AuthTick
     SyncTick
+    WriteTick
 }
 
 struct State {
@@ -27,10 +37,18 @@ struct State {
     search: ui.TextField = ui.TextField {}
     composer: ui.TextField = ui.TextField {}
     thread_composer: ui.TextField = ui.TextField {}
+    edit_field: ui.TextField = ui.TextField {}
+    editing_msg_id: Option<u64> = .None
+    deleted_undo_room: Option<u64> = .None
+    deleted_undo_msg_id: Option<u64> = .None
+    deleted_undo_prev_body: str = ""
+    status_banner: str = ""
     auth_ctrl: auth.AuthController = auth.AuthController.synthetic()
     sync: teams.TeamsSync = teams.TeamsSync {}
+    outbox: messaging.WriteQueue = messaging.WriteQueue {}
     live_chats_requested: bool = false
     next_id: u64 = 200
+    seq: u64 = 1
 }
 
 fn seed_state() -> State {
@@ -38,26 +56,33 @@ fn seed_state() -> State {
 
     let r0_m0_replies = Vec.with_capacity<teams.Reply>(2)
     r0_m0_replies.push(teams.Reply {
-        id: 101, sender: "You", initials: "TN", time: "09:14"
+        id: 101, sender: "You", initials: "TN", time: "09:14", arrival_ms: 1766740440000i64
         body: "Native macOS URLSession async pool + Keychain shim wired via Blood FFI."
         from_me: true
     })
     r0_m0_replies.push(teams.Reply {
-        id: 102, sender: "Linh Tran", initials: "LT", time: "09:16"
+        id: 102, sender: "Linh Tran", initials: "LT", time: "09:16", arrival_ms: 1766740560000i64
         body: "Both channel parentMessageId and 1:1 quote-replies project into this drawer."
         from_me: false
     })
 
-    let r0_msgs = Vec.with_capacity<teams.Message>(3)
+    let r0_m0_reacts = Vec.with_capacity<teams.ReactionEntry>(2)
+    r0_m0_reacts.push(teams.ReactionEntry { key: "like", count: 3, by_me: true })
+    r0_m0_reacts.push(teams.ReactionEntry { key: "heart", count: 2, by_me: false })
+
+    let r0_m1_reacts = Vec.with_capacity<teams.ReactionEntry>(1)
+    r0_m1_reacts.push(teams.ReactionEntry { key: "like", count: 2, by_me: false })
+
+    let r0_msgs = Vec.with_capacity<teams.Message>(2)
     r0_msgs.push(teams.Message {
-        id: 1, sender: "Linh Tran", initials: "LT", time: "09:12"
-        body: "P0-3 live: CSA chat sync, thread-first projection, ic3 minting, and mark-read."
-        from_me: false, likes: 3, liked_by_me: true, replies: move r0_m0_replies
+        id: 1, sender: "Linh Tran", initials: "LT", time: "09:12", arrival_ms: 1766740320000i64
+        body: "P0-4 live: write outbox, quote-reply threads, reactions, edit/delete undo, and drafts."
+        from_me: false, likes: 3, liked_by_me: true, reactions: move r0_m0_reacts, replies: move r0_m0_replies
     })
     r0_msgs.push(teams.Message {
-        id: 2, sender: "You", initials: "TN", time: "09:20"
-        body: "8-slot non-blocking NSURLSession keeps UI responsive during live sync."
-        from_me: true, likes: 2, liked_by_me: false, replies: Vec.with_capacity<teams.Reply>(0)
+        id: 2, sender: "You", initials: "TN", time: "09:20", arrival_ms: 1766740800000i64
+        body: "Every sidebar row is clickable, Enter sends, Escape closes, drafts persist per room."
+        from_me: true, likes: 2, liked_by_me: false, reactions: move r0_m1_reacts, replies: Vec.with_capacity<teams.Reply>(0)
     })
     rooms.push(teams.Room {
         id: 0, kind: .Channel, title: "#openteams-blood", initials: "OB"
@@ -65,23 +90,27 @@ fn seed_state() -> State {
         avatar_rgb: 0x5B5FC7, unread: 0, messages: move r0_msgs, messages_loaded: true
     })
 
-    let r1_msgs = Vec.with_capacity<teams.Message>(2)
+    let r1_m0_reacts = Vec.with_capacity<teams.ReactionEntry>(1)
+    r1_m0_reacts.push(teams.ReactionEntry { key: "like", count: 4, by_me: true })
+    let r1_msgs = Vec.with_capacity<teams.Message>(1)
     r1_msgs.push(teams.Message {
-        id: 3, sender: "Design Ops", initials: "DO", time: "08:45"
+        id: 3, sender: "Design Ops", initials: "DO", time: "08:45", arrival_ms: 1766738700000i64
         body: "Unified Teams channels and chat quote-replies into one right-hand Thread drawer."
-        from_me: false, likes: 4, liked_by_me: true, replies: Vec.with_capacity<teams.Reply>(0)
+        from_me: false, likes: 4, liked_by_me: true, reactions: move r1_m0_reacts, replies: Vec.with_capacity<teams.Reply>(0)
     })
     rooms.push(teams.Room {
-        id: 1, kind: .Channel, title: "#design-system", initials: "DS"
+        id: 1, kind: .Channel, title: "#design-system", initials: "DS", draft: "Share updated spacing tokens"
         topic: "Dark surfaces, typography & squircle cards"
         avatar_rgb: 0xB7791F, unread: 1, messages: move r1_msgs, messages_loaded: true
     })
 
+    let r2_m0_reacts = Vec.with_capacity<teams.ReactionEntry>(1)
+    r2_m0_reacts.push(teams.ReactionEntry { key: "like", count: 1, by_me: false })
     let r2_msgs = Vec.with_capacity<teams.Message>(1)
     r2_msgs.push(teams.Message {
-        id: 4, sender: "Release Bot", initials: "RB", time: "Yesterday"
+        id: 4, sender: "Release Bot", initials: "RB", time: "Yesterday", arrival_ms: 1766654400000i64
         body: "Live Teams read-only sync verified with redacted counts and zero leaked tokens."
-        from_me: false, likes: 1, liked_by_me: false, replies: Vec.with_capacity<teams.Reply>(0)
+        from_me: false, likes: 1, liked_by_me: false, reactions: move r2_m0_reacts, replies: Vec.with_capacity<teams.Reply>(0)
     })
     rooms.push(teams.Room {
         id: 2, kind: .Channel, title: "#general", initials: "GN"
@@ -89,9 +118,9 @@ fn seed_state() -> State {
         avatar_rgb: 0x2B6CB0, unread: 0, messages: move r2_msgs, messages_loaded: true
     })
 
-    let r3_msgs = Vec.with_capacity<teams.Message>(2)
+    let r3_msgs = Vec.with_capacity<teams.Message>(1)
     r3_msgs.push(teams.Message {
-        id: 5, sender: "Minh Pham", initials: "MP", time: "10:02"
+        id: 5, sender: "Minh Pham", initials: "MP", time: "10:02", arrival_ms: 1766743320000i64
         body: "Can the app keep the Teams session alive silently without re-prompting MFA?"
         from_me: false, likes: 0, liked_by_me: false, replies: Vec.with_capacity<teams.Reply>(0)
     })
@@ -101,11 +130,13 @@ fn seed_state() -> State {
         avatar_rgb: 0x2F855A, unread: 2, messages: move r3_msgs, messages_loaded: true
     })
 
+    let r4_m0_reacts = Vec.with_capacity<teams.ReactionEntry>(1)
+    r4_m0_reacts.push(teams.ReactionEntry { key: "like", count: 1, by_me: false })
     let r4_msgs = Vec.with_capacity<teams.Message>(1)
     r4_msgs.push(teams.Message {
-        id: 6, sender: "Linh Tran", initials: "LT", time: "09:40"
+        id: 6, sender: "Linh Tran", initials: "LT", time: "09:40", arrival_ms: 1766742000000i64
         body: "Let's ship features one by one from highest priority."
-        from_me: false, likes: 1, liked_by_me: false, replies: Vec.with_capacity<teams.Reply>(0)
+        from_me: false, likes: 1, liked_by_me: false, reactions: move r4_m0_reacts, replies: Vec.with_capacity<teams.Reply>(0)
     })
     rooms.push(teams.Room {
         id: 4, kind: .Direct, title: "Linh Tran", initials: "LT"
@@ -149,6 +180,80 @@ fn tier_badge_tone(tier: auth.AuthTier) -> ui.kit.BadgeTone {
     }
 }
 
+fn reaction_label(key: str) -> str {
+    if key == "like" {
+        "+1"
+    } else if key == "heart" {
+        "Heart"
+    } else if key == "laugh" {
+        "Laugh"
+    } else {
+        key.clone()
+    }
+}
+
+fn find_reaction_index(m: teams.Message, key: str) -> Option<u64> {
+    for i in 0..m.reactions.len() {
+        if m.reactions[i].key == key {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn reaction_count(m: teams.Message, key: str) -> u64 {
+    if find_reaction_index(m, key) is .Some(ix) {
+        m.reactions[ix].count
+    } else if key == "like" {
+        m.likes
+    } else {
+        0
+    }
+}
+
+fn reaction_by_me(m: teams.Message, key: str) -> bool {
+    if find_reaction_index(m, key) is .Some(ix) {
+        m.reactions[ix].by_me
+    } else if key == "like" {
+        m.liked_by_me
+    } else {
+        false
+    }
+}
+
+fn toggle_reaction_local(mut m: teams.Message, key: str) -> bool {
+    let added = false
+    if find_reaction_index(m, key) is .Some(ix) {
+        if m.reactions[ix].by_me {
+            m.reactions[ix].by_me = false
+            if m.reactions[ix].count > 0 {
+                m.reactions[ix].count -= 1
+            }
+            added = false
+        } else {
+            m.reactions[ix].by_me = true
+            m.reactions[ix].count += 1
+            added = true
+        }
+    } else {
+        let base_count = if key == "like" { m.likes } else { 0u64 }
+        let was_me = if key == "like" { m.liked_by_me } else { false }
+        if was_me {
+            let next_c = if base_count > 0 { base_count - 1 } else { 0 }
+            m.reactions.push(teams.ReactionEntry { key: key.clone(), count: next_c, by_me: false })
+            added = false
+        } else {
+            m.reactions.push(teams.ReactionEntry { key: key.clone(), count: base_count + 1, by_me: true })
+            added = true
+        }
+    }
+    if key == "like" {
+        m.likes = reaction_count(m, "like")
+        m.liked_by_me = reaction_by_me(m, "like")
+    }
+    added
+}
+
 fn draw_room_group(s: State, mut v: ui.View<Msg>, t: ui.Theme, kind: teams.RoomKind, section_title: str, key_prefix: str) {
     let sec_font = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(t.muted) })
     let title_font = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
@@ -161,6 +266,7 @@ fn draw_room_group(s: State, mut v: ui.View<Msg>, t: ui.Theme, kind: teams.RoomK
                 radius: 8.0
                 corners: .Squircle
                 bg: .Some(row_bg)
+                hover_bg: .Some(ui.Color.from_rgb(0x23263B, 1.0))
                 pad: ui.Insets.all(8.0)
                 border_w: if is_sel { 1.0 } else { 0.0 }
                 border: .Some(t.accent)
@@ -168,18 +274,16 @@ fn draw_room_group(s: State, mut v: ui.View<Msg>, t: ui.Theme, kind: teams.RoomK
             let av_bg = ui.Color.from_rgb(s.rooms[i].avatar_rgb, 1.0)
             let fg = ui.Color.from_rgb(0xFFFFFF, 1.0)
             v.row("${key_prefix}_${i}", ui.Box { align: .Center, gap: 8.0, style: row_st }) { mut v =>
+                v.on_click(.SelectRoom(i))
                 ui.kit.avatar_initials(mut v, "${key_prefix}_av_${i}", s.rooms[i].initials, 24.0, av_bg, fg, .Circle)
                 v.text("${key_prefix}_t_${i}", s.rooms[i].title, title_font)
                 v.space()
+                if !s.rooms[i].draft.trim().is_empty() && !is_sel {
+                    ui.kit.badge(mut v, "${key_prefix}_d_${i}", "Draft", .Warn, .Dark)
+                }
                 if s.rooms[i].unread > 0 {
                     ui.kit.badge(mut v, "${key_prefix}_u_${i}", "${s.rooms[i].unread}", .Accent, .Dark)
                 }
-                let btn_st = ui.kit.ButtonStyle {
-                    kind: if is_sel { .Primary } else { .Ghost }
-                    size: .Sm
-                    radius: 6.0
-                }
-                ui.kit.button(mut v, "${key_prefix}_b_${i}", if is_sel { "•" } else { "Go" }, btn_st, .Dark, .SelectRoom(i))
             }
         }
     }
@@ -239,7 +343,14 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
         }
 
         ui.kit.field(mut v, "search_field", "Jump to channel or DM", s.search, .Dark) { move ch => .SearchChange(move ch) }
-        ui.kit.segments(mut v, "filter_seg", ["All", "Unread"], s.filter_tab, 240.0, .Dark) { ix => .SetFilter(ix) }
+        v.row("filter_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            let seg_w = if unread_total > 0 { 154.0 } else { 240.0 }
+            ui.kit.segments(mut v, "filter_seg", ["All", "Unread"], s.filter_tab, seg_w, .Dark) { ix => .SetFilter(ix) }
+            if unread_total > 0 {
+                let mar_btn = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }
+                ui.kit.button(mut v, "mark_all_read", "Read all", mar_btn, .Dark, .MarkAllRead)
+            }
+        }
         ui.kit.divider_oriented(mut v, "side_div", .Horizontal, .Dark)
 
         v.scroll("room_list", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
@@ -248,6 +359,19 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
             draw_room_group(s, mut v, t, .Direct, "DIRECT MESSAGES", "dm")
         }
     }
+}
+
+fn draw_reaction_chip(mut v: ui.View<Msg>, m: teams.Message, key: str) {
+    let count = reaction_count(m, key)
+    let by_me = reaction_by_me(m, key)
+    let base = reaction_label(key)
+    let lbl = if count > 0 { "${base} (${count})" } else { base }
+    let react_st = ui.kit.ButtonStyle {
+        kind: if by_me { .Primary } else { .Ghost }
+        size: .Sm
+        radius: 6.0
+    }
+    ui.kit.button(mut v, "react_${key}_${m.id}", lbl, react_st, .Dark, .React(m.id, key.clone()))
 }
 
 fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
@@ -265,15 +389,28 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
         border_w: 1.0
         border: .Some(t.border)
     })
+    let banner_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x2B2F4A, 1.0))
+        pad: ui.Insets.all(10.0)
+        border_w: 1.0
+        border: .Some(t.border)
+    })
     let title_font = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD) })
     let sender_font = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
     let body_font = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_REGULAR) })
+    let muted_body_font = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(t.muted) })
+    let div_font = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(t.muted) })
     let composer_st = v.style(ui.Style {
         bg: .Some(t.surface)
         pad: ui.Insets.all(12.0)
         border_w: 1.0
         border: .Some(t.border)
     })
+    let show_undo = match s.deleted_undo_room {
+        .Some(ur) => ur == s.selected_room && s.deleted_undo_msg_id.is_some()
+        .None => false
+    }
+    let ref_now_ms = 1766743800000i64
 
     v.col("timeline_pane", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.row("room_header", ui.Box { align: .Center, gap: 10.0, style: header_st }) { mut v =>
@@ -282,8 +419,20 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
                 v.text("room_topic", room.topic, sub_font)
             }
             v.space()
+            if !s.status_banner.is_empty() && !show_undo {
+                v.text("hdr_status", s.status_banner, sub_font)
+            }
             let unread_btn = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 8.0 }
             ui.kit.button(mut v, "mark_unread", "Mark unread", unread_btn, .Dark, .MarkUnread)
+        }
+
+        if show_undo {
+            v.row("undo_banner", ui.Box { align: .Center, gap: 10.0, style: banner_st }) { mut v =>
+                v.text("undo_txt", "Message deleted", sub_font)
+                v.space()
+                let undo_btn = ui.kit.ButtonStyle { kind: .Primary, size: .Sm, radius: 6.0 }
+                ui.kit.button(mut v, "undo_del_btn", "Undo", undo_btn, .Dark, .UndoDeleteMsg)
+            }
         }
 
         v.scroll("timeline_scroll", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: v.style(ui.Style { pad: ui.Insets.all(16.0) }) }) { mut v =>
@@ -291,10 +440,23 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
                 let empty_msg = if s.sync.msgs_in_flight { "Loading messages..." } else { "No messages in this conversation" }
                 v.text("timeline_no_msgs", empty_msg, sub_font)
             }
+            let prev_date = ""
             for j in 0..room.messages.len() {
                 let m = room.messages[j]
+                let day_lbl = if m.arrival_ms > 0 { teams.format_date_label(m.arrival_ms, ref_now_ms) } else { "" }
+                if !day_lbl.is_empty() && day_lbl != prev_date {
+                    v.row("ddiv_${m.id}", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                        v.text("ddiv_t_${m.id}", day_lbl, div_font)
+                        ui.kit.divider_oriented(mut v, "ddiv_l_${m.id}", .Horizontal, .Dark)
+                    }
+                    prev_date = day_lbl
+                }
                 let is_thread_open = match s.open_thread_msg_id {
                     .Some(tid) => tid == m.id
+                    .None => false
+                }
+                let is_editing = match s.editing_msg_id {
+                    .Some(eid) => eid == m.id
                     .None => false
                 }
                 let bubble_bg = if m.from_me { ui.Color.from_rgb(0x2B3156, 1.0) } else { t.surface }
@@ -319,23 +481,50 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
                     v.row("msg_hdr_${m.id}", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                         v.text("ms_${m.id}", m.sender, sender_font)
                         v.text("mt_${m.id}", m.time, sub_font)
-                        v.space()
-                        let react_st = ui.kit.ButtonStyle {
-                            kind: if m.liked_by_me { .Primary } else { .Ghost }
-                            size: .Sm
-                            radius: 8.0
+                        if m.edited && !m.deleted {
+                            v.text("me_${m.id}", "(edited)", sub_font)
                         }
-                        let react_lbl = if m.likes > 0 { "+1 (${m.likes})" } else { "+1" }
-                        ui.kit.button(mut v, "like_${m.id}", react_lbl, react_st, .Dark, .ToggleLike(m.id))
+                        if m.delivery_state == 1u8 {
+                            v.text("md_${m.id}", "Sending...", sub_font)
+                        } else if m.delivery_state == 2u8 {
+                            let retry_btn = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
+                            ui.kit.button(mut v, "retry_${m.id}", "Failed · Retry", retry_btn, .Dark, .RetryFailed(m.id))
+                        }
+                        v.space()
+                        if m.from_me && !m.deleted && !is_editing {
+                            let act_st = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }
+                            ui.kit.button(mut v, "edit_${m.id}", "Edit", act_st, .Dark, .StartEdit(m.id))
+                            ui.kit.button(mut v, "del_${m.id}", "Delete", act_st, .Dark, .DeleteMsg(m.id))
+                        }
                     }
-                    v.text("mb_${m.id}", m.body, body_font)
-                    v.row("msg_ftr_${m.id}", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    if is_editing {
+                        v.row("edit_row_${m.id}", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                            v.col("edit_wrap_${m.id}", ui.Box { w: .Fill }) { mut v =>
+                                ui.kit.field(mut v, "edit_field_${m.id}", "Edit message", s.edit_field, .Dark) { move ch => .EditFieldChange(move ch) }
+                            }
+                            let save_btn = ui.kit.ButtonStyle { kind: .Primary, size: .Sm, radius: 6.0 }
+                            ui.kit.button(mut v, "edit_save_${m.id}", "Save", save_btn, .Dark, .CommitEdit)
+                            let cancel_btn = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }
+                            ui.kit.button(mut v, "edit_cancel_${m.id}", "Cancel", cancel_btn, .Dark, .CancelEdit)
+                        }
+                    } else if m.deleted {
+                        v.text("mb_${m.id}", m.body, muted_body_font)
+                    } else {
+                        v.text("mb_${m.id}", m.body, body_font)
+                    }
+                    v.row("msg_ftr_${m.id}", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                         let th_btn = ui.kit.ButtonStyle {
                             kind: if is_thread_open { .Primary } else { .Secondary }
                             size: .Sm
                             radius: 6.0
                         }
                         ui.kit.button(mut v, "th_${m.id}", thread_lbl, th_btn, .Dark, .OpenThread(m.id))
+                        v.space()
+                        if !m.deleted {
+                            draw_reaction_chip(mut v, m, "like")
+                            draw_reaction_chip(mut v, m, "heart")
+                            draw_reaction_chip(mut v, m, "laugh")
+                        }
                     }
                 }
             }
@@ -343,6 +532,7 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
 
         v.row("composer_bar", ui.Box { align: .Center, gap: 10.0, style: composer_st }) { mut v =>
             v.col("composer_wrap", ui.Box { w: .Fill }) { mut v =>
+                v.key(ui.KeyIn.Enter, ui.Mods {}, .SendMessage)
                 ui.kit.field(mut v, "composer_field", "Message ${room.title}", s.composer, .Dark) { move ch => .ComposerChange(move ch) }
             }
             let send_btn = ui.kit.ButtonStyle {
@@ -416,6 +606,11 @@ fn draw_thread_drawer(s: State, mut v: ui.View<Msg>, t: ui.Theme, msg_id: u64) {
                     v.row("rep_h_${rep.id}", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                         v.text("rep_s_${rep.id}", rep.sender, sender_font)
                         v.text("rep_t_${rep.id}", rep.time, sub_font)
+                        if rep.delivery_state == 1u8 {
+                            v.text("rep_d_${rep.id}", "Sending...", sub_font)
+                        } else if rep.delivery_state == 2u8 {
+                            v.text("rep_d_${rep.id}", "Failed", sub_font)
+                        }
                     }
                     v.text("rep_b_${rep.id}", rep.body, body_font)
                 }
@@ -424,6 +619,7 @@ fn draw_thread_drawer(s: State, mut v: ui.View<Msg>, t: ui.Theme, msg_id: u64) {
 
         v.row("th_comp", ui.Box { align: .Center, gap: 8.0, style: hdr_st }) { mut v =>
             v.col("th_comp_w", ui.Box { w: .Fill }) { mut v =>
+                v.key(ui.KeyIn.Enter, ui.Mods {}, .SendThreadReply)
                 ui.kit.field(mut v, "th_field", "Reply in thread", s.thread_composer, .Dark) { move ch => .ThreadComposerChange(move ch) }
             }
             let send_btn = ui.kit.ButtonStyle {
@@ -441,6 +637,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let t = ui.Theme.dark()
     let root = v.style(ui.Style { bg: .Some(t.bg) })
     v.row("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, .EscapeKey)
         draw_sidebar(s, mut v, t)
         draw_timeline(s, mut v, t)
         if s.open_thread_msg_id is .Some(mid) {
@@ -463,6 +660,13 @@ fn schedule_sync(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
     move cmds
 }
 
+fn schedule_write(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+    if ms > 0 {
+        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .WriteTick)
+    }
+    move cmds
+}
+
 fn merge_rooms(mut s: State, move incoming: Vec<teams.Room>) {
     let selected_remote = if s.selected_room < s.rooms.len() {
         s.rooms[s.selected_room].remote_id.clone()
@@ -471,9 +675,12 @@ fn merge_rooms(mut s: State, move incoming: Vec<teams.Room>) {
     }
     for i in 0..incoming.len() {
         for j in 0..s.rooms.len() {
-            if !incoming[i].remote_id.is_empty() && incoming[i].remote_id == s.rooms[j].remote_id && s.rooms[j].messages_loaded {
-                incoming[i].messages = s.rooms[j].messages.clone()
-                incoming[i].messages_loaded = true
+            if !incoming[i].remote_id.is_empty() && incoming[i].remote_id == s.rooms[j].remote_id {
+                incoming[i].draft = s.rooms[j].draft.clone()
+                if s.rooms[j].messages_loaded {
+                    incoming[i].messages = s.rooms[j].messages.clone()
+                    incoming[i].messages_loaded = true
+                }
                 break
             }
         }
@@ -510,11 +717,48 @@ fn maybe_start_live_chats(mut s: State, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     move cmds
 }
 
+fn set_msg_delivery(mut s: State, remote_chat: str, local_id: u64, is_reply: bool, parent_id: u64, state: u8, remote_id: str) {
+    for i in 0..s.rooms.len() {
+        if s.rooms[i].remote_id == remote_chat || (remote_chat.is_empty() && i == s.selected_room) {
+            if is_reply {
+                for j in 0..s.rooms[i].messages.len() {
+                    if s.rooms[i].messages[j].id == parent_id {
+                        for k in 0..s.rooms[i].messages[j].replies.len() {
+                            if s.rooms[i].messages[j].replies[k].id == local_id {
+                                s.rooms[i].messages[j].replies[k].delivery_state = state
+                                if !remote_id.is_empty() {
+                                    s.rooms[i].messages[j].replies[k].remote_id = remote_id.clone()
+                                }
+                                return
+                            }
+                        }
+                    }
+                }
+            } else {
+                for j in 0..s.rooms[i].messages.len() {
+                    if s.rooms[i].messages[j].id == local_id {
+                        s.rooms[i].messages[j].delivery_state = state
+                        if !remote_id.is_empty() {
+                            s.rooms[i].messages[j].remote_id = remote_id.clone()
+                        }
+                        return
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { auth.MacNative } {
     match msg {
         .SelectRoom(ix) => {
             if ix < s.rooms.len() {
+                if s.selected_room < s.rooms.len() {
+                    s.rooms[s.selected_room].draft = s.composer.value.clone()
+                }
                 s.selected_room = ix
+                s.composer.set(s.rooms[ix].draft.clone())
+                s.editing_msg_id = .None
                 let was_unread = s.rooms[ix].unread > 0
                 s.rooms[ix].unread = 0
                 s.open_thread_msg_id = .None
@@ -548,49 +792,118 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         }
         .ComposerChange(ch) => {
             let _ = s.composer.apply_change(ch)
+            if s.selected_room < s.rooms.len() {
+                s.rooms[s.selected_room].draft = s.composer.value.clone()
+            }
         }
         .ThreadComposerChange(ch) => {
             let _ = s.thread_composer.apply_change(ch)
+        }
+        .EditFieldChange(ch) => {
+            let _ = s.edit_field.apply_change(ch)
         }
         .SendMessage => {
             let body = s.composer.value.trim()
             if !body.is_empty() && s.selected_room < s.rooms.len() {
                 let id = s.next_id
                 s.next_id += 1
+                let now_ms = auth.MacNative.now_unix_ms()
+                let cmid = messaging.new_client_message_id(now_ms, s.seq)
+                s.seq += 1
+                let is_live = s.auth_ctrl.tier == .Live && !s.rooms[s.selected_room].remote_id.is_empty()
+                let del_state = if is_live { 1u8 } else { 0u8 }
+                let own_id = match s.auth_ctrl.session {
+                    .Some(sess) => "8:orgid:${sess.account_id}"
+                    .None => ""
+                }
                 s.rooms[s.selected_room].messages.push(teams.Message {
                     id: id
+                    client_message_id: cmid.clone()
                     sender: "You"
+                    sender_id: own_id
                     initials: "TN"
                     time: "Now"
-                    body: move body
+                    arrival_ms: now_ms
+                    body: body.clone()
                     from_me: true
+                    delivery_state: del_state
                     likes: 0
                     liked_by_me: false
                     replies: Vec.with_capacity<teams.Reply>(0)
                 })
+                s.rooms[s.selected_room].draft = ""
                 s.composer.set("")
+                if is_live {
+                    let chat_id = s.rooms[s.selected_room].remote_id.clone()
+                    let _ = s.outbox.enqueue(messaging.WriteJob {
+                        job_id: 0
+                        kind: .SendRoot
+                        chat_id: chat_id
+                        local_msg_id: id
+                        client_msg_id: cmid
+                        text: body
+                    })
+                    return schedule_write(move cmds, 150u64)
+                }
             }
         }
         .SendThreadReply => {
             let body = s.thread_composer.value.trim()
             if !body.is_empty() && s.selected_room < s.rooms.len() {
                 if s.open_thread_msg_id is .Some(mid) {
-                    let n = s.rooms[s.selected_room].messages.len()
-                    for j in 0..n {
+                    let now_ms = auth.MacNative.now_unix_ms()
+                    let cmid = messaging.new_client_message_id(now_ms, s.seq)
+                    s.seq += 1
+                    let is_live = s.auth_ctrl.tier == .Live && !s.rooms[s.selected_room].remote_id.is_empty()
+                    let del_state = if is_live { 1u8 } else { 0u8 }
+                    let rep_id = s.next_id
+                    s.next_id += 1
+                    let parent_remote = ""
+                    let parent_sender = ""
+                    let parent_sender_id = ""
+                    let parent_arr_ms = 0i64
+                    let parent_preview = ""
+                    let matched = false
+                    for j in 0..s.rooms[s.selected_room].messages.len() {
                         if s.rooms[s.selected_room].messages[j].id == mid {
-                            let id = s.next_id
-                            s.next_id += 1
+                            parent_remote = s.rooms[s.selected_room].messages[j].remote_id.clone()
+                            parent_sender = s.rooms[s.selected_room].messages[j].sender.clone()
+                            parent_sender_id = s.rooms[s.selected_room].messages[j].sender_id.clone()
+                            parent_arr_ms = s.rooms[s.selected_room].messages[j].arrival_ms
+                            parent_preview = s.rooms[s.selected_room].messages[j].body.clone()
                             s.rooms[s.selected_room].messages[j].replies.push(teams.Reply {
-                                id: id
+                                id: rep_id
+                                client_message_id: cmid.clone()
                                 sender: "You"
                                 initials: "TN"
                                 time: "Now"
+                                arrival_ms: now_ms
                                 body: body.clone()
                                 from_me: true
+                                delivery_state: del_state
                             })
+                            matched = true
                         }
                     }
                     s.thread_composer.set("")
+                    if matched && is_live && !parent_remote.is_empty() {
+                        let _ = s.outbox.enqueue(messaging.WriteJob {
+                            job_id: 0
+                            kind: .SendReply
+                            chat_id: s.rooms[s.selected_room].remote_id.clone()
+                            local_msg_id: rep_id
+                            is_reply: true
+                            parent_local_msg_id: mid
+                            client_msg_id: cmid
+                            text: body
+                            parent_remote_id: parent_remote
+                            parent_sender: parent_sender
+                            parent_sender_id: parent_sender_id
+                            parent_arrival_ms: parent_arr_ms
+                            parent_preview: parent_preview
+                        })
+                        return schedule_write(move cmds, 150u64)
+                    }
                 }
             }
         }
@@ -600,27 +913,157 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         .CloseThread => {
             s.open_thread_msg_id = .None
         }
-        .ToggleLike(msg_id) => {
+        .React(msg_id, key) => {
             if s.selected_room < s.rooms.len() {
-                let n = s.rooms[s.selected_room].messages.len()
-                for j in 0..n {
+                let remote_msg_id = ""
+                let added = false
+                for j in 0..s.rooms[s.selected_room].messages.len() {
                     if s.rooms[s.selected_room].messages[j].id == msg_id {
-                        if s.rooms[s.selected_room].messages[j].liked_by_me {
-                            s.rooms[s.selected_room].messages[j].liked_by_me = false
-                            if s.rooms[s.selected_room].messages[j].likes > 0 {
-                                s.rooms[s.selected_room].messages[j].likes -= 1
+                        added = toggle_reaction_local(mut s.rooms[s.selected_room].messages[j], key)
+                        remote_msg_id = s.rooms[s.selected_room].messages[j].remote_id.clone()
+                        break
+                    }
+                }
+                if s.auth_ctrl.tier == .Live && !remote_msg_id.is_empty() && !s.rooms[s.selected_room].remote_id.is_empty() {
+                    let kind = if added { messaging.WriteKind.AddReaction } else { messaging.WriteKind.RemoveReaction }
+                    let _ = s.outbox.enqueue(messaging.WriteJob {
+                        job_id: 0
+                        kind: kind
+                        chat_id: s.rooms[s.selected_room].remote_id.clone()
+                        local_msg_id: msg_id
+                        remote_msg_id: remote_msg_id
+                        reaction_key: key
+                    })
+                    return schedule_write(move cmds, 150u64)
+                }
+            }
+        }
+        .StartEdit(msg_id) => {
+            if s.selected_room < s.rooms.len() {
+                for j in 0..s.rooms[s.selected_room].messages.len() {
+                    if s.rooms[s.selected_room].messages[j].id == msg_id {
+                        s.editing_msg_id = .Some(msg_id)
+                        s.edit_field.set(s.rooms[s.selected_room].messages[j].body.clone())
+                        break
+                    }
+                }
+            }
+        }
+        .CommitEdit => {
+            let next_text = s.edit_field.value.trim()
+            if !next_text.is_empty() && s.selected_room < s.rooms.len() {
+                if s.editing_msg_id is .Some(eid) {
+                    let remote_msg_id = ""
+                    let cmid = ""
+                    for j in 0..s.rooms[s.selected_room].messages.len() {
+                        if s.rooms[s.selected_room].messages[j].id == eid {
+                            s.rooms[s.selected_room].messages[j].body = next_text.clone()
+                            s.rooms[s.selected_room].messages[j].edited = true
+                            remote_msg_id = s.rooms[s.selected_room].messages[j].remote_id.clone()
+                            cmid = s.rooms[s.selected_room].messages[j].client_message_id.clone()
+                            break
+                        }
+                    }
+                    s.editing_msg_id = .None
+                    s.edit_field.set("")
+                    if s.auth_ctrl.tier == .Live && !remote_msg_id.is_empty() && !s.rooms[s.selected_room].remote_id.is_empty() {
+                        let _ = s.outbox.enqueue(messaging.WriteJob {
+                            job_id: 0
+                            kind: .EditMsg
+                            chat_id: s.rooms[s.selected_room].remote_id.clone()
+                            local_msg_id: eid
+                            remote_msg_id: remote_msg_id
+                            client_msg_id: cmid
+                            text: next_text
+                        })
+                        return schedule_write(move cmds, 150u64)
+                    }
+                }
+            }
+        }
+        .CancelEdit => {
+            s.editing_msg_id = .None
+            s.edit_field.set("")
+        }
+        .DeleteMsg(msg_id) => {
+            if s.selected_room < s.rooms.len() {
+                let remote_msg_id = ""
+                for j in 0..s.rooms[s.selected_room].messages.len() {
+                    if s.rooms[s.selected_room].messages[j].id == msg_id {
+                        s.deleted_undo_room = .Some(s.selected_room)
+                        s.deleted_undo_msg_id = .Some(msg_id)
+                        s.deleted_undo_prev_body = s.rooms[s.selected_room].messages[j].body.clone()
+                        s.rooms[s.selected_room].messages[j].deleted = true
+                        s.rooms[s.selected_room].messages[j].body = "This message has been deleted"
+                        remote_msg_id = s.rooms[s.selected_room].messages[j].remote_id.clone()
+                        break
+                    }
+                }
+                if s.auth_ctrl.tier == .Live && !remote_msg_id.is_empty() && !s.rooms[s.selected_room].remote_id.is_empty() {
+                    let _ = s.outbox.enqueue(messaging.WriteJob {
+                        job_id: 0
+                        kind: .DeleteMsg
+                        chat_id: s.rooms[s.selected_room].remote_id.clone()
+                        local_msg_id: msg_id
+                        remote_msg_id: remote_msg_id
+                    })
+                    return schedule_write(move cmds, 150u64)
+                }
+            }
+        }
+        .UndoDeleteMsg => {
+            if s.deleted_undo_room is .Some(ur) {
+                if s.deleted_undo_msg_id is .Some(um) {
+                    if ur < s.rooms.len() {
+                        let remote_msg_id = ""
+                        for j in 0..s.rooms[ur].messages.len() {
+                            if s.rooms[ur].messages[j].id == um {
+                                s.rooms[ur].messages[j].deleted = false
+                                s.rooms[ur].messages[j].body = s.deleted_undo_prev_body.clone()
+                                remote_msg_id = s.rooms[ur].messages[j].remote_id.clone()
+                                break
                             }
-                        } else {
-                            s.rooms[s.selected_room].messages[j].liked_by_me = true
-                            s.rooms[s.selected_room].messages[j].likes += 1
+                        }
+                        s.deleted_undo_room = .None
+                        s.deleted_undo_msg_id = .None
+                        s.deleted_undo_prev_body = ""
+                        if s.auth_ctrl.tier == .Live && !remote_msg_id.is_empty() && !s.rooms[ur].remote_id.is_empty() {
+                            let _ = s.outbox.enqueue(messaging.WriteJob {
+                                job_id: 0
+                                kind: .UndoDelete
+                                chat_id: s.rooms[ur].remote_id.clone()
+                                local_msg_id: um
+                                remote_msg_id: remote_msg_id
+                            })
+                            return schedule_write(move cmds, 150u64)
                         }
                     }
                 }
             }
         }
+        .RetryFailed(msg_id) => {
+            if s.outbox.retry_failed_for_msg(msg_id) {
+                set_msg_delivery(mut s, "", msg_id, false, 0, 1u8, "")
+                return schedule_write(move cmds, 100u64)
+            }
+        }
         .MarkUnread => {
             if s.selected_room < s.rooms.len() {
                 s.rooms[s.selected_room].unread = 1
+            }
+        }
+        .MarkAllRead => {
+            for r in mut s.rooms {
+                r.unread = 0
+            }
+            s.status_banner = "All read"
+        }
+        .EscapeKey => {
+            if s.editing_msg_id.is_some() {
+                s.editing_msg_id = .None
+                s.edit_field.set("")
+            } else if s.open_thread_msg_id.is_some() {
+                s.open_thread_msg_id = .None
             }
         }
         .SignIn => {
@@ -635,6 +1078,9 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             s.rooms = seed_state().rooms
             s.selected_room = 0
             s.open_thread_msg_id = .Some(1)
+            s.editing_msg_id = .None
+            s.deleted_undo_room = .None
+            s.deleted_undo_msg_id = .None
         }
         .RefreshSession => {
             let ms = s.auth_ctrl.trigger_refresh()
@@ -693,6 +1139,25 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 return schedule_sync(move cmds, 15000u64)
             }
         }
+        .WriteTick => {
+            if s.auth_ctrl.session is .Some(sess) {
+                let out = s.outbox.pump(sess)
+                if out.auth_401 {
+                    let ms = s.auth_ctrl.trigger_refresh()
+                    return schedule_tick(move cmds, ms)
+                }
+                if out.completed is .Some(res) {
+                    set_msg_delivery(mut s, res.chat_id, res.local_msg_id, res.is_reply, res.parent_local_msg_id, 0u8, res.remote_msg_id)
+                }
+                if out.failed_job is .Some(fail) {
+                    set_msg_delivery(mut s, fail.chat_id, fail.local_msg_id, fail.is_reply, fail.parent_local_msg_id, 2u8, "")
+                    s.status_banner = fail.error
+                }
+                if out.in_flight {
+                    return schedule_write(move cmds, 150u64)
+                }
+            }
+        }
     }
     move cmds
 }
@@ -719,6 +1184,9 @@ pub fn main() -> u8 {
         }
         if args.len() >= 1 && args[0] == "--verify-live-sync" {
             return teams.run_live_sync_verify()
+        }
+        if args.len() >= 2 && args[0] == "--e2e-messaging" {
+            return messaging.run_e2e_messaging(args[1])
         }
         if args.len() >= 2 && args[0] == "--e2e-sync" {
             return teams.run_e2e_sync(args[1])
