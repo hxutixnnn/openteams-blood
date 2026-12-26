@@ -44,6 +44,9 @@ pub struct Message {
     pub saved: bool = false
     pub importance: u8 = 0
     pub urgent_acked: bool = false
+    pub translated_body: str = ""
+    pub translated_lang: str = ""
+    pub reminder_due_ms: i64 = 0
     pub attachments: Vec<str> = Vec.with_capacity<str>(0)
     pub likes: u64
     pub liked_by_me: bool

@@ -73,6 +73,11 @@ enum Msg {
     DeleteCurrentChat
     JumpRoomSlot(u64)
     StepRoom(i64)
+    PickImage
+    MediaTick
+    TranslateMsg(u64)
+    ToggleReminder(u64)
+    ExtrasTick
 }
 
 struct State {
@@ -121,6 +126,12 @@ struct State {
     rename_field: ui.TextField = ui.TextField {}
     cache_hydrated: bool = false
     pending_delete_room: Option<u64> = .None
+    media_sync: media.MediaSync = media.MediaSync {}
+    extras_sync: extras.ExtrasSync = extras.ExtrasSync {}
+    pending_image_room: Option<u64> = .None
+    pending_image_name: str = ""
+    pending_extras_room: Option<u64> = .None
+    pending_extras_msg_id: Option<u64> = .None
     chan_teams: Vec<channels.TeamEntry> = Vec.with_capacity<channels.TeamEntry>(0)
     chan_team_cursor: u64 = 0
     loaded_channels: Vec<channels.ChannelEntry> = Vec.with_capacity<channels.ChannelEntry>(0)
@@ -1110,6 +1121,9 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
                         if m.edited && !m.deleted {
                             v.text("me_${m.id}", "(edited)", sub_font)
                         }
+                        if m.reminder_due_ms > 0 && !m.deleted {
+                            ui.kit.badge(mut v, "mrem_${m.id}", "Reminder", .Accent, .Dark)
+                        }
                         if m.delivery_state == 1u8 {
                             v.text("md_${m.id}", "Sending...", sub_font)
                         } else if m.delivery_state == 2u8 {
@@ -1145,6 +1159,9 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
                         v.text("mb_${m.id}", m.body, muted_body_font)
                     } else {
                         v.text("mb_${m.id}", m.body, body_font)
+                        if !m.translated_body.is_empty() {
+                            v.text("mtr_${m.id}", "Translated (${m.translated_lang}): ${m.translated_body}", sub_font)
+                        }
                         if links.extract_first_url(m.body) is .Some(found_url) {
                             v.row("msg_url_${m.id}", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                                 let open_st = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
@@ -1175,6 +1192,8 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
                             let lnk_st = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }
                             ui.kit.button(mut v, "copy_${m.id}", "Link", lnk_st, .Dark, .CopyMsgLink(m.id))
                             ui.kit.button(mut v, "fwd_${m.id}", "Fwd", lnk_st, .Dark, .OpenForward(m.id))
+                            ui.kit.button(mut v, "tr_${m.id}", if m.translated_body.is_empty() { "Tr" } else { "Orig" }, lnk_st, .Dark, .TranslateMsg(m.id))
+                            ui.kit.button(mut v, "rem_${m.id}", if m.reminder_due_ms > 0 { "Unremind" } else { "Remind" }, lnk_st, .Dark, .ToggleReminder(m.id))
                         }
                         v.space()
                         if !m.deleted {
@@ -1240,6 +1259,8 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
                 v.key(ui.KeyIn.Enter, ui.Mods {}, .SendMessage)
                 ui.kit.field(mut v, "composer_field", "Message ${room.title}", s.composer, .Dark) { move ch => .ComposerChange(move ch) }
             }
+            let img_btn_st = ui.kit.ButtonStyle { kind: .Ghost, size: .Md, radius: 8.0 }
+            ui.kit.button(mut v, "img_btn", "Image", img_btn_st, .Dark, .PickImage)
             let imp_lbl = if s.composer_importance == 1u8 { "Imp" } else if s.composer_importance == 2u8 { "Urg" } else { "Std" }
             let imp_btn = ui.kit.ButtonStyle {
                 kind: if s.composer_importance > 0u8 { .Secondary } else { .Ghost }
@@ -1440,6 +1461,34 @@ fn schedule_drafts(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
         cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .ScheduleTick)
     }
     move cmds
+}
+
+fn schedule_media(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+    if ms > 0 {
+        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .MediaTick)
+    }
+    move cmds
+}
+
+fn schedule_extras(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+    if ms > 0 {
+        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .ExtrasTick)
+    }
+    move cmds
+}
+
+fn file_basename(path: str) -> str {
+    let start = 0u64
+    for i in 0..path.len() {
+        if path.byte(i) == 47u8 {
+            start = i + 1
+        }
+    }
+    if start >= path.len() {
+        return "image.png"
+    }
+    let name = path[start..path.len()].trim()
+    if name.is_empty() { "image.png" } else { name.clone() }
 }
 
 fn hydrate_cache(mut s: State, sess: auth.TeamsSession) needs { auth.MacNative, std.sys.Env, std.sys.Fs } {
@@ -2769,6 +2818,232 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 s.selected_room = next_ix
                 s.composer.set(s.rooms[next_ix].draft.clone())
                 s.open_thread_msg_id = .None
+            }
+        }
+        .PickImage => {
+            if s.selected_room >= s.rooms.len() { return move cmds }
+            let buf = auth.zero_buf(4096u64)
+            let n = auth.MacNative.pick_file(mut buf, 4096u64)
+            if n <= 0 { return move cmds }
+            let .Some(path) = auth.decode_buf_utf8(buf, n) else { return move cmds }
+            if path.is_empty() { return move cmds }
+            let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => Vec.with_capacity<u8>(0) }
+            if bytes.is_empty() {
+                s.status_banner = "Could not read image"
+                return move cmds
+            }
+            let name = file_basename(path)
+            if s.auth_ctrl.tier == .Live && !s.rooms[s.selected_room].remote_id.is_empty() && s.rooms[s.selected_room].team_id.is_empty() {
+                if s.auth_ctrl.session is .Some(sess) {
+                    if s.media_sync.start_upload(sess, s.rooms[s.selected_room].remote_id.clone(), move bytes) {
+                        s.pending_image_room = .Some(s.selected_room)
+                        s.pending_image_name = name
+                        s.status_banner = "Uploading image..."
+                        return schedule_media(move cmds, 150u64)
+                    }
+                    s.status_banner = "Image upload busy or unavailable"
+                    return move cmds
+                }
+            }
+            let id = s.next_id
+            s.next_id += 1
+            let now_ms = auth.MacNative.now_unix_ms()
+            let cmid = messaging.new_client_message_id(now_ms, s.seq)
+            s.seq += 1
+            let label = "[Image] ${name}"
+            let atts = Vec.with_capacity<str>(1)
+            atts.push(label.clone())
+            s.rooms[s.selected_room].messages.push(teams.Message {
+                id: id
+                client_message_id: cmid
+                sender: "You"
+                initials: "TN"
+                time: "Now"
+                arrival_ms: now_ms
+                body: label
+                from_me: true
+                attachments: move atts
+                likes: 0
+                liked_by_me: false
+                replies: Vec.with_capacity<teams.Reply>(0)
+            })
+            s.status_banner = "Attached image ${name}"
+        }
+        .MediaTick => {
+            if s.media_sync.poll() {
+                if s.media_sync.needs_reauth {
+                    s.pending_image_room = .None
+                    s.pending_image_name = ""
+                    let ms = s.auth_ctrl.trigger_refresh()
+                    return schedule_tick(move cmds, ms)
+                }
+                if s.media_sync.ok {
+                    let name = s.pending_image_name.clone()
+                    let html = media.build_image_html(s.media_sync.image_id, s.media_sync.image_url, name)
+                    if !html.is_empty() {
+                        if s.pending_image_room is .Some(rix) {
+                            if rix < s.rooms.len() {
+                                let id = s.next_id
+                                s.next_id += 1
+                                let now_ms = auth.MacNative.now_unix_ms()
+                                let cmid = messaging.new_client_message_id(now_ms, s.seq)
+                                s.seq += 1
+                                let own_id = match s.auth_ctrl.session {
+                                    .Some(sess) => "8:orgid:${sess.account_id}"
+                                    .None => ""
+                                }
+                                let label = "[Image] ${name}"
+                                let atts = Vec.with_capacity<str>(1)
+                                atts.push(label.clone())
+                                s.rooms[rix].messages.push(teams.Message {
+                                    id: id
+                                    client_message_id: cmid.clone()
+                                    sender: "You"
+                                    sender_id: own_id
+                                    initials: "TN"
+                                    time: "Now"
+                                    arrival_ms: now_ms
+                                    body: label.clone()
+                                    from_me: true
+                                    delivery_state: 1u8
+                                    attachments: move atts
+                                    likes: 0
+                                    liked_by_me: false
+                                    replies: Vec.with_capacity<teams.Reply>(0)
+                                })
+                                let chat_id = s.rooms[rix].remote_id.clone()
+                                let _ = s.outbox.enqueue(messaging.WriteJob {
+                                    job_id: 0
+                                    kind: .SendRoot
+                                    chat_id: chat_id
+                                    local_msg_id: id
+                                    client_msg_id: cmid
+                                    text: label
+                                    html_content: html
+                                    ams_ref_id: s.media_sync.image_id.clone()
+                                })
+                                s.pending_image_room = .None
+                                s.pending_image_name = ""
+                                s.status_banner = "Image uploaded"
+                                return schedule_write(move cmds, 100u64)
+                            }
+                        }
+                    } else {
+                        s.status_banner = "Image upload produced invalid URL"
+                    }
+                    s.pending_image_room = .None
+                    s.pending_image_name = ""
+                } else {
+                    s.pending_image_room = .None
+                    s.pending_image_name = ""
+                    s.status_banner = "Image upload failed (${s.media_sync.status})"
+                }
+            }
+            if s.media_sync.phase != .Idle {
+                return schedule_media(move cmds, 150u64)
+            }
+        }
+        .TranslateMsg(mid) => {
+            if s.selected_room >= s.rooms.len() { return move cmds }
+            let found_ix: Option<u64> = .None
+            for j in 0..s.rooms[s.selected_room].messages.len() {
+                if s.rooms[s.selected_room].messages[j].id == mid {
+                    found_ix = .Some(j)
+                    break
+                }
+            }
+            let .Some(idx) = found_ix else { return move cmds }
+            if !s.rooms[s.selected_room].messages[idx].translated_body.is_empty() {
+                s.rooms[s.selected_room].messages[idx].translated_body = ""
+                s.rooms[s.selected_room].messages[idx].translated_lang = ""
+                return move cmds
+            }
+            let room_rid = s.rooms[s.selected_room].remote_id.clone()
+            let msg_rid = s.rooms[s.selected_room].messages[idx].remote_id.clone()
+            if s.auth_ctrl.tier == .Live && !room_rid.is_empty() && !msg_rid.is_empty() {
+                if s.auth_ctrl.session is .Some(sess) {
+                    if s.extras_sync.start_translate(sess, extras.TranslateRequest { chat: room_rid, message_id: msg_rid, language: "en", plain: true }) {
+                        s.pending_extras_room = .Some(s.selected_room)
+                        s.pending_extras_msg_id = .Some(mid)
+                        s.status_banner = "Translating..."
+                        return schedule_extras(move cmds, 150u64)
+                    }
+                }
+                return move cmds
+            }
+            s.rooms[s.selected_room].messages[idx].translated_body = s.rooms[s.selected_room].messages[idx].body.clone()
+            s.rooms[s.selected_room].messages[idx].translated_lang = "en"
+            s.status_banner = "Translated to en"
+        }
+        .ToggleReminder(mid) => {
+            if s.selected_room >= s.rooms.len() { return move cmds }
+            let found_ix: Option<u64> = .None
+            for j in 0..s.rooms[s.selected_room].messages.len() {
+                if s.rooms[s.selected_room].messages[j].id == mid {
+                    found_ix = .Some(j)
+                    break
+                }
+            }
+            let .Some(idx) = found_ix else { return move cmds }
+            let next_due: Option<i64> = if s.rooms[s.selected_room].messages[idx].reminder_due_ms > 0 {
+                s.rooms[s.selected_room].messages[idx].reminder_due_ms = 0
+                .None
+            } else {
+                let due = auth.MacNative.now_unix_ms() + 3600000i64
+                s.rooms[s.selected_room].messages[idx].reminder_due_ms = due
+                .Some(due)
+            }
+            let room_rid = s.rooms[s.selected_room].remote_id.clone()
+            let msg_rid = s.rooms[s.selected_room].messages[idx].remote_id.clone()
+            if s.auth_ctrl.tier == .Live && !room_rid.is_empty() && !msg_rid.is_empty() {
+                if s.auth_ctrl.session is .Some(sess) {
+                    if s.extras_sync.start_reminder(sess, room_rid, msg_rid.clone(), msg_rid, next_due) {
+                        return schedule_extras(move cmds, 150u64)
+                    }
+                }
+                return move cmds
+            }
+            s.status_banner = if next_due.is_some() { "Reminder set (+1h)" } else { "Reminder cleared" }
+        }
+        .ExtrasTick => {
+            let prev_op = s.extras_sync.pending
+            if s.extras_sync.poll() {
+                if s.extras_sync.needs_reauth {
+                    s.pending_extras_room = .None
+                    s.pending_extras_msg_id = .None
+                    let ms = s.auth_ctrl.trigger_refresh()
+                    return schedule_tick(move cmds, ms)
+                }
+                if s.extras_sync.ok {
+                    if prev_op == .Translate {
+                        if s.extras_sync.translation is .Some(tr) {
+                            let plain = teams.parse_html_content(tr.body).text
+                            if s.pending_extras_room is .Some(rix) {
+                                if s.pending_extras_msg_id is .Some(mid) {
+                                    if rix < s.rooms.len() {
+                                        for j in 0..s.rooms[rix].messages.len() {
+                                            if s.rooms[rix].messages[j].id == mid {
+                                                s.rooms[rix].messages[j].translated_body = plain
+                                                s.rooms[rix].messages[j].translated_lang = tr.target_language.clone()
+                                                break
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            s.status_banner = "Translated (${tr.detected_language} -> ${tr.target_language})"
+                        }
+                    } else if prev_op == .Reminder {
+                        s.status_banner = "Reminder updated"
+                    }
+                } else {
+                    s.status_banner = "Action failed (${s.extras_sync.status})"
+                }
+                s.pending_extras_room = .None
+                s.pending_extras_msg_id = .None
+            }
+            if s.extras_sync.pending != .Idle {
+                return schedule_extras(move cmds, 150u64)
             }
         }
         .EscapeKey => {

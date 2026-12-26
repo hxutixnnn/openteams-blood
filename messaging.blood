@@ -26,6 +26,8 @@ pub struct WriteJob {
     pub client_msg_id: str = ""
     pub text: str = ""
     pub importance: str = ""
+    pub html_content: str = ""
+    pub ams_ref_id: str = ""
     pub reaction_key: str = ""
     pub parent_remote_id: str = ""
     pub parent_sender: str = ""
@@ -237,18 +239,23 @@ pub struct RootMessageArgs {
     pub text: str
     pub iso_now: str
     pub importance: str = ""
+    pub html_content: str = ""
+    pub ams_ref_id: str = ""
 }
 
 pub fn build_root_message_body(sess: openteams_blood.auth.TeamsSession, args: RootMessageArgs) -> str {
     let sender = "8:orgid:${sess.account_id}"
     let cid = json_escape(args.chat_id)
     let cmid = json_escape(args.client_id)
-    let body = json_escape(args.text)
+    let has_html = !args.html_content.is_empty()
+    let body = if has_html { json_escape(args.html_content) } else { json_escape(args.text) }
+    let msg_type = if has_html { "RichText/Html" } else { "Text" }
+    let ams_refs = if args.ams_ref_id.is_empty() { "[]" } else { "[\"${json_escape(args.ams_ref_id)}\"]" }
     let dname = json_escape(sess.display_name)
     let snd = json_escape(sender)
     let ts = json_escape(args.iso_now)
     let imp = json_escape(args.importance)
-    "{\"id\":\"-1\",\"type\":\"Message\",\"conversationid\":\"${cid}\",\"conversationLink\":\"blah/${cid}\",\"from\":\"${snd}\",\"fromUserId\":\"${snd}\",\"composetime\":\"${ts}\",\"originalarrivaltime\":\"${ts}\",\"content\":\"${body}\",\"messagetype\":\"Text\",\"contenttype\":\"Text\",\"imdisplayname\":\"${dname}\",\"clientmessageid\":\"${cmid}\",\"callId\":\"\",\"state\":0,\"version\":\"0\",\"amsreferences\":[],\"properties\":{\"importance\":\"${imp}\",\"links\":\"[]\",\"mentions\":\"[]\",\"onbehalfof\":null,\"files\":\"[]\",\"formatVariant\":\"TEAMS\"}}"
+    "{\"id\":\"-1\",\"type\":\"Message\",\"conversationid\":\"${cid}\",\"conversationLink\":\"blah/${cid}\",\"from\":\"${snd}\",\"fromUserId\":\"${snd}\",\"composetime\":\"${ts}\",\"originalarrivaltime\":\"${ts}\",\"content\":\"${body}\",\"messagetype\":\"${msg_type}\",\"contenttype\":\"Text\",\"imdisplayname\":\"${dname}\",\"clientmessageid\":\"${cmid}\",\"callId\":\"\",\"state\":0,\"version\":\"0\",\"amsreferences\":${ams_refs},\"properties\":{\"importance\":\"${imp}\",\"links\":\"[]\",\"mentions\":\"[]\",\"onbehalfof\":null,\"files\":\"[]\",\"formatVariant\":\"TEAMS\"}}"
 }
 
 pub fn build_reply_message_body(sess: openteams_blood.auth.TeamsSession, chat_id: str, client_id: str, text: str, parent: ReplyTarget, iso_now: str) -> str {
@@ -380,6 +387,8 @@ priv fn build_write_call(sess: openteams_blood.auth.TeamsSession, job: WriteJob,
                 text: job.text.clone()
                 iso_now: iso_now.clone()
                 importance: job.importance.clone()
+                html_content: job.html_content.clone()
+                ams_ref_id: job.ams_ref_id.clone()
             })
             .Some(HttpWriteCall { method: "POST", url: "${conv_url}/messages", bearer: sess.messaging_token.clone(), body: body })
         }
