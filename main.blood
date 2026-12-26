@@ -48,6 +48,12 @@ enum Msg {
     SetOwnAvailability(str)
     StatusNoteChange(ui.FieldChange)
     SaveOwnStatusNote
+    ToggleEmojiBar
+    InsertShortcode(str)
+    ToggleMoreReactions(u64)
+    CopyMsgLink(u64)
+    OpenMsgUrl(str)
+    InsertMention(str)
 }
 
 struct State {
@@ -82,6 +88,8 @@ struct State {
     own_status_note: str = ""
     status_panel_open: bool = false
     status_note_field: ui.TextField = ui.TextField {}
+    emoji_bar_open: bool = false
+    expanded_reactions_msg_id: Option<u64> = .None
     chan_teams: Vec<channels.TeamEntry> = Vec.with_capacity<channels.TeamEntry>(0)
     chan_team_cursor: u64 = 0
     loaded_channels: Vec<channels.ChannelEntry> = Vec.with_capacity<channels.ChannelEntry>(0)
@@ -128,7 +136,7 @@ fn seed_state() -> State {
     })
     r0_msgs.push(teams.Message {
         id: 2, sender: "You", initials: "TN", time: "09:20", arrival_ms: 1766740800000i64
-        body: "Cmd+K opens search and New Chat. Native WebSocket + Dock badge ready for Wave 2."
+        body: "Cmd+K opens search. Link: https://teams.microsoft.com/l/chat/19%3Aroom/conversations"
         from_me: true, likes: 2, liked_by_me: false, reactions: move r0_m1_reacts, replies: Vec.with_capacity<teams.Reply>(0)
     })
     rooms.push(teams.Room {
@@ -258,15 +266,33 @@ fn tier_badge_tone(tier: auth.AuthTier) -> ui.kit.BadgeTone {
 }
 
 fn reaction_label(key: str) -> str {
-    if key == "like" {
-        "+1"
-    } else if key == "heart" {
-        "Heart"
-    } else if key == "laugh" {
-        "Laugh"
-    } else {
-        key.clone()
+    emoji.reaction_label(key)
+}
+
+fn copy_to_clipboard(text: str) -> bool needs { auth.MacNative } {
+    let ok = false
+    provide { std.mem.Arena } {
+        ok = try {
+            let cs = std.ffi.CStr.from_str(text)?
+            auth.MacNative.clipboard_copy(cs) == 0i32
+        } catch {
+            std.Malformed { .. } => false
+        }
     }
+    ok
+}
+
+fn open_external_url(url: str) -> bool needs { auth.MacNative } {
+    let ok = false
+    provide { std.mem.Arena } {
+        ok = try {
+            let cs = std.ffi.CStr.from_str(url)?
+            auth.MacNative.open_url(cs) == 0i32
+        } catch {
+            std.Malformed { .. } => false
+        }
+    }
+    ok
 }
 
 fn find_reaction_index(m: teams.Message, key: str) -> Option<u64> {
@@ -920,6 +946,17 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
                         v.text("mb_${m.id}", m.body, muted_body_font)
                     } else {
                         v.text("mb_${m.id}", m.body, body_font)
+                        if links.extract_first_url(m.body) is .Some(found_url) {
+                            v.row("msg_url_${m.id}", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                                let open_st = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
+                                ui.kit.button(mut v, "url_open_${m.id}", "Open link", open_st, .Dark, .OpenMsgUrl(found_url.clone()))
+                                v.text("url_lbl_${m.id}", found_url, sub_font)
+                            }
+                        }
+                    }
+                    let more_open = match s.expanded_reactions_msg_id {
+                        .Some(eid) => eid == m.id
+                        .None => false
                     }
                     v.row("msg_ftr_${m.id}", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                         let th_btn = ui.kit.ButtonStyle {
@@ -928,11 +965,22 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
                             radius: 6.0
                         }
                         ui.kit.button(mut v, "th_${m.id}", thread_lbl, th_btn, .Dark, .OpenThread(m.id))
+                        if !m.deleted {
+                            let lnk_st = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }
+                            ui.kit.button(mut v, "copy_${m.id}", "Link", lnk_st, .Dark, .CopyMsgLink(m.id))
+                        }
                         v.space()
                         if !m.deleted {
-                            draw_reaction_chip(mut v, m, "like")
-                            draw_reaction_chip(mut v, m, "heart")
-                            draw_reaction_chip(mut v, m, "laugh")
+                            let all_keys = emoji.reaction_keys()
+                            for rk in 0..all_keys.len() {
+                                let kstr = all_keys[rk].clone()
+                                let show_key = more_open || rk < 3u64 || reaction_count(m, kstr) > 0u64
+                                if show_key {
+                                    draw_reaction_chip(mut v, m, kstr)
+                                }
+                            }
+                            let m_st = ui.kit.ButtonStyle { kind: if more_open { .Primary } else { .Ghost }, size: .Sm, radius: 6.0 }
+                            ui.kit.button(mut v, "react_more_${m.id}", if more_open { "-" } else { "+" }, m_st, .Dark, .ToggleMoreReactions(m.id))
                         }
                     }
                 }
@@ -945,11 +993,52 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
             }
         }
 
+        if emoji.extract_shortcode_query(s.composer.value) is .Some(sc_q) {
+            let hits = emoji.suggest_shortcodes(sc_q)
+            if !hits.is_empty() {
+                v.row("sc_suggest_bar", ui.Box { align: .Center, gap: 6.0, style: banner_st }) { mut v =>
+                    for hi in 0..hits.len() {
+                        let hit = hits[hi].clone()
+                        let sb_st = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
+                        ui.kit.button(mut v, "sc_s_${hi}", ":${hit.code}: ${hit.label}", sb_st, .Dark, .InsertShortcode(hit.glyph))
+                    }
+                }
+            }
+        } else if emoji.extract_mention_query(s.composer.value) is .Some(m_q) {
+            let shown: u64 = 0
+            v.row("mn_suggest_bar", ui.Box { align: .Center, gap: 6.0, style: banner_st }) { mut v =>
+                for ri in 0..s.rooms.len() {
+                    if shown >= 4u64 { break }
+                    if s.rooms[ri].kind == .Direct && s.rooms[ri].title.contains(m_q) {
+                        let nm = s.rooms[ri].title.clone()
+                        let mb_st = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
+                        ui.kit.button(mut v, "mn_s_${ri}", "@${nm}", mb_st, .Dark, .InsertMention(nm))
+                        shown += 1u64
+                    }
+                }
+            }
+        } else if s.emoji_bar_open {
+            let quick = emoji.suggest_shortcodes("")
+            v.row("emoji_bar", ui.Box { align: .Center, gap: 6.0, style: banner_st }) { mut v =>
+                for qi in 0..quick.len() {
+                    let hit = quick[qi].clone()
+                    let eb_st = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
+                    ui.kit.button(mut v, "eb_${qi}", hit.label, eb_st, .Dark, .InsertShortcode(hit.glyph))
+                }
+            }
+        }
+
         v.row("composer_bar", ui.Box { align: .Center, gap: 10.0, style: composer_st }) { mut v =>
             v.col("composer_wrap", ui.Box { w: .Fill }) { mut v =>
                 v.key(ui.KeyIn.Enter, ui.Mods {}, .SendMessage)
                 ui.kit.field(mut v, "composer_field", "Message ${room.title}", s.composer, .Dark) { move ch => .ComposerChange(move ch) }
             }
+            let emoji_btn = ui.kit.ButtonStyle {
+                kind: if s.emoji_bar_open { .Primary } else { .Ghost }
+                size: .Md
+                radius: 8.0
+            }
+            ui.kit.button(mut v, "emoji_btn", "Emoji", emoji_btn, .Dark, .ToggleEmojiBar)
             let send_btn = ui.kit.ButtonStyle {
                 kind: .Primary
                 size: .Md
@@ -1435,7 +1524,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             }
         }
         .SendMessage => {
-            let body = s.composer.value.trim()
+            let body = emoji.expand_shortcodes(s.composer.value.trim())
             if !body.is_empty() && s.selected_room < s.rooms.len() {
                 let id = s.next_id
                 s.next_id += 1
@@ -1493,7 +1582,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             }
         }
         .SendThreadReply => {
-            let body = s.thread_composer.value.trim()
+            let body = emoji.expand_shortcodes(s.thread_composer.value.trim())
             if !body.is_empty() && s.selected_room < s.rooms.len() {
                 if s.open_thread_msg_id is .Some(mid) {
                     let now_ms = auth.MacNative.now_unix_ms()
@@ -2037,10 +2126,101 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             }
             return schedule_realtime(move cmds, 100u64)
         }
+        .ToggleEmojiBar => {
+            s.emoji_bar_open = !s.emoji_bar_open
+        }
+        .InsertShortcode(glyph) => {
+            let next_val = if emoji.extract_shortcode_query(s.composer.value).is_some() {
+                emoji.replace_trailing_trigger(s.composer.value, 58u8, "${glyph} ")
+            } else {
+                "${s.composer.value}${glyph} "
+            }
+            s.composer.set(next_val.clone())
+            if s.selected_room < s.rooms.len() {
+                s.rooms[s.selected_room].draft = next_val
+            }
+            s.emoji_bar_open = false
+        }
+        .InsertMention(name) => {
+            let next_val = emoji.replace_trailing_trigger(s.composer.value, 64u8, "@${name} ")
+            s.composer.set(next_val.clone())
+            if s.selected_room < s.rooms.len() {
+                s.rooms[s.selected_room].draft = next_val
+            }
+        }
+        .ToggleMoreReactions(mid) => {
+            s.expanded_reactions_msg_id = match s.expanded_reactions_msg_id {
+                .Some(cur) => if cur == mid { .None } else { .Some(mid) }
+                .None => .Some(mid)
+            }
+        }
+        .CopyMsgLink(msg_id) => {
+            if s.selected_room < s.rooms.len() {
+                let chat_ref = if s.rooms[s.selected_room].remote_id.is_empty() {
+                    s.rooms[s.selected_room].title.clone()
+                } else {
+                    s.rooms[s.selected_room].remote_id.clone()
+                }
+                let mid_str = "${msg_id}"
+                for j in 0..s.rooms[s.selected_room].messages.len() {
+                    if s.rooms[s.selected_room].messages[j].id == msg_id && !s.rooms[s.selected_room].messages[j].remote_id.is_empty() {
+                        mid_str = s.rooms[s.selected_room].messages[j].remote_id.clone()
+                        break
+                    }
+                }
+                let url = links.build_message_link(chat_ref, mid_str)
+                if !url.is_empty() && copy_to_clipboard(url) {
+                    s.status_banner = "Link copied"
+                } else {
+                    s.status_banner = "Copy failed"
+                }
+            }
+        }
+        .OpenMsgUrl(url) => {
+            match links.parse_teams_link(url) {
+                .Some(links.TeamsLink.Chat { chat_id }) => {
+                    for i in 0..s.rooms.len() {
+                        if s.rooms[i].remote_id == chat_id || s.rooms[i].title == chat_id {
+                            s.selected_room = i
+                            s.status_banner = "Opened chat link"
+                            return move cmds
+                        }
+                    }
+                    let _ = open_external_url(url)
+                }
+                .Some(links.TeamsLink.Message { chat_id, msg_id: _ }) => {
+                    for i in 0..s.rooms.len() {
+                        if s.rooms[i].remote_id == chat_id || s.rooms[i].title == chat_id {
+                            s.selected_room = i
+                            s.status_banner = "Opened message link"
+                            return move cmds
+                        }
+                    }
+                    let _ = open_external_url(url)
+                }
+                .Some(links.TeamsLink.Channel { team_id: _, channel_id }) => {
+                    for i in 0..s.rooms.len() {
+                        if s.rooms[i].channel_id == channel_id {
+                            s.selected_room = i
+                            s.status_banner = "Opened channel link"
+                            return move cmds
+                        }
+                    }
+                    let _ = open_external_url(url)
+                }
+                _ => {
+                    let _ = open_external_url(url)
+                }
+            }
+        }
         .EscapeKey => {
             if s.editing_msg_id.is_some() {
                 s.editing_msg_id = .None
                 s.edit_field.set("")
+            } else if s.emoji_bar_open {
+                s.emoji_bar_open = false
+            } else if s.expanded_reactions_msg_id.is_some() {
+                s.expanded_reactions_msg_id = .None
             } else if s.status_panel_open {
                 s.status_panel_open = false
             } else if s.saved_panel_open {
@@ -2334,6 +2514,9 @@ pub fn main() -> u8 {
         }
         if args.len() >= 2 && args[0] == "--e2e-presence" {
             return presence.run_e2e_presence(args[1])
+        }
+        if args.len() >= 1 && args[0] == "--e2e-links-emoji" {
+            return links.run_e2e_links_emoji()
         }
         let state = seed_state()
         let start_live = false

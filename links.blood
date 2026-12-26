@@ -1,0 +1,214 @@
+namespace openteams_blood.links
+
+const TEAMS_ORIGIN: str = "https://teams.microsoft.com"
+const CHAT_CONTEXT_ENC: str = "%7B%22contextType%22%3A%22chat%22%7D"
+
+pub enum TeamsLink {
+    Chat { chat_id: str }
+    Message { chat_id: str, msg_id: str }
+    Channel { team_id: str, channel_id: str }
+    MeetingJoin { url: str }
+}
+
+pub fn url_decode(s: str) -> str {
+    let out = Vec.with_capacity<u8>(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 37u8 && i + 3 <= s.len() && s.is_char_boundary(i + 3) {
+            let code = try { std.num.parse_u64_radix(s[(i + 1)..(i + 3)], 16u8)? } catch { std.Malformed { .. } => 256u64, std.Overflow { .. } => 256u64 }
+            if code < 256u64 {
+                out.push(code.to_u8())
+                i += 3
+                continue
+            }
+        }
+        out.push(b)
+        i += 1
+    }
+    try { std.text.from_utf8_slice(out)? } catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn query_param(query: str, name: str) -> Option<str> {
+    if query.is_empty() { return .None }
+    let parts = query.split("&")
+    let prefix = "${name}="
+    for i in 0..parts.len() {
+        if parts[i].starts_with(prefix) {
+            return .Some(url_decode(parts[i][prefix.len()..parts[i].len()].clone()))
+        }
+    }
+    .None
+}
+
+priv fn normalize_teams_url(input: str) -> Option<str> {
+    let s = input.trim()
+    if s.is_empty() || s.len() > 2048 { return .None }
+    if s.starts_with("msteams://") {
+        let rest = s[10..s.len()]
+        let body = if rest.starts_with("teams.microsoft.com/") {
+            rest[20..rest.len()]
+        } else {
+            rest
+        }
+        return .Some("${TEAMS_ORIGIN}/${body}")
+    }
+    if s.starts_with("msteams:") {
+        let rest = s[8..s.len()]
+        let body = if rest.starts_with("teams.microsoft.com/") {
+            rest[20..rest.len()]
+        } else if rest.starts_with("/") {
+            rest[1..rest.len()]
+        } else {
+            rest
+        }
+        return .Some("${TEAMS_ORIGIN}/${body}")
+    }
+    if s.starts_with("https://teams.microsoft.com/l/") {
+        return .Some(s.clone())
+    }
+    .None
+}
+
+pub fn parse_teams_link(input: str) -> Option<TeamsLink> {
+    let .Some(canonical) = normalize_teams_url(input) else { return .None }
+    if !canonical.starts_with("https://teams.microsoft.com/l/") { return .None }
+    let after_host = canonical[TEAMS_ORIGIN.len()..canonical.len()].clone()
+    let q_pos = try { after_host.find("?")? } catch { NotFound { .. } => after_host.len() }
+    let path = after_host[0..q_pos].clone()
+    let query = if q_pos + 1 < after_host.len() { after_host[(q_pos + 1)..after_host.len()].clone() } else { "" }
+    let segs = path.split("/")
+    if segs.len() < 4 || segs[0] != "" || segs[1] != "l" { return .None }
+    let kind = segs[2]
+    if kind == "chat" && segs.len() >= 5 && segs[4] == "conversations" {
+        let chat = url_decode(segs[3])
+        if !chat.is_empty() {
+            return .Some(TeamsLink.Chat { chat_id: chat })
+        }
+    }
+    if kind == "message" && segs.len() >= 5 {
+        let chat = url_decode(segs[3])
+        let mid = url_decode(segs[4])
+        if !chat.is_empty() && !mid.is_empty() {
+            return .Some(TeamsLink.Message { chat_id: chat, msg_id: mid })
+        }
+    }
+    if kind == "channel" && segs.len() >= 5 {
+        let chan = url_decode(segs[3])
+        if query_param(query, "groupId") is .Some(team) {
+            if !chan.is_empty() && !team.is_empty() {
+                return .Some(TeamsLink.Channel { team_id: team, channel_id: chan })
+            }
+        }
+    }
+    if kind == "meetup-join" {
+        return .Some(TeamsLink.MeetingJoin { url: canonical })
+    }
+    .None
+}
+
+pub fn build_message_link(chat_id: str, msg_id: str) -> str {
+    if chat_id.is_empty() { return "" }
+    let enc_chat = openteams_blood.teams.url_encode(chat_id)
+    if msg_id.is_empty() {
+        return "${TEAMS_ORIGIN}/l/chat/${enc_chat}/conversations"
+    }
+    let enc_msg = openteams_blood.teams.url_encode(msg_id)
+    "${TEAMS_ORIGIN}/l/message/${enc_chat}/${enc_msg}?context=${CHAT_CONTEXT_ENC}"
+}
+
+priv fn is_url_stop(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 34u8 || b == 39u8 || b == 60u8 || b == 62u8
+}
+
+priv fn is_trailing_punct(b: u8) -> bool {
+    b == 46u8 || b == 44u8 || b == 41u8 || b == 59u8 || b == 33u8 || b == 63u8
+}
+
+pub fn extract_first_url(text: str) -> Option<str> {
+    let best = text.len()
+    let has_hit = false
+    let p1 = try { text.find("https://")? } catch { NotFound { .. } => text.len() }
+    if p1 < best {
+        best = p1
+        has_hit = true
+    }
+    let p2 = try { text.find("http://")? } catch { NotFound { .. } => text.len() }
+    if p2 < best {
+        best = p2
+        has_hit = true
+    }
+    let p3 = try { text.find("msteams://")? } catch { NotFound { .. } => text.len() }
+    if p3 < best {
+        best = p3
+        has_hit = true
+    }
+    if !has_hit { return .None }
+    let end = best
+    while end < text.len() && !is_url_stop(text.byte(end)) {
+        end += 1
+    }
+    while end > best && is_trailing_punct(text.byte(end - 1)) {
+        end -= 1
+    }
+    if end <= best + 7 { return .None }
+    .Some(text[best..end].clone())
+}
+
+pub fn run_e2e_links_emoji() -> u8 needs { std.sys.Stdio } {
+    let exp = openteams_blood.emoji.expand_shortcodes("Ship :rocket: at 10:30 :) <3 https://example.com/a:b")
+    if exp != "Ship 🚀 at 10:30 🙂 ❤️ https://example.com/a:b" {
+        openteams_blood.auth.write_line("expand fail: ${exp}")
+        return 1u8
+    }
+    let exp2 = openteams_blood.emoji.expand_shortcodes(":thumbsup: :+1: :tada: :check: :D :(")
+    if exp2 != "👍 👍 🎉 ✅ 😄 🙁" {
+        openteams_blood.auth.write_line("expand2 fail: ${exp2}")
+        return 2u8
+    }
+    let .Some(sq) = openteams_blood.emoji.extract_shortcode_query("nice :roc") else { return 3u8 }
+    if sq != "roc" { return 4u8 }
+    let hits = openteams_blood.emoji.suggest_shortcodes(sq)
+    if hits.is_empty() || hits[0].code != "rocket" { return 5u8 }
+    let .Some(mq) = openteams_blood.emoji.extract_mention_query("hey @Lin") else { return 6u8 }
+    if mq != "Lin" { return 7u8 }
+    if openteams_blood.emoji.extract_mention_query("email@domain.com").is_some() { return 8u8 }
+    let names = Vec.with_capacity<str>(2)
+    names.push("Linh Tran")
+    names.push("Minh Pham")
+    let mj = openteams_blood.emoji.build_mentions_json(names)
+    let parsed = openteams_blood.emoji.parse_mentions("{\"mentions\":${mj}}")
+    if parsed.len() != 2 || parsed[0] != "Linh Tran" || parsed[1] != "Minh Pham" { return 9u8 }
+
+    let built = build_message_link("19:room@thread.v2", "1766740800")
+    match parse_teams_link(built) {
+        .Some(TeamsLink.Message { chat_id, msg_id }) => {
+            if chat_id != "19:room@thread.v2" || msg_id != "1766740800" { return 10u8 }
+        }
+        _ => return 11u8
+    }
+    match parse_teams_link("msteams://teams.microsoft.com/l/chat/19%3Adirect/conversations") {
+        .Some(TeamsLink.Chat { chat_id }) => {
+            if chat_id != "19:direct" { return 12u8 }
+        }
+        _ => return 13u8
+    }
+    match parse_teams_link("https://teams.microsoft.com/l/channel/19%3Ach1/General?groupId=team-42") {
+        .Some(TeamsLink.Channel { team_id, channel_id }) => {
+            if team_id != "team-42" || channel_id != "19:ch1" { return 14u8 }
+        }
+        _ => return 15u8
+    }
+    match parse_teams_link("https://teams.microsoft.com/l/meetup-join/19%3Amtg/0") {
+        .Some(TeamsLink.MeetingJoin { url }) => {
+            if !url.starts_with("https://teams.microsoft.com/l/meetup-join/") { return 16u8 }
+        }
+        _ => return 17u8
+    }
+    let .Some(u) = extract_first_url("Docs: https://example.com/guide?a=1).") else { return 18u8 }
+    if u != "https://example.com/guide?a=1" { return 19u8 }
+    if openteams_blood.emoji.replace_trailing_trigger("hey @Lin", 64u8, "@Linh Tran ") != "hey @Linh Tran " { return 20u8 }
+    if openteams_blood.emoji.replace_trailing_trigger("go :roc", 58u8, "🚀 ") != "go 🚀 " { return 21u8 }
+    openteams_blood.auth.write_line("links_emoji ok")
+    0u8
+}

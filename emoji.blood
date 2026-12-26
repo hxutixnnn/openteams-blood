@@ -1,0 +1,257 @@
+namespace openteams_blood.emoji
+
+pub struct ShortcodeHit {
+    pub code: str
+    pub glyph: str
+    pub label: str
+}
+
+pub fn reaction_keys() -> Vec<str> {
+    let out = Vec.with_capacity<str>(8)
+    out.push("like")
+    out.push("heart")
+    out.push("laugh")
+    out.push("surprised")
+    out.push("sad")
+    out.push("angry")
+    out.push("celebrate")
+    out.push("yes")
+    out
+}
+
+pub fn reaction_label(key: str) -> str {
+    if key == "like" { return "+1" }
+    if key == "heart" { return "Heart" }
+    if key == "laugh" { return "Laugh" }
+    if key == "surprised" { return "Wow" }
+    if key == "sad" { return "Sad" }
+    if key == "angry" { return "Angry" }
+    if key == "celebrate" { return "Party" }
+    if key == "yes" { return "Yes" }
+    key.clone()
+}
+
+pub fn reaction_glyph(key: str) -> str {
+    if key == "like" { return "👍" }
+    if key == "heart" { return "❤️" }
+    if key == "laugh" { return "😄" }
+    if key == "surprised" { return "😮" }
+    if key == "sad" { return "😢" }
+    if key == "angry" { return "😡" }
+    if key == "celebrate" { return "🎉" }
+    if key == "yes" { return "✅" }
+    ""
+}
+
+pub fn catalog() -> Vec<ShortcodeHit> {
+    let out = Vec.with_capacity<ShortcodeHit>(15)
+    out.push(ShortcodeHit { code: "thumbsup", glyph: "👍", label: "+1" })
+    out.push(ShortcodeHit { code: "+1", glyph: "👍", label: "+1" })
+    out.push(ShortcodeHit { code: "heart", glyph: "❤️", label: "Heart" })
+    out.push(ShortcodeHit { code: "smile", glyph: "🙂", label: "Smile" })
+    out.push(ShortcodeHit { code: "laugh", glyph: "😄", label: "Laugh" })
+    out.push(ShortcodeHit { code: "tada", glyph: "🎉", label: "Party" })
+    out.push(ShortcodeHit { code: "fire", glyph: "🔥", label: "Fire" })
+    out.push(ShortcodeHit { code: "rocket", glyph: "🚀", label: "Rocket" })
+    out.push(ShortcodeHit { code: "check", glyph: "✅", label: "Check" })
+    out.push(ShortcodeHit { code: "eyes", glyph: "👀", label: "Eyes" })
+    out.push(ShortcodeHit { code: "clap", glyph: "👏", label: "Clap" })
+    out.push(ShortcodeHit { code: "pray", glyph: "🙏", label: "Thanks" })
+    out.push(ShortcodeHit { code: "100", glyph: "💯", label: "100" })
+    out.push(ShortcodeHit { code: "thinking", glyph: "🤔", label: "Think" })
+    out.push(ShortcodeHit { code: "wave", glyph: "👋", label: "Wave" })
+    out
+}
+
+priv fn lookup_shortcode(code: str) -> Option<str> {
+    let items = catalog()
+    for i in 0..items.len() {
+        if items[i].code == code {
+            return .Some(items[i].glyph.clone())
+        }
+    }
+    .None
+}
+
+priv fn lookup_smiley(tok: str) -> Option<str> {
+    if tok == ":)" || tok == ":-)" { return .Some("🙂") }
+    if tok == ":(" { return .Some("🙁") }
+    if tok == ":D" { return .Some("😄") }
+    if tok == ";)" { return .Some("😉") }
+    if tok == "<3" { return .Some("❤️") }
+    .None
+}
+
+priv fn is_ws_byte(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn is_code_byte(b: u8) -> bool {
+    (b >= 97u8 && b <= 122u8) ||
+    (b >= 65u8 && b <= 90u8) ||
+    (b >= 48u8 && b <= 57u8) ||
+    b == 95u8 || b == 45u8 || b == 43u8
+}
+
+priv fn push_str(mut out: Vec<u8>, s: str) {
+    for i in 0..s.len() {
+        out.push(s.byte(i))
+    }
+}
+
+priv fn opens_boundary(prev: Option<u8>) -> bool {
+    match prev {
+        .None => true
+        .Some(b) => is_ws_byte(b) || b == 40u8
+    }
+}
+
+priv fn closes_boundary(next: Option<u8>) -> bool {
+    match next {
+        .None => true
+        .Some(b) => is_ws_byte(b) || b == 41u8 || b == 44u8 || b == 46u8 || b == 33u8 || b == 63u8
+    }
+}
+
+pub fn expand_shortcodes(text: str) -> str {
+    let n = text.len()
+    let out = Vec.with_capacity<u8>(n)
+    let i: u64 = 0
+    while i < n {
+        let prev: Option<u8> = if i == 0 { .None } else { .Some(text.byte(i - 1)) }
+        let b = text.byte(i)
+        if b == 58u8 && opens_boundary(prev) {
+            let j = i + 1
+            while j < n && j - i <= 24 && is_code_byte(text.byte(j)) {
+                j += 1
+            }
+            if j > i + 1 && j < n && text.byte(j) == 58u8 {
+                let code = text[(i + 1)..j]
+                if lookup_shortcode(code) is .Some(glyph) {
+                    push_str(mut out, glyph)
+                    i = j + 1
+                    continue
+                }
+            }
+        }
+        if opens_boundary(prev) && (b == 58u8 || b == 59u8 || b == 60u8) {
+            let end = i
+            while end < n && !is_ws_byte(text.byte(end)) && end - i <= 4 {
+                end += 1
+            }
+            let raw_end = end
+            while raw_end > i + 2 && (text.byte(raw_end - 1) == 44u8 || text.byte(raw_end - 1) == 46u8 || text.byte(raw_end - 1) == 33u8 || text.byte(raw_end - 1) == 63u8) {
+                raw_end -= 1
+            }
+            let next_b: Option<u8> = if raw_end < n { .Some(text.byte(raw_end)) } else { .None }
+            if closes_boundary(next_b) {
+                let tok = text[i..raw_end]
+                if lookup_smiley(tok) is .Some(glyph) {
+                    push_str(mut out, glyph)
+                    i = raw_end
+                    continue
+                }
+            }
+        }
+        out.push(b)
+        i += 1
+    }
+    try { std.text.from_utf8_slice(out)? } catch { std.Malformed { .. } => text.clone() }
+}
+
+pub fn extract_shortcode_query(text: str) -> Option<str> {
+    let n = text.len()
+    if n < 3 { return .None }
+    let i = n
+    while i > 0 && is_code_byte(text.byte(i - 1)) {
+        i -= 1
+    }
+    if i == 0 || i == n || text.byte(i - 1) != 58u8 { return .None }
+    let prev: Option<u8> = if i >= 2 { .Some(text.byte(i - 2)) } else { .None }
+    if !opens_boundary(prev) { return .None }
+    let q = text[i..n]
+    if q.len() < 2 { return .None }
+    .Some(q.clone())
+}
+
+pub fn suggest_shortcodes(query: str) -> Vec<ShortcodeHit> {
+    let q = query.trim()
+    let items = catalog()
+    let out = Vec.with_capacity<ShortcodeHit>(6)
+    if q.is_empty() {
+        for i in 0..items.len() {
+            if out.len() >= 6 { break }
+            out.push(items[i].clone())
+        }
+        return out
+    }
+    for i in 0..items.len() {
+        if out.len() >= 6 { break }
+        if items[i].code.contains(q) {
+            out.push(items[i].clone())
+        }
+    }
+    out
+}
+
+pub fn extract_mention_query(text: str) -> Option<str> {
+    let n = text.len()
+    if n < 2 { return .None }
+    let i = n
+    while i > 0 && !is_ws_byte(text.byte(i - 1)) && text.byte(i - 1) != 64u8 {
+        i -= 1
+    }
+    if i == 0 || i == n || text.byte(i - 1) != 64u8 { return .None }
+    let prev: Option<u8> = if i >= 2 { .Some(text.byte(i - 2)) } else { .None }
+    if !opens_boundary(prev) { return .None }
+    .Some(text[i..n].clone())
+}
+
+pub fn replace_trailing_trigger(text: str, trigger_byte: u8, replacement: str) -> str {
+    let n = text.len()
+    let i = n
+    while i > 0 && !is_ws_byte(text.byte(i - 1)) && text.byte(i - 1) != trigger_byte {
+        i -= 1
+    }
+    if i > 0 && text.byte(i - 1) == trigger_byte {
+        let head = text[0..(i - 1)]
+        return "${head}${replacement}"
+    }
+    "${text}${replacement}"
+}
+
+pub fn build_mentions_json(names: Vec<str>) -> str {
+    let out = "["
+    for i in 0..names.len() {
+        if i > 0 { out.push(",") }
+        let name_esc = openteams_blood.messaging.json_escape(names[i])
+        out.push("{\"@type\":\"http://schema.skype.com/Mention\",\"itemid\":${i},\"mri\":\"\",\"mentionType\":\"person\",\"displayName\":\"${name_esc}\"}")
+    }
+    out.push("]")
+    out
+}
+
+pub fn parse_mentions(props_json: str) -> Vec<str> {
+    let out = Vec.with_capacity<str>(4)
+    let root = std.json.Cursor.new(std.bytes.of_str(props_json))
+    let parsed_ok = try {
+        let .Some(field) = root.opt_field("mentions")? else { return out }
+        let arr = match field.kind()? {
+            .Str => std.json.Cursor.new(std.bytes.of_str(field.as_str()?))
+            .Array => field
+            _ => return out
+        }
+        loop {
+            let .Some(item) = arr.next_elem()? else { break }
+            let name = item.str_or("displayName", "")?
+            if !name.is_empty() {
+                out.push(name)
+            }
+        }
+        true
+    } catch {
+        std.json.Bad { .. } => false
+    }
+    let _ = parsed_ok
+    out
+}
