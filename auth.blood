@@ -1,0 +1,618 @@
+namespace openteams_blood.auth
+
+const TEAMS_CLIENT_ID: str = "5e3ce6c0-2b1f-4285-8d4b-75ee78787346"
+const LOGIN_BASE_URL: str = "https://login.microsoftonline.com"
+const CSA_BASE_PREFIX: str = "https://teams.cloud.microsoft/api/csa/"
+const KEYCHAIN_SERVICE: str = "OpenTeamsBlood"
+const KEYCHAIN_ACCOUNT: str = "session"
+const RENEW_MARGIN_SECS: i64 = 600
+const PERIODIC_RENEW_SECS: i64 = 2700
+const IO_BUF_CAP: u64 = 32768
+
+pub extern service MacNative {
+    fn now_unix_secs() -> i64 = "ot_now_unix_secs"
+    fn sleep_ms(ms: u32) = "ot_sleep_ms"
+    fn keychain_set(service: std.ffi.CStr, account: std.ffi.CStr, @ptr val: [u8], val_len: u64) -> i32 = "ot_keychain_set"
+    fn keychain_get(service: std.ffi.CStr, account: std.ffi.CStr, @ptr mut out_buf: [u8], out_cap: u64) -> i64 = "ot_keychain_get"
+    fn keychain_delete(service: std.ffi.CStr, account: std.ffi.CStr) -> i32 = "ot_keychain_delete"
+    fn renew_start(token_base_url: std.ffi.CStr, tenant_id: std.ffi.CStr, client_id: std.ffi.CStr, refresh_token: std.ffi.CStr, include_messaging: i32) -> i32 = "ot_renew_start"
+    fn renew_poll(@ptr mut out_buf: [u8], out_cap: u64) -> i64 = "ot_renew_poll"
+    fn renew_last_error(@ptr mut out_buf: [u8], out_cap: u64) -> i64 = "ot_renew_last_error"
+    fn silent_web_start() -> i32 = "ot_silent_web_start"
+    fn silent_web_poll(@ptr mut out_buf: [u8], out_cap: u64) -> i64 = "ot_silent_web_poll"
+    fn silent_web_stop() = "ot_silent_web_stop"
+    fn visible_signin_start() -> i32 = "ot_visible_signin_start"
+    fn visible_signin_poll(@ptr mut out_buf: [u8], out_cap: u64) -> i64 = "ot_visible_signin_poll"
+    fn visible_signin_stop() = "ot_visible_signin_stop"
+}
+
+@derive(std.Json)
+pub struct TeamsSession {
+    pub account_id: str = ""
+    pub tenant_id: str = ""
+    pub display_name: str = ""
+    pub csa_base: str = ""
+    pub csa_token: str = ""
+    pub csa_expiry_unix: i64 = 0
+    pub messaging_base: str = ""
+    pub messaging_token: str = ""
+    pub search_token: str = ""
+    pub search_expiry_unix: i64 = 0
+    pub directory_token: str = ""
+    pub directory_expiry_unix: i64 = 0
+    pub directory_base: str = ""
+    pub graph_token: str = ""
+    pub graph_expiry_unix: i64 = 0
+    pub refresh_token: str = ""
+    pub client_id: str = "5e3ce6c0-2b1f-4285-8d4b-75ee78787346"
+}
+
+@derive(Copy, Eq)
+pub enum AuthTier {
+    Synthetic
+    Live
+    ProactiveRenew
+    SilentWebAuth
+    VisibleSignIn
+    SignedOut
+}
+
+pub fn tier_name(tier: AuthTier) -> str {
+    match tier {
+        .Synthetic => "Synthetic"
+        .Live => "Live"
+        .ProactiveRenew => "ProactiveRenew"
+        .SilentWebAuth => "SilentWebAuth"
+        .VisibleSignIn => "VisibleSignIn"
+        .SignedOut => "SignedOut"
+    }
+}
+
+pub fn tier_badge_label(tier: AuthTier) -> str {
+    match tier {
+        .Synthetic => "Synthetic · Keep-Alive"
+        .Live => "Live · Keep-Alive"
+        .ProactiveRenew => "Renewing token"
+        .SilentWebAuth => "Silent re-auth"
+        .VisibleSignIn => "Sign-in open"
+        .SignedOut => "Signed out"
+    }
+}
+
+pub fn is_valid_csa_base(base: str) -> bool {
+    if !base.starts_with(CSA_BASE_PREFIX) { return false }
+    let start = CSA_BASE_PREFIX.len()
+    let n = base.len()
+    if n <= start { return false }
+    let end = if base.ends_with("/") { n - 1 } else { n }
+    if end <= start { return false }
+    for i in start..end {
+        let b = base.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8) ||
+                 (b >= 65u8 && b <= 90u8) ||
+                 (b >= 97u8 && b <= 122u8) ||
+                 b == 45u8
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn is_signed_in(s: TeamsSession) -> bool {
+    !s.csa_token.is_empty() && is_valid_csa_base(s.csa_base)
+}
+
+priv fn decide_tier(session: Option<TeamsSession>, now_unix: i64, auth_failed: bool, silent_tried: bool) -> AuthTier {
+    if auth_failed {
+        return if silent_tried { .VisibleSignIn } else { .SilentWebAuth }
+    }
+    match session {
+        .None => if silent_tried { .VisibleSignIn } else { .SilentWebAuth }
+        .Some(s) => {
+            if !is_signed_in(s) {
+                return if silent_tried { .VisibleSignIn } else { .SilentWebAuth }
+            }
+            let expiring = s.csa_expiry_unix <= 0 || now_unix + RENEW_MARGIN_SECS >= s.csa_expiry_unix
+            if expiring {
+                if !s.refresh_token.is_empty() && !s.tenant_id.is_empty() {
+                    .ProactiveRenew
+                } else {
+                    if silent_tried { .VisibleSignIn } else { .SilentWebAuth }
+                }
+            } else {
+                .Live
+            }
+        }
+    }
+}
+
+fn zero_buf(cap: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(cap)
+    for _i in 0..cap {
+        out.push(0u8)
+    }
+    out
+}
+
+priv struct RenewRequest {
+    base_url: str
+    tenant_id: str
+    client_id: str
+    refresh_token: str
+    include_messaging: i32
+}
+
+priv fn decode_buf_utf8(buf: Vec<u8>, n: i64) -> Option<str> {
+    if n <= 0 { return .None }
+    let len = n.to_u64()
+    let capped = if len > buf.len() { buf.len() } else { len }
+    try { .Some(std.text.from_utf8_slice(buf[0..capped])?) } catch { std.Malformed { .. } => .None }
+}
+
+pub fn parse_webview_session_json(text: str) -> Option<TeamsSession> {
+    let bytes = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(bytes)
+    try {
+        let oid = c.str_or("oid", "")?
+        let tid = c.str_or("tid", "")?
+        let name = c.str_or("name", "")?
+        let csa_base = c.str_or("csaBaseURL", "")?
+        let csa_token = c.str_or("accessToken", "")?
+        let exp_f = c.opt_f64("expiresAt")?
+        let csa_expiry = match exp_f {
+            .Some(v) => v.to_i64()
+            .None => 0i64
+        }
+        let dir_base = c.str_or("directoryBaseURL", "")?
+        let refresh_token = c.str_or("refreshToken", "")?
+
+        let messaging_base = ""
+        let messaging_token = ""
+        if c.opt_field("messaging")? is .Some(mc) {
+            messaging_base = mc.str_or("baseURL", "")?
+            messaging_token = mc.str_or("accessToken", "")?
+        }
+
+        let search_token = ""
+        let search_expiry = 0i64
+        if c.opt_field("search")? is .Some(sc) {
+            search_token = sc.str_or("accessToken", "")?
+            if sc.opt_f64("expiresAt")? is .Some(v) {
+                search_expiry = v.to_i64()
+            }
+        }
+
+        let dir_token = ""
+        let dir_expiry = 0i64
+        if c.opt_field("directory")? is .Some(dc) {
+            dir_token = dc.str_or("accessToken", "")?
+            if dc.opt_f64("expiresAt")? is .Some(v) {
+                dir_expiry = v.to_i64()
+            }
+        }
+
+        let sess = TeamsSession {
+            account_id: oid
+            tenant_id: tid
+            display_name: name
+            csa_base: csa_base
+            csa_token: csa_token
+            csa_expiry_unix: csa_expiry
+            messaging_base: messaging_base
+            messaging_token: messaging_token
+            search_token: search_token
+            search_expiry_unix: search_expiry
+            directory_token: dir_token
+            directory_expiry_unix: dir_expiry
+            directory_base: dir_base
+            graph_token: ""
+            graph_expiry_unix: 0
+            refresh_token: refresh_token
+            client_id: TEAMS_CLIENT_ID
+        }
+        if is_signed_in(sess) { .Some(move sess) } else { .None }
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+pub fn apply_renew_json(session: TeamsSession, text: str) -> Option<TeamsSession> {
+    let bytes = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(bytes)
+    try {
+        let csa_token = c.str_or("csaToken", "")?
+        if csa_token.is_empty() { return .None }
+        let csa_expiry = c.i64_or("csaExpiry", session.csa_expiry_unix)?
+        let msg_token = c.str_or("messagingToken", "")?
+        let search_token = c.str_or("searchToken", "")?
+        let search_expiry = c.i64_or("searchExpiry", session.search_expiry_unix)?
+        let dir_token = c.str_or("directoryToken", "")?
+        let dir_expiry = c.i64_or("directoryExpiry", session.directory_expiry_unix)?
+        let graph_token = c.str_or("graphToken", "")?
+        let graph_expiry = c.i64_or("graphExpiry", session.graph_expiry_unix)?
+        let new_refresh = c.str_or("refreshToken", "")?
+
+        let out = session.clone()
+        out.csa_token = csa_token
+        if csa_expiry > 0 { out.csa_expiry_unix = csa_expiry }
+        if !msg_token.is_empty() { out.messaging_token = msg_token }
+        if !search_token.is_empty() {
+            out.search_token = search_token
+            if search_expiry > 0 { out.search_expiry_unix = search_expiry }
+        }
+        if !dir_token.is_empty() {
+            out.directory_token = dir_token
+            if dir_expiry > 0 { out.directory_expiry_unix = dir_expiry }
+        }
+        if !graph_token.is_empty() {
+            out.graph_token = graph_token
+            if graph_expiry > 0 { out.graph_expiry_unix = graph_expiry }
+        }
+        if !new_refresh.is_empty() { out.refresh_token = new_refresh }
+        .Some(move out)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+pub fn keychain_load() -> Option<TeamsSession> needs { MacNative } {
+    let buf = zero_buf(IO_BUF_CAP)
+    let n = MacNative.keychain_get(c"OpenTeamsBlood", c"session", mut buf, IO_BUF_CAP)
+    if n <= 0 { return .None }
+    let .Some(text) = decode_buf_utf8(buf, n) else { return .None }
+    if text.is_empty() { return .None }
+    let decoded = try { std.json.decode<TeamsSession>(text)? } catch { std.json.Bad { .. } => return .None }
+    if is_signed_in(decoded) { .Some(move decoded) } else { .None }
+}
+
+pub fn keychain_save(s: TeamsSession) -> bool needs { MacNative } {
+    let encoded = std.json.encode(s)
+    let bytes = std.bytes.of_str(encoded)
+    let rc = MacNative.keychain_set(c"OpenTeamsBlood", c"session", bytes, bytes.len())
+    rc == 0i32
+}
+
+pub fn keychain_clear() -> bool needs { MacNative } {
+    let rc = MacNative.keychain_delete(c"OpenTeamsBlood", c"session")
+    rc == 0i32
+}
+
+priv fn start_renew_native(req: RenewRequest) -> i32 needs { MacNative } {
+    let rc = -1i32
+    provide { std.mem.Arena } {
+        rc = try {
+            let b = std.ffi.CStr.from_str(req.base_url)?
+            let t = std.ffi.CStr.from_str(req.tenant_id)?
+            let cl = std.ffi.CStr.from_str(req.client_id)?
+            let rt = std.ffi.CStr.from_str(req.refresh_token)?
+            MacNative.renew_start(b, t, cl, rt, req.include_messaging)
+        } catch {
+            std.Malformed { .. } => -1i32
+        }
+    }
+    rc
+}
+
+priv fn read_renew_error() -> str needs { MacNative } {
+    let buf = zero_buf(1024u64)
+    let n = MacNative.renew_last_error(mut buf, 1024u64)
+    decode_buf_utf8(buf, n) ?? ""
+}
+
+pub struct AuthController {
+    pub tier: AuthTier = .Synthetic
+    pub live_mode: bool = false
+    pub session: Option<TeamsSession> = .None
+    pub account_label: str = "Synthetic Fixture"
+    pub status_detail: str = "Offline fixture · safe preview"
+    pub auth_failed: bool = false
+    pub silent_tried: bool = false
+    pub renewing: bool = false
+    pub next_periodic_renew_unix: i64 = 0
+    pub refresh_count: u64 = 0
+}
+
+pub fn AuthController.synthetic() -> AuthController {
+    AuthController {}
+}
+
+fn display_label_for(s: TeamsSession) -> str {
+    if !s.display_name.is_empty() {
+        s.display_name.clone()
+    } else if !s.account_id.is_empty() {
+        s.account_id.clone()
+    } else {
+        "Microsoft Teams account"
+    }
+}
+
+pub fn AuthController.begin_live(mut c: AuthController) -> u64 needs { MacNative } {
+    c.live_mode = true
+    c.auth_failed = false
+    c.silent_tried = false
+    c.renewing = false
+    let loaded = keychain_load()
+    c.session = move loaded
+    let now = MacNative.now_unix_secs()
+    let target = decide_tier(c.session, now, false, false)
+    match target {
+        .Live => {
+            if c.session is .Some(s) {
+                c.tier = .Live
+                c.account_label = display_label_for(s)
+                c.status_detail = "Keychain session active"
+                c.next_periodic_renew_unix = now + PERIODIC_RENEW_SECS
+            }
+            60000u64
+        }
+        .ProactiveRenew => {
+            if c.session is .Some(s) {
+                let inc_msg = if s.messaging_token.is_empty() { 0i32 } else { 1i32 }
+                let cid = if s.client_id.is_empty() { TEAMS_CLIENT_ID } else { s.client_id }
+                let rc = start_renew_native(RenewRequest {
+                base_url: LOGIN_BASE_URL
+                tenant_id: s.tenant_id.clone()
+                client_id: cid.clone()
+                refresh_token: s.refresh_token.clone()
+                include_messaging: inc_msg
+            })
+                if rc == 0i32 || rc == 1i32 {
+                    c.tier = .ProactiveRenew
+                    c.renewing = true
+                    c.account_label = display_label_for(s)
+                    c.status_detail = "Refreshing 5 Teams scopes"
+                    return 1000u64
+                }
+            }
+            c.silent_tried = true
+            let _ = MacNative.silent_web_start()
+            c.tier = .SilentWebAuth
+            c.account_label = "Restoring session"
+            c.status_detail = "Checking browser cookies"
+            1000u64
+        }
+        .SilentWebAuth => {
+            c.silent_tried = true
+            let _ = MacNative.silent_web_start()
+            c.tier = .SilentWebAuth
+            c.account_label = "Restoring session"
+            c.status_detail = "Checking Teams web session"
+            1000u64
+        }
+        _ => {
+            let _ = MacNative.visible_signin_start()
+            c.tier = .VisibleSignIn
+            c.account_label = "Sign-in window open"
+            c.status_detail = "Complete Microsoft login"
+            1000u64
+        }
+    }
+}
+
+fn adopt_live_session(mut c: AuthController, move s: TeamsSession, now: i64, detail: str) needs { MacNative } {
+    let saved = keychain_save(s)
+    c.account_label = display_label_for(s)
+    c.status_detail = if saved { detail.clone() } else { "Active (Keychain save failed)" }
+    c.session = .Some(move s)
+    c.tier = .Live
+    c.auth_failed = false
+    c.silent_tried = false
+    c.renewing = false
+    c.refresh_count += 1
+    c.next_periodic_renew_unix = now + PERIODIC_RENEW_SECS
+}
+
+pub fn AuthController.tick(mut c: AuthController) -> u64 needs { MacNative } {
+    if !c.live_mode { return 0u64 }
+    let now = MacNative.now_unix_secs()
+
+    match c.tier {
+        .ProactiveRenew => {
+            let buf = zero_buf(IO_BUF_CAP)
+            let n = MacNative.renew_poll(mut buf, IO_BUF_CAP)
+            if n == 0 { return 1000u64 }
+            c.renewing = false
+            if n > 0 {
+                if decode_buf_utf8(buf, n) is .Some(text) {
+                    if c.session is .Some(prev) {
+                        if apply_renew_json(prev, text) is .Some(updated) {
+                            adopt_live_session(mut c, move updated, now, "Token refreshed · ${c.refresh_count + 1}x")
+                            return 60000u64
+                        }
+                    }
+                }
+            }
+            let err_msg = read_renew_error()
+            c.auth_failed = true
+            c.silent_tried = true
+            let _ = MacNative.silent_web_start()
+            c.tier = .SilentWebAuth
+            c.status_detail = if err_msg.is_empty() { "Falling back to silent auth" } else { "Renew failed · silent auth" }
+            1000u64
+        }
+        .SilentWebAuth => {
+            let buf = zero_buf(IO_BUF_CAP)
+            let n = MacNative.silent_web_poll(mut buf, IO_BUF_CAP)
+            if n == 0 { return 1000u64 }
+            if n > 0 {
+                if decode_buf_utf8(buf, n) is .Some(text) {
+                    if parse_webview_session_json(text) is .Some(sess) {
+                        adopt_live_session(mut c, move sess, now, "Silent session restored")
+                        return 60000u64
+                    }
+                }
+            }
+            let _ = MacNative.visible_signin_start()
+            c.tier = .VisibleSignIn
+            c.account_label = "Sign-in window open"
+            c.status_detail = "Complete Microsoft login"
+            1000u64
+        }
+        .VisibleSignIn => {
+            let buf = zero_buf(IO_BUF_CAP)
+            let n = MacNative.visible_signin_poll(mut buf, IO_BUF_CAP)
+            if n == 0 { return 1000u64 }
+            if n > 0 {
+                if decode_buf_utf8(buf, n) is .Some(text) {
+                    if parse_webview_session_json(text) is .Some(sess) {
+                        adopt_live_session(mut c, move sess, now, "Signed in · Keychain saved")
+                        return 60000u64
+                    }
+                }
+            }
+            c.tier = .SignedOut
+            c.account_label = "Not signed in"
+            c.status_detail = "Sign-in closed or timed out"
+            0u64
+        }
+        .Live => {
+            let due_periodic = c.next_periodic_renew_unix > 0 && now >= c.next_periodic_renew_unix
+            let due_expiry = match c.session {
+                .Some(s) => s.csa_expiry_unix <= 0 || now + RENEW_MARGIN_SECS >= s.csa_expiry_unix
+                .None => true
+            }
+            if due_periodic || due_expiry {
+                return c.trigger_refresh()
+            }
+            60000u64
+        }
+        _ => 0u64
+    }
+}
+
+pub fn AuthController.trigger_refresh(mut c: AuthController) -> u64 needs { MacNative } {
+    if !c.live_mode {
+        c.refresh_count += 1
+        c.account_label = "Synthetic Fixture"
+        c.status_detail = "Keep-alive simulated · ${c.refresh_count}x"
+        return 0u64
+    }
+    if c.session is .Some(s) {
+        if !s.refresh_token.is_empty() && !s.tenant_id.is_empty() {
+            let inc_msg = if s.messaging_token.is_empty() { 0i32 } else { 1i32 }
+            let cid = if s.client_id.is_empty() { TEAMS_CLIENT_ID } else { s.client_id }
+            let rc = start_renew_native(RenewRequest {
+                base_url: LOGIN_BASE_URL
+                tenant_id: s.tenant_id.clone()
+                client_id: cid.clone()
+                refresh_token: s.refresh_token.clone()
+                include_messaging: inc_msg
+            })
+            if rc == 0i32 || rc == 1i32 {
+                c.tier = .ProactiveRenew
+                c.renewing = true
+                c.status_detail = "Refreshing 5 Teams scopes"
+                return 1000u64
+            }
+        }
+    }
+    c.silent_tried = true
+    let _ = MacNative.silent_web_start()
+    c.tier = .SilentWebAuth
+    c.account_label = "Restoring session"
+    c.status_detail = "Checking Teams web session"
+    1000u64
+}
+
+pub fn AuthController.sign_out(mut c: AuthController) needs { MacNative } {
+    MacNative.silent_web_stop()
+    MacNative.visible_signin_stop()
+    if c.live_mode {
+        let _ = keychain_clear()
+    }
+    c.session = .None
+    c.tier = .SignedOut
+    c.auth_failed = false
+    c.silent_tried = false
+    c.renewing = false
+    c.next_periodic_renew_unix = 0
+    c.account_label = "Not signed in"
+    c.status_detail = "Session cleared from Keychain"
+}
+
+priv fn write_line(msg: str) needs { std.sys.Stdio } {
+    let b = std.bytes.of_str("${msg}\n")
+    try { std.sys.Stdio.write_out(b)? } catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("stdout write failed") }
+}
+
+pub fn run_e2e_renew(mock_base_url: str, expect_fail: bool) -> u8 needs { MacNative, std.sys.Stdio } {
+    let now = MacNative.now_unix_secs()
+    let sess = TeamsSession {
+        account_id: "e2e-oid"
+        tenant_id: "tenant-e2e"
+        display_name: "E2E User"
+        csa_base: "https://teams.cloud.microsoft/api/csa/amer"
+        csa_token: "old-csa"
+        csa_expiry_unix: now - 120
+        messaging_base: "https://amer.ng.msg.teams.microsoft.com"
+        messaging_token: "old-ic3"
+        refresh_token: "rt-initial"
+        client_id: TEAMS_CLIENT_ID
+    }
+    let initial_tier = decide_tier(.Some(sess.clone()), now, false, false)
+    if initial_tier != .ProactiveRenew {
+        write_line("{\"ok\":false,\"error\":\"expected ProactiveRenew initially\"}")
+        return 1u8
+    }
+    let rc = start_renew_native(RenewRequest {
+        base_url: mock_base_url.clone()
+        tenant_id: "tenant-e2e"
+        client_id: TEAMS_CLIENT_ID
+        refresh_token: "rt-initial"
+        include_messaging: 1i32
+    })
+    if rc != 0i32 {
+        write_line("{\"ok\":false,\"error\":\"renew_start failed\"}")
+        return 1u8
+    }
+    let buf = zero_buf(IO_BUF_CAP)
+    let poll_res = 0i64
+    for _i in 0..250u64 {
+        poll_res = MacNative.renew_poll(mut buf, IO_BUF_CAP)
+        if poll_res != 0 { break }
+        MacNative.sleep_ms(20u32)
+    }
+    if expect_fail {
+        if poll_res != -1 {
+            write_line("{\"ok\":false,\"error\":\"expected renew_poll -1 on failure\"}")
+            return 1u8
+        }
+        let t_silent = decide_tier(.None, now, true, false)
+        let t_visible = decide_tier(.None, now, true, true)
+        if t_silent != .SilentWebAuth || t_visible != .VisibleSignIn {
+            write_line("{\"ok\":false,\"error\":\"fallback tier mismatch\"}")
+            return 1u8
+        }
+        let err = read_renew_error()
+        write_line("{\"ok\":true,\"mode\":\"fail\",\"error\":\"${err}\",\"fallback1\":\"${tier_name(t_silent)}\",\"fallback2\":\"${tier_name(t_visible)}\"}")
+        return 0u8
+    }
+    if poll_res <= 0 {
+        let err = read_renew_error()
+        write_line("{\"ok\":false,\"error\":\"renew_poll failed: ${err}\"}")
+        return 1u8
+    }
+    let .Some(payload) = decode_buf_utf8(buf, poll_res) else {
+        write_line("{\"ok\":false,\"error\":\"invalid utf8 in renew payload\"}")
+        return 1u8
+    }
+    let .Some(updated) = apply_renew_json(sess, payload) else {
+        write_line("{\"ok\":false,\"error\":\"apply_renew_json returned None\"}")
+        return 1u8
+    }
+    let after_tier = decide_tier(.Some(updated.clone()), now, false, false)
+    if after_tier != .Live {
+        write_line("{\"ok\":false,\"error\":\"expected Live after renew\"}")
+        return 1u8
+    }
+    if updated.csa_token.is_empty() ||
+       updated.messaging_token.is_empty() ||
+       updated.search_token.is_empty() ||
+       updated.directory_token.is_empty() ||
+       updated.graph_token.is_empty() ||
+       updated.refresh_token == "rt-initial" {
+        write_line("{\"ok\":false,\"error\":\"missing renewed tokens or unrotated refresh token\"}")
+        return 1u8
+    }
+    write_line("{\"ok\":true,\"mode\":\"renew\",\"tier\":\"${tier_name(after_tier)}\",\"csa\":\"${updated.csa_token}\",\"messaging\":\"${updated.messaging_token}\",\"search\":\"${updated.search_token}\",\"directory\":\"${updated.directory_token}\",\"graph\":\"${updated.graph_token}\",\"refresh\":\"${updated.refresh_token}\"}")
+    0u8
+}

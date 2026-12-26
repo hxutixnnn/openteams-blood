@@ -1,0 +1,736 @@
+#import <AppKit/AppKit.h>
+#import <Foundation/Foundation.h>
+#import <Security/Security.h>
+#import <WebKit/WebKit.h>
+#include <stdint.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+static NSString *const OT_TEAMS_URL = @"https://teams.cloud.microsoft/";
+static NSString *const OT_SAFARI_UA = @"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15";
+static NSString *const OT_SESSION_SCRIPT =
+    @"(() => {"
+    "if (location.origin !== 'https://teams.cloud.microsoft') return '';"
+    "const decode = token => {"
+    "  const part = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');"
+    "  return JSON.parse(decodeURIComponent(Array.from(atob(part), c => '%' + c.charCodeAt(0).toString(16).padStart(2, '0')).join('')));"
+    "};"
+    "for (const key of Object.keys(localStorage)) {"
+    "  if (!key.startsWith('msal.2|') || !key.includes('|accesstoken|') || !key.includes('https://chatsvcagg.teams.microsoft.com/')) continue;"
+    "  try {"
+    "    const token = JSON.parse(localStorage.getItem(key));"
+    "    if (token.clientId !== '5e3ce6c0-2b1f-4285-8d4b-75ee78787346' || Number(token.expiresOn) * 1000 <= Date.now() + 30000) continue;"
+    "    const claims = decode(token.secret);"
+    "    const routes = Object.keys(localStorage).filter(k => k.endsWith('.Discover.DISCOVER-REGION-GTM'));"
+    "    const matchingRoutes = routes.filter(k => k.includes(claims.oid));"
+    "    const matching = matchingRoutes.length === 1 ? matchingRoutes[0] : null;"
+    "    if (!matching) continue;"
+    "    const route = JSON.parse(localStorage.getItem(matching)).item;"
+    "    let messaging;"
+    "    for (const messagingKey of Object.keys(localStorage)) {"
+    "      if (!messagingKey.startsWith('msal.2|') || !messagingKey.includes('|accesstoken|') || !/https:\\/\\/ic3(?:-non-cae)?\\.teams\\.office\\.com/.test(messagingKey)) continue;"
+    "      try {"
+    "        const candidate = JSON.parse(localStorage.getItem(messagingKey));"
+    "        const identity = decode(candidate.secret);"
+    "        if (candidate.clientId !== token.clientId || candidate.homeAccountId !== token.homeAccountId || identity.oid !== claims.oid || identity.tid !== claims.tid || Number(candidate.expiresOn) * 1000 <= Date.now() + 30000) continue;"
+    "        if (!['https://ic3.teams.office.com', 'https://ic3-non-cae.teams.office.com'].includes(identity.aud.replace(/\\/$/, ''))) continue;"
+    "        messaging = {baseURL: route.chatServiceAfd, accessToken: candidate.secret, expiresAt: Number(candidate.expiresOn)};"
+    "        break;"
+    "      } catch (_) {}"
+    "    }"
+    "    let searchDir = {};"
+    "    for (const extraKey of Object.keys(localStorage)) {"
+    "      if (!extraKey.startsWith('msal.2|') || !extraKey.includes('|accesstoken|')) continue;"
+    "      try {"
+    "        const candidate = JSON.parse(localStorage.getItem(extraKey));"
+    "        if (candidate.clientId !== token.clientId || candidate.homeAccountId !== token.homeAccountId || Number(candidate.expiresOn) * 1000 <= Date.now() + 30000) continue;"
+    "        const identity = decode(candidate.secret);"
+    "        if (identity.oid !== claims.oid || identity.tid !== claims.tid) continue;"
+    "        const aud = identity.aud.replace(/\\/$/, '');"
+    "        if (aud === 'https://outlook.office.com' && !searchDir.search) searchDir.search = {accessToken: candidate.secret, expiresAt: Number(candidate.expiresOn)};"
+    "        if (aud === 'https://api.spaces.skype.com' && !searchDir.directory) searchDir.directory = {accessToken: candidate.secret, expiresAt: Number(candidate.expiresOn)};"
+    "      } catch (_) {}"
+    "    }"
+    "    let refreshToken;"
+    "    for (const refreshKey of Object.keys(localStorage)) {"
+    "      if (!refreshKey.startsWith('msal.2|') || !refreshKey.includes('|refreshtoken|')) continue;"
+    "      try {"
+    "        const candidate = JSON.parse(localStorage.getItem(refreshKey));"
+    "        if (candidate.clientId === token.clientId && candidate.homeAccountId === token.homeAccountId && candidate.secret) {"
+    "          refreshToken = candidate.secret; break;"
+    "        }"
+    "      } catch (_) {}"
+    "    }"
+    "    return JSON.stringify({csaBaseURL: route.chatSvcAggAfd, accessToken: token.secret, expiresAt: Number(token.expiresOn), messaging, search: searchDir.search, directory: searchDir.directory, directoryBaseURL: route.middleTier, refreshToken, oid: claims.oid, tid: claims.tid, name: claims.name || ''});"
+    "  } catch (_) {}"
+    "}"
+    "return '';"
+    "})()";
+
+static NSObject *ot_renew_lock(void) {
+    static NSObject *lockObj = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        lockObj = [[NSObject alloc] init];
+    });
+    return lockObj;
+}
+
+static int32_t g_renew_state = 0;
+static NSData *g_renew_payload = nil;
+static NSString *g_renew_error = @"";
+
+static NSString *ot_form_encode(NSString *value) {
+    if (!value) return @"";
+    NSMutableCharacterSet *allowed = [NSMutableCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"];
+    NSString *encoded = [value stringByAddingPercentEncodingWithAllowedCharacters:allowed];
+    return encoded ? encoded : @"";
+}
+
+static int64_t ot_copy_data(NSData *data, uint8_t *out_buf, uint64_t out_cap) {
+    if (!data || !out_buf || out_cap == 0) return -1;
+    uint64_t n = (uint64_t)data.length;
+    if (n > out_cap) n = out_cap;
+    if (n > 0) memcpy(out_buf, data.bytes, (size_t)n);
+    return (int64_t)n;
+}
+
+static NSDictionary *ot_exchange_scope_sync(
+    NSString *tokenURL,
+    NSString *clientID,
+    NSString *refreshToken,
+    NSString *scope,
+    int32_t *outStatus,
+    NSString **outError
+) {
+    if (outStatus) *outStatus = 0;
+    if (outError) *outError = @"";
+    NSURL *url = [NSURL URLWithString:tokenURL];
+    if (!url) {
+        if (outError) *outError = @"invalid token URL";
+        return nil;
+    }
+    NSString *bodyStr = [NSString stringWithFormat:@"client_id=%@&grant_type=refresh_token&refresh_token=%@&scope=%@",
+        ot_form_encode(clientID),
+        ot_form_encode(refreshToken),
+        ot_form_encode(scope)];
+    NSData *bodyData = [bodyStr dataUsingEncoding:NSUTF8StringEncoding];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = @"POST";
+    req.timeoutInterval = 15.0;
+    req.HTTPBody = bodyData;
+    [req setValue:@"application/x-www-form-urlencoded" forHTTPHeaderField:@"Content-Type"];
+    [req setValue:@"https://teams.cloud.microsoft" forHTTPHeaderField:@"Origin"];
+    [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    __block NSData *respData = nil;
+    __block NSInteger statusCode = 0;
+    __block NSError *respErr = nil;
+    NSURLSessionDataTask *task = [[NSURLSession sharedSession]
+        dataTaskWithRequest:req
+        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+            respData = data;
+            respErr = error;
+            if ([response isKindOfClass:[NSHTTPURLResponse class]]) {
+                statusCode = ((NSHTTPURLResponse *)response).statusCode;
+            }
+            dispatch_semaphore_signal(sem);
+        }];
+    [task resume];
+    dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+
+    if (outStatus) *outStatus = (int32_t)statusCode;
+    if (respErr) {
+        if (outError) *outError = respErr.localizedDescription ? respErr.localizedDescription : @"network error";
+        return nil;
+    }
+    if (statusCode != 200) {
+        if (outError) *outError = [NSString stringWithFormat:@"refresh HTTP %ld", (long)statusCode];
+        return nil;
+    }
+    if (!respData) {
+        if (outError) *outError = @"empty refresh response";
+        return nil;
+    }
+    NSError *jsonErr = nil;
+    id obj = [NSJSONSerialization JSONObjectWithData:respData options:0 error:&jsonErr];
+    if (jsonErr || ![obj isKindOfClass:[NSDictionary class]]) {
+        if (outError) *outError = @"invalid JSON refresh response";
+        return nil;
+    }
+    NSDictionary *dict = (NSDictionary *)obj;
+    id tok = dict[@"access_token"];
+    if (![tok isKindOfClass:[NSString class]] || [(NSString *)tok length] == 0) {
+        if (outError) *outError = @"refresh response missing access_token";
+        return nil;
+    }
+    return dict;
+}
+
+static int64_t ot_expiry_from_dict(NSDictionary *dict) {
+    id val = dict[@"expires_in"];
+    if ([val isKindOfClass:[NSNumber class]]) {
+        return (int64_t)time(NULL) + (int64_t)[(NSNumber *)val doubleValue];
+    }
+    if ([val isKindOfClass:[NSString class]]) {
+        return (int64_t)time(NULL) + (int64_t)[(NSString *)val doubleValue];
+    }
+    return 0;
+}
+
+int64_t ot_now_unix_secs(void) {
+    return (int64_t)time(NULL);
+}
+
+void ot_sleep_ms(uint32_t ms) {
+    usleep(ms * 1000);
+}
+
+int32_t ot_keychain_set(const char *service, const char *account, const uint8_t *val, uint64_t val_len) {
+    @autoreleasepool {
+        if (!service || !account || (!val && val_len > 0)) return -1;
+        NSString *svc = [NSString stringWithUTF8String:service];
+        NSString *acct = [NSString stringWithUTF8String:account];
+        NSData *data = [NSData dataWithBytes:val length:(NSUInteger)val_len];
+        NSDictionary *query = @{
+            (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+            (__bridge id)kSecAttrService: svc,
+            (__bridge id)kSecAttrAccount: acct,
+        };
+        SecItemDelete((__bridge CFDictionaryRef)query);
+        NSMutableDictionary *add = [query mutableCopy];
+        add[(__bridge id)kSecValueData] = data;
+        add[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
+        OSStatus st = SecItemAdd((__bridge CFDictionaryRef)add, NULL);
+        return (st == errSecSuccess) ? 0 : (int32_t)st;
+    }
+}
+
+int64_t ot_keychain_get(const char *service, const char *account, uint8_t *out_buf, uint64_t out_cap) {
+    @autoreleasepool {
+        if (!service || !account || !out_buf || out_cap == 0) return -1;
+        NSString *svc = [NSString stringWithUTF8String:service];
+        NSString *acct = [NSString stringWithUTF8String:account];
+        NSDictionary *query = @{
+            (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+            (__bridge id)kSecAttrService: svc,
+            (__bridge id)kSecAttrAccount: acct,
+            (__bridge id)kSecReturnData: @YES,
+            (__bridge id)kSecMatchLimit: (__bridge id)kSecMatchLimitOne,
+        };
+        CFTypeRef result = NULL;
+        OSStatus st = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
+        if (st != errSecSuccess || !result) return -1;
+        NSData *data = (__bridge_transfer NSData *)result;
+        return ot_copy_data(data, out_buf, out_cap);
+    }
+}
+
+int32_t ot_keychain_delete(const char *service, const char *account) {
+    @autoreleasepool {
+        if (!service || !account) return -1;
+        NSString *svc = [NSString stringWithUTF8String:service];
+        NSString *acct = [NSString stringWithUTF8String:account];
+        NSDictionary *query = @{
+            (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+            (__bridge id)kSecAttrService: svc,
+            (__bridge id)kSecAttrAccount: acct,
+        };
+        OSStatus st = SecItemDelete((__bridge CFDictionaryRef)query);
+        return (st == errSecSuccess || st == errSecItemNotFound) ? 0 : (int32_t)st;
+    }
+}
+
+int64_t ot_https_request(
+    const char *method,
+    const char *url_str,
+    const char *bearer_token,
+    const uint8_t *body,
+    uint64_t body_len,
+    uint8_t *out_buf,
+    uint64_t out_cap,
+    int32_t *out_status
+) {
+    @autoreleasepool {
+        if (!method || !url_str || !out_buf || !out_status) return -1;
+        *out_status = 0;
+        NSURL *url = [NSURL URLWithString:[NSString stringWithUTF8String:url_str]];
+        if (!url) return -2;
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+        req.HTTPMethod = [NSString stringWithUTF8String:method];
+        req.timeoutInterval = 15.0;
+        [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+        if (bearer_token && bearer_token[0] != '\0') {
+            NSString *hdr = [NSString stringWithFormat:@"Bearer %s", bearer_token];
+            [req setValue:hdr forHTTPHeaderField:@"Authorization"];
+        }
+        if (body && body_len > 0) {
+            req.HTTPBody = [NSData dataWithBytes:body length:(NSUInteger)body_len];
+            [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        }
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        __block NSData *respData = nil;
+        __block NSInteger statusCode = 0;
+        __block NSError *respErr = nil;
+        NSURLSessionDataTask *task = [[NSURLSession sharedSession]
+            dataTaskWithRequest:req
+            completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+                respData = data;
+                respErr = error;
+                if ([response isKindOfClass:[NSHTTPURLResponse class]]) {
+                    statusCode = ((NSHTTPURLResponse *)response).statusCode;
+                }
+                dispatch_semaphore_signal(sem);
+            }];
+        [task resume];
+        dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+        *out_status = (int32_t)statusCode;
+        if (respErr || !respData) return -3;
+        return ot_copy_data(respData, out_buf, out_cap);
+    }
+}
+
+int32_t ot_renew_start(
+    const char *token_base_url,
+    const char *tenant_id,
+    const char *client_id,
+    const char *refresh_token,
+    int32_t include_messaging
+) {
+    @autoreleasepool {
+        if (!token_base_url || !tenant_id || !client_id || !refresh_token) return -1;
+        NSString *baseStr = [NSString stringWithUTF8String:token_base_url];
+        NSString *tenantStr = [NSString stringWithUTF8String:tenant_id];
+        NSString *clientStr = [NSString stringWithUTF8String:client_id];
+        NSString *refreshStr = [NSString stringWithUTF8String:refresh_token];
+        if (baseStr.length == 0 || tenantStr.length == 0 || clientStr.length == 0 || refreshStr.length == 0) {
+            return -1;
+        }
+        while ([baseStr hasSuffix:@"/"]) {
+            baseStr = [baseStr substringToIndex:baseStr.length - 1];
+        }
+        NSString *tokenURL = [NSString stringWithFormat:@"%@/%@/oauth2/v2.0/token", baseStr, tenantStr];
+
+        @synchronized (ot_renew_lock()) {
+            if (g_renew_state == 1) return 1;
+            g_renew_state = 1;
+            g_renew_payload = nil;
+            g_renew_error = @"";
+        }
+
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            @autoreleasepool {
+                NSString *currentRefresh = refreshStr;
+                int32_t status = 0;
+                NSString *err = @"";
+
+                NSDictionary *csa = ot_exchange_scope_sync(
+                    tokenURL, clientStr, currentRefresh,
+                    @"https://chatsvcagg.teams.microsoft.com/.default",
+                    &status, &err
+                );
+                if (!csa) {
+                    @synchronized (ot_renew_lock()) {
+                        g_renew_error = err ? err : @"CSA refresh failed";
+                        g_renew_payload = nil;
+                        g_renew_state = -1;
+                    }
+                    return;
+                }
+                NSString *csaToken = csa[@"access_token"];
+                int64_t csaExpiry = ot_expiry_from_dict(csa);
+                if ([csa[@"refresh_token"] isKindOfClass:[NSString class]] && [(NSString *)csa[@"refresh_token"] length] > 0) {
+                    currentRefresh = csa[@"refresh_token"];
+                }
+
+                NSString *messagingToken = @"";
+                if (include_messaging != 0) {
+                    NSDictionary *msg = ot_exchange_scope_sync(
+                        tokenURL, clientStr, currentRefresh,
+                        @"https://ic3.teams.office.com/.default",
+                        NULL, NULL
+                    );
+                    if (msg) {
+                        messagingToken = msg[@"access_token"];
+                        if ([msg[@"refresh_token"] isKindOfClass:[NSString class]] && [(NSString *)msg[@"refresh_token"] length] > 0) {
+                            currentRefresh = msg[@"refresh_token"];
+                        }
+                    }
+                }
+
+                NSString *searchToken = @"";
+                int64_t searchExpiry = 0;
+                NSDictionary *search = ot_exchange_scope_sync(
+                    tokenURL, clientStr, currentRefresh,
+                    @"https://outlook.office.com/.default",
+                    NULL, NULL
+                );
+                if (search) {
+                    searchToken = search[@"access_token"];
+                    searchExpiry = ot_expiry_from_dict(search);
+                    if ([search[@"refresh_token"] isKindOfClass:[NSString class]] && [(NSString *)search[@"refresh_token"] length] > 0) {
+                        currentRefresh = search[@"refresh_token"];
+                    }
+                }
+
+                NSString *directoryToken = @"";
+                int64_t directoryExpiry = 0;
+                NSDictionary *directory = ot_exchange_scope_sync(
+                    tokenURL, clientStr, currentRefresh,
+                    @"https://api.spaces.skype.com/.default",
+                    NULL, NULL
+                );
+                if (directory) {
+                    directoryToken = directory[@"access_token"];
+                    directoryExpiry = ot_expiry_from_dict(directory);
+                    if ([directory[@"refresh_token"] isKindOfClass:[NSString class]] && [(NSString *)directory[@"refresh_token"] length] > 0) {
+                        currentRefresh = directory[@"refresh_token"];
+                    }
+                }
+
+                NSString *graphToken = @"";
+                int64_t graphExpiry = 0;
+                NSDictionary *graph = ot_exchange_scope_sync(
+                    tokenURL, clientStr, currentRefresh,
+                    @"https://graph.microsoft.com/.default",
+                    NULL, NULL
+                );
+                if (graph) {
+                    graphToken = graph[@"access_token"];
+                    graphExpiry = ot_expiry_from_dict(graph);
+                    if ([graph[@"refresh_token"] isKindOfClass:[NSString class]] && [(NSString *)graph[@"refresh_token"] length] > 0) {
+                        currentRefresh = graph[@"refresh_token"];
+                    }
+                }
+
+                NSDictionary *outDict = @{
+                    @"csaToken": csaToken ? csaToken : @"",
+                    @"csaExpiry": @(csaExpiry),
+                    @"messagingToken": messagingToken ? messagingToken : @"",
+                    @"searchToken": searchToken ? searchToken : @"",
+                    @"searchExpiry": @(searchExpiry),
+                    @"directoryToken": directoryToken ? directoryToken : @"",
+                    @"directoryExpiry": @(directoryExpiry),
+                    @"graphToken": graphToken ? graphToken : @"",
+                    @"graphExpiry": @(graphExpiry),
+                    @"refreshToken": currentRefresh ? currentRefresh : @"",
+                };
+                NSError *serErr = nil;
+                NSData *jsonData = [NSJSONSerialization dataWithJSONObject:outDict options:0 error:&serErr];
+                @synchronized (ot_renew_lock()) {
+                    if (serErr || !jsonData) {
+                        g_renew_error = @"failed to serialize renew payload";
+                        g_renew_payload = nil;
+                        g_renew_state = -1;
+                    } else {
+                        g_renew_payload = jsonData;
+                        g_renew_error = @"";
+                        g_renew_state = 2;
+                    }
+                }
+            }
+        });
+        return 0;
+    }
+}
+
+int64_t ot_renew_poll(uint8_t *out_buf, uint64_t out_cap) {
+    @autoreleasepool {
+        @synchronized (ot_renew_lock()) {
+            if (g_renew_state == 1) return 0;
+            if (g_renew_state == 2) {
+                int64_t copied = ot_copy_data(g_renew_payload, out_buf, out_cap);
+                g_renew_payload = nil;
+                g_renew_state = 0;
+                return copied;
+            }
+            if (g_renew_state == -1) {
+                g_renew_state = 0;
+                return -1;
+            }
+            return -2;
+        }
+    }
+}
+
+int64_t ot_renew_last_error(uint8_t *out_buf, uint64_t out_cap) {
+    @autoreleasepool {
+        NSString *err = nil;
+        @synchronized (ot_renew_lock()) {
+            err = g_renew_error ? g_renew_error : @"";
+        }
+        NSData *data = [err dataUsingEncoding:NSUTF8StringEncoding];
+        return ot_copy_data(data, out_buf, out_cap);
+    }
+}
+
+static BOOL ot_is_login_url(WKWebView *web) {
+    NSString *urlStr = web.URL.absoluteString;
+    if (!urlStr) return NO;
+    return [urlStr containsString:@"login.microsoftonline.com"] ||
+           [urlStr containsString:@"login.microsoft.com"] ||
+           [urlStr containsString:@"login.live.com"];
+}
+
+static WKWebView *ot_make_teams_webview(NSRect frame) {
+    WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
+    config.websiteDataStore = [WKWebsiteDataStore defaultDataStore];
+    WKWebView *web = [[WKWebView alloc] initWithFrame:frame configuration:config];
+    web.customUserAgent = OT_SAFARI_UA;
+    NSURL *url = [NSURL URLWithString:OT_TEAMS_URL];
+    if (url) {
+        [web loadRequest:[NSURLRequest requestWithURL:url]];
+    }
+    return web;
+}
+
+static WKWebView *g_silent_web = nil;
+static int64_t g_silent_started = 0;
+static int64_t g_silent_last_poll_ms = 0;
+static BOOL g_silent_awaiting = NO;
+static NSString *g_silent_pending = nil;
+
+static int64_t ot_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+}
+
+void ot_silent_web_stop(void) {
+    dispatch_block_t block = ^{
+        if (g_silent_web) {
+            [g_silent_web stopLoading];
+            g_silent_web = nil;
+        }
+        g_silent_started = 0;
+        g_silent_last_poll_ms = 0;
+        g_silent_awaiting = NO;
+        g_silent_pending = nil;
+    };
+    if ([NSThread isMainThread]) {
+        block();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), block);
+    }
+}
+
+int32_t ot_silent_web_start(void) {
+    __block int32_t rc = 0;
+    dispatch_block_t block = ^{
+        if (g_silent_web) {
+            rc = 0;
+            return;
+        }
+        g_silent_web = ot_make_teams_webview(NSMakeRect(-1600.0, -1600.0, 800.0, 600.0));
+        g_silent_started = ot_now_ms();
+        g_silent_last_poll_ms = 0;
+        g_silent_awaiting = NO;
+        g_silent_pending = nil;
+    };
+    if ([NSThread isMainThread]) {
+        block();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), block);
+    }
+    return rc;
+}
+
+int64_t ot_silent_web_poll(uint8_t *out_buf, uint64_t out_cap) {
+    __block int64_t rc = 0;
+    dispatch_block_t block = ^{
+        if (!g_silent_web) {
+            rc = -1;
+            return;
+        }
+        if (g_silent_pending && g_silent_pending.length > 0) {
+            NSData *data = [g_silent_pending dataUsingEncoding:NSUTF8StringEncoding];
+            g_silent_pending = nil;
+            g_silent_awaiting = NO;
+            rc = ot_copy_data(data, out_buf, out_cap);
+            [g_silent_web stopLoading];
+            g_silent_web = nil;
+            g_silent_started = 0;
+            return;
+        }
+        int64_t nowMs = ot_now_ms();
+        if (nowMs - g_silent_started >= 15000 || ot_is_login_url(g_silent_web)) {
+            [g_silent_web stopLoading];
+            g_silent_web = nil;
+            g_silent_started = 0;
+            g_silent_awaiting = NO;
+            g_silent_pending = nil;
+            rc = -1;
+            return;
+        }
+        if (g_silent_awaiting) {
+            rc = 0;
+            return;
+        }
+        if (g_silent_last_poll_ms != 0 && nowMs - g_silent_last_poll_ms < 2000) {
+            rc = 0;
+            return;
+        }
+        g_silent_last_poll_ms = nowMs;
+        g_silent_awaiting = YES;
+        [g_silent_web evaluateJavaScript:OT_SESSION_SCRIPT completionHandler:^(id result, NSError *error) {
+            (void)error;
+            if ([result isKindOfClass:[NSString class]] && [(NSString *)result length] > 0) {
+                g_silent_pending = (NSString *)result;
+            }
+            g_silent_awaiting = NO;
+        }];
+        rc = 0;
+    };
+    if ([NSThread isMainThread]) {
+        block();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), block);
+    }
+    return rc;
+}
+
+@interface OTSignInWindowDelegate : NSObject <NSWindowDelegate>
+@property (nonatomic, assign) BOOL userClosed;
+@end
+
+@implementation OTSignInWindowDelegate
+- (void)windowWillClose:(NSNotification *)notification {
+    (void)notification;
+    self.userClosed = YES;
+}
+@end
+
+static NSWindow *g_signin_win = nil;
+static WKWebView *g_signin_web = nil;
+static OTSignInWindowDelegate *g_signin_delegate = nil;
+static int64_t g_signin_started = 0;
+static int64_t g_signin_last_poll_ms = 0;
+static BOOL g_signin_awaiting = NO;
+static NSString *g_signin_pending = nil;
+
+void ot_visible_signin_stop(void) {
+    dispatch_block_t block = ^{
+        if (g_signin_web) {
+            [g_signin_web stopLoading];
+            g_signin_web = nil;
+        }
+        if (g_signin_win) {
+            g_signin_win.delegate = nil;
+            [g_signin_win close];
+            g_signin_win = nil;
+        }
+        g_signin_delegate = nil;
+        g_signin_started = 0;
+        g_signin_last_poll_ms = 0;
+        g_signin_awaiting = NO;
+        g_signin_pending = nil;
+    };
+    if ([NSThread isMainThread]) {
+        block();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), block);
+    }
+}
+
+int32_t ot_visible_signin_start(void) {
+    __block int32_t rc = 0;
+    dispatch_block_t block = ^{
+        if (g_signin_win && g_signin_web) {
+            [g_signin_win makeKeyAndOrderFront:nil];
+            rc = 0;
+            return;
+        }
+        NSRect frame = NSMakeRect(0.0, 0.0, 920.0, 700.0);
+        NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+        NSWindow *win = [[NSWindow alloc] initWithContentRect:frame styleMask:style backing:NSBackingStoreBuffered defer:NO];
+        win.title = @"Sign in to Microsoft Teams";
+        win.releasedWhenClosed = NO;
+        OTSignInWindowDelegate *del = [[OTSignInWindowDelegate alloc] init];
+        del.userClosed = NO;
+        win.delegate = del;
+        WKWebView *web = ot_make_teams_webview(win.contentView.bounds);
+        web.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [win.contentView addSubview:web];
+        [win center];
+        [win makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+
+        g_signin_win = win;
+        g_signin_web = web;
+        g_signin_delegate = del;
+        g_signin_started = ot_now_ms();
+        g_signin_last_poll_ms = 0;
+        g_signin_awaiting = NO;
+        g_signin_pending = nil;
+    };
+    if ([NSThread isMainThread]) {
+        block();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), block);
+    }
+    return rc;
+}
+
+int64_t ot_visible_signin_poll(uint8_t *out_buf, uint64_t out_cap) {
+    __block int64_t rc = 0;
+    dispatch_block_t block = ^{
+        if (!g_signin_win || !g_signin_web) {
+            rc = -1;
+            return;
+        }
+        if (g_signin_pending && g_signin_pending.length > 0) {
+            NSData *data = [g_signin_pending dataUsingEncoding:NSUTF8StringEncoding];
+            rc = ot_copy_data(data, out_buf, out_cap);
+            [g_signin_web stopLoading];
+            g_signin_web = nil;
+            g_signin_win.delegate = nil;
+            [g_signin_win close];
+            g_signin_win = nil;
+            g_signin_delegate = nil;
+            g_signin_started = 0;
+            g_signin_awaiting = NO;
+            g_signin_pending = nil;
+            return;
+        }
+        int64_t nowMs = ot_now_ms();
+        if (g_signin_delegate.userClosed || nowMs - g_signin_started >= 300000) {
+            [g_signin_web stopLoading];
+            g_signin_web = nil;
+            g_signin_win.delegate = nil;
+            [g_signin_win close];
+            g_signin_win = nil;
+            g_signin_delegate = nil;
+            g_signin_started = 0;
+            g_signin_awaiting = NO;
+            g_signin_pending = nil;
+            rc = -1;
+            return;
+        }
+        if (g_signin_awaiting) {
+            rc = 0;
+            return;
+        }
+        if (g_signin_last_poll_ms != 0 && nowMs - g_signin_last_poll_ms < 1500) {
+            rc = 0;
+            return;
+        }
+        g_signin_last_poll_ms = nowMs;
+        g_signin_awaiting = YES;
+        [g_signin_web evaluateJavaScript:OT_SESSION_SCRIPT completionHandler:^(id result, NSError *error) {
+            (void)error;
+            if ([result isKindOfClass:[NSString class]] && [(NSString *)result length] > 0) {
+                g_signin_pending = (NSString *)result;
+            }
+            g_signin_awaiting = NO;
+        }];
+        rc = 0;
+    };
+    if ([NSThread isMainThread]) {
+        block();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), block);
+    }
+    return rc;
+}

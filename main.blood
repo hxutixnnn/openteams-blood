@@ -1,0 +1,611 @@
+namespace openteams_blood
+
+struct Reply {
+    id: u64
+    sender: str
+    initials: str
+    time: str
+    body: str
+    from_me: bool
+}
+
+struct Message {
+    id: u64
+    sender: str
+    initials: str
+    time: str
+    body: str
+    from_me: bool
+    likes: u64
+    liked_by_me: bool
+    replies: Vec<Reply>
+}
+
+@derive(Copy, Eq)
+enum RoomKind {
+    Channel
+    Direct
+}
+
+struct Room {
+    id: u64
+    kind: RoomKind
+    title: str
+    initials: str
+    topic: str
+    avatar_rgb: u32
+    unread: u64
+    messages: Vec<Message>
+}
+
+enum Msg {
+    SelectRoom(u64)
+    SetFilter(u64)
+    SearchChange(ui.FieldChange)
+    ComposerChange(ui.FieldChange)
+    ThreadComposerChange(ui.FieldChange)
+    SendMessage
+    SendThreadReply
+    OpenThread(u64)
+    CloseThread
+    ToggleLike(u64)
+    MarkUnread
+    SignIn
+    SignOut
+    RefreshSession
+    AuthTick
+}
+
+struct State {
+    rooms: Vec<Room>
+    selected_room: u64
+    open_thread_msg_id: Option<u64>
+    filter_tab: u64
+    search: ui.TextField = ui.TextField {}
+    composer: ui.TextField = ui.TextField {}
+    thread_composer: ui.TextField = ui.TextField {}
+    auth_ctrl: auth.AuthController = auth.AuthController.synthetic()
+    next_id: u64 = 200
+}
+
+fn seed_state() -> State {
+    let rooms = Vec.with_capacity<Room>(5)
+
+    let r0_m0_replies = Vec.with_capacity<Reply>(2)
+    r0_m0_replies.push(Reply {
+        id: 101, sender: "You", initials: "TN", time: "09:14"
+        body: "Native macOS URLSession + Keychain shim is wired through Blood FFI."
+        from_me: true
+    })
+    r0_m0_replies.push(Reply {
+        id: 102, sender: "Linh Tran", initials: "LT", time: "09:16"
+        body: "Love the Slack-style thread drawer. Keeps channel noise out of the main timeline."
+        from_me: false
+    })
+
+    let r0_msgs = Vec.with_capacity<Message>(3)
+    r0_msgs.push(Message {
+        id: 1, sender: "Linh Tran", initials: "LT", time: "09:12"
+        body: "P0-2 live: 4-tier MSAL keep-alive ladder backed by REA Teams evidence."
+        from_me: false, likes: 3, liked_by_me: true, replies: move r0_m0_replies
+    })
+    r0_msgs.push(Message {
+        id: 2, sender: "You", initials: "TN", time: "09:20"
+        body: "Binary is native arm64 Metal with Foundation, Security, AppKit, and WebKit FFI."
+        from_me: true, likes: 2, liked_by_me: false, replies: Vec.with_capacity<Reply>(0)
+    })
+    rooms.push(Room {
+        id: 0, kind: .Channel, title: "#openteams-blood", initials: "OB"
+        topic: "Thread-first Blood rebuild · 4 members"
+        avatar_rgb: 0x5B5FC7, unread: 0, messages: move r0_msgs
+    })
+
+    let r1_msgs = Vec.with_capacity<Message>(2)
+    r1_msgs.push(Message {
+        id: 3, sender: "Design Ops", initials: "DO", time: "08:45"
+        body: "Unified Teams channels and chat quote-replies into one right-hand Thread drawer."
+        from_me: false, likes: 4, liked_by_me: true, replies: Vec.with_capacity<Reply>(0)
+    })
+    rooms.push(Room {
+        id: 1, kind: .Channel, title: "#design-system", initials: "DS"
+        topic: "Dark surfaces, typography & squircle cards"
+        avatar_rgb: 0xB7791F, unread: 1, messages: move r1_msgs
+    })
+
+    let r2_msgs = Vec.with_capacity<Message>(1)
+    r2_msgs.push(Message {
+        id: 4, sender: "Release Bot", initials: "RB", time: "Yesterday"
+        body: "5-scope refresh exchange verified headlessly against mock OAuth2 token endpoint."
+        from_me: false, likes: 1, liked_by_me: false, replies: Vec.with_capacity<Reply>(0)
+    })
+    rooms.push(Room {
+        id: 2, kind: .Channel, title: "#general", initials: "GN"
+        topic: "Company announcements · 18 members"
+        avatar_rgb: 0x2B6CB0, unread: 0, messages: move r2_msgs
+    })
+
+    let r3_msgs = Vec.with_capacity<Message>(2)
+    r3_msgs.push(Message {
+        id: 5, sender: "Minh Pham", initials: "MP", time: "10:02"
+        body: "Can the app keep the Teams session alive silently without re-prompting MFA?"
+        from_me: false, likes: 0, liked_by_me: false, replies: Vec.with_capacity<Reply>(0)
+    })
+    rooms.push(Room {
+        id: 3, kind: .Direct, title: "Minh Pham", initials: "MP"
+        topic: "Available · Engineering"
+        avatar_rgb: 0x2F855A, unread: 2, messages: move r3_msgs
+    })
+
+    let r4_msgs = Vec.with_capacity<Message>(1)
+    r4_msgs.push(Message {
+        id: 6, sender: "Linh Tran", initials: "LT", time: "09:40"
+        body: "Let's ship features one by one from highest priority."
+        from_me: false, likes: 1, liked_by_me: false, replies: Vec.with_capacity<Reply>(0)
+    })
+    rooms.push(Room {
+        id: 4, kind: .Direct, title: "Linh Tran", initials: "LT"
+        topic: "Active now · Product"
+        avatar_rgb: 0x9B2C2C, unread: 0, messages: move r4_msgs
+    })
+
+    State {
+        rooms: move rooms
+        selected_room: 0
+        open_thread_msg_id: .Some(1)
+        filter_tab: 0
+    }
+}
+
+fn total_unread(s: State) -> u64 {
+    let sum: u64 = 0
+    for i in 0..s.rooms.len() {
+        sum += s.rooms[i].unread
+    }
+    sum
+}
+
+fn room_matches(r: Room, filter_tab: u64, query: str) -> bool {
+    if filter_tab == 1 && r.unread == 0 { return false }
+    let q = query.trim()
+    if q.is_empty() { return true }
+    if r.title.contains(q) { return true }
+    if r.topic.contains(q) { return true }
+    false
+}
+
+fn tier_badge_tone(tier: auth.AuthTier) -> ui.kit.BadgeTone {
+    match tier {
+        .Live => .Ok
+        .Synthetic => .Ok
+        .ProactiveRenew => .Warn
+        .SilentWebAuth => .Warn
+        .VisibleSignIn => .Danger
+        .SignedOut => .Danger
+    }
+}
+
+fn draw_room_group(s: State, mut v: ui.View<Msg>, t: ui.Theme, kind: RoomKind, section_title: str, key_prefix: str) {
+    let sec_font = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(t.muted) })
+    let title_font = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+    v.text("${key_prefix}_hdr", section_title, sec_font)
+    for i in 0..s.rooms.len() {
+        if s.rooms[i].kind == kind && room_matches(s.rooms[i], s.filter_tab, s.search.value) {
+            let is_sel = i == s.selected_room
+            let row_bg = if is_sel { ui.Color.from_rgb(0x2B2F4A, 1.0) } else { t.surface }
+            let row_st = v.style(ui.Style {
+                radius: 8.0
+                corners: .Squircle
+                bg: .Some(row_bg)
+                pad: ui.Insets.all(8.0)
+                border_w: if is_sel { 1.0 } else { 0.0 }
+                border: .Some(t.accent)
+            })
+            let av_bg = ui.Color.from_rgb(s.rooms[i].avatar_rgb, 1.0)
+            let fg = ui.Color.from_rgb(0xFFFFFF, 1.0)
+            v.row("${key_prefix}_${i}", ui.Box { align: .Center, gap: 8.0, style: row_st }) { mut v =>
+                ui.kit.avatar_initials(mut v, "${key_prefix}_av_${i}", s.rooms[i].initials, 24.0, av_bg, fg, .Circle)
+                v.text("${key_prefix}_t_${i}", s.rooms[i].title, title_font)
+                v.space()
+                if s.rooms[i].unread > 0 {
+                    ui.kit.badge(mut v, "${key_prefix}_u_${i}", "${s.rooms[i].unread}", .Accent, .Dark)
+                }
+                let btn_st = ui.kit.ButtonStyle {
+                    kind: if is_sel { .Primary } else { .Ghost }
+                    size: .Sm
+                    radius: 6.0
+                }
+                ui.kit.button(mut v, "${key_prefix}_b_${i}", if is_sel { "•" } else { "Go" }, btn_st, .Dark, .SelectRoom(i))
+            }
+        }
+    }
+}
+
+fn draw_sidebar(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+    let sidebar_bg = v.style(ui.Style {
+        bg: .Some(t.surface)
+        pad: ui.Insets.all(12.0)
+        border_w: 1.0
+        border: .Some(t.border)
+    })
+    let sess_card_st = v.style(ui.Style {
+        radius: 8.0
+        corners: .Squircle
+        bg: .Some(t.bg)
+        pad: ui.Insets.all(8.0)
+        border_w: 1.0
+        border: .Some(t.border)
+    })
+    let brand_font = v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD) })
+    let acct_font = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
+    let sub_font = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(t.muted) })
+    let unread_total = total_unread(s)
+    let is_unauth = s.auth_ctrl.tier == .Synthetic || s.auth_ctrl.tier == .SignedOut
+
+    v.col("sidebar", ui.Box { w: .Fixed(268.0), h: .Fill, gap: 10.0, style: sidebar_bg }) { mut v =>
+        v.row("brand_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            v.text("brand", "OpenTeams", brand_font)
+            ui.kit.badge(mut v, "blood_badge", "Blood", .Accent, .Dark)
+            v.space()
+            if unread_total > 0 {
+                ui.kit.badge(mut v, "unread_all", "${unread_total}", .Warn, .Dark)
+            }
+        }
+
+        v.col("sess_card", ui.Box { gap: 6.0, style: sess_card_st }) { mut v =>
+            v.row("sess_badge_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                ui.kit.badge(mut v, "sess_badge", auth.tier_badge_label(s.auth_ctrl.tier), tier_badge_tone(s.auth_ctrl.tier), .Dark)
+                v.space()
+            }
+            v.text("sess_acct", s.auth_ctrl.account_label, acct_font)
+            v.text("sess_detail", s.auth_ctrl.status_detail, sub_font)
+            v.row("sess_actions", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                if is_unauth {
+                    let sign_btn = ui.kit.ButtonStyle { kind: .Primary, size: .Sm, radius: 6.0 }
+                    ui.kit.button(mut v, "sess_signin", "Sign in", sign_btn, .Dark, .SignIn)
+                    let ref_btn = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }
+                    ui.kit.button(mut v, "sess_refresh", "Refresh", ref_btn, .Dark, .RefreshSession)
+                } else {
+                    let ref_btn = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
+                    ui.kit.button(mut v, "sess_refresh", "Refresh", ref_btn, .Dark, .RefreshSession)
+                    let out_btn = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }
+                    ui.kit.button(mut v, "sess_signout", "Sign out", out_btn, .Dark, .SignOut)
+                }
+            }
+        }
+
+        ui.kit.field(mut v, "search_field", "Jump to channel or DM", s.search, .Dark) { move ch => .SearchChange(move ch) }
+        ui.kit.segments(mut v, "filter_seg", ["All", "Unread"], s.filter_tab, 240.0, .Dark) { ix => .SetFilter(ix) }
+        ui.kit.divider_oriented(mut v, "side_div", .Horizontal, .Dark)
+
+        v.scroll("room_list", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+            draw_room_group(s, mut v, t, .Channel, "CHANNELS", "ch")
+            ui.kit.divider_oriented(mut v, "dm_div", .Horizontal, .Dark)
+            draw_room_group(s, mut v, t, .Direct, "DIRECT MESSAGES", "dm")
+        }
+    }
+}
+
+fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+    let room = s.rooms[s.selected_room]
+    let header_st = v.style(ui.Style {
+        bg: .Some(t.surface)
+        pad: ui.Insets.all(14.0)
+        border_w: 1.0
+        border: .Some(t.border)
+    })
+    let title_font = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD) })
+    let sub_font = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.muted) })
+    let sender_font = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+    let body_font = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_REGULAR) })
+    let composer_st = v.style(ui.Style {
+        bg: .Some(t.surface)
+        pad: ui.Insets.all(12.0)
+        border_w: 1.0
+        border: .Some(t.border)
+    })
+
+    v.col("timeline_pane", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("room_header", ui.Box { align: .Center, gap: 10.0, style: header_st }) { mut v =>
+            v.col("room_meta", ui.Box { gap: 2.0 }) { mut v =>
+                v.text("room_title", room.title, title_font)
+                v.text("room_topic", room.topic, sub_font)
+            }
+            v.space()
+            let unread_btn = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 8.0 }
+            ui.kit.button(mut v, "mark_unread", "Mark unread", unread_btn, .Dark, .MarkUnread)
+        }
+
+        v.scroll("timeline_scroll", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: v.style(ui.Style { pad: ui.Insets.all(16.0) }) }) { mut v =>
+            for j in 0..room.messages.len() {
+                let m = room.messages[j]
+                let is_thread_open = match s.open_thread_msg_id {
+                    .Some(tid) => tid == m.id
+                    .None => false
+                }
+                let bubble_bg = if m.from_me { ui.Color.from_rgb(0x2B3156, 1.0) } else { t.surface }
+                let bubble_st = v.style(ui.Style {
+                    radius: 10.0
+                    corners: .Squircle
+                    bg: .Some(bubble_bg)
+                    pad: ui.Insets.all(12.0)
+                    border_w: 1.0
+                    border: .Some(if is_thread_open { t.accent } else { t.border })
+                })
+                let reply_count = m.replies.len()
+                let thread_lbl = if reply_count == 0 {
+                    "Reply in thread"
+                } else if reply_count == 1 {
+                    "1 reply · View thread"
+                } else {
+                    "${reply_count} replies · View thread"
+                }
+
+                v.col("msg_${m.id}", ui.Box { style: bubble_st, gap: 6.0 }) { mut v =>
+                    v.row("msg_hdr_${m.id}", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                        v.text("ms_${m.id}", m.sender, sender_font)
+                        v.text("mt_${m.id}", m.time, sub_font)
+                        v.space()
+                        let react_st = ui.kit.ButtonStyle {
+                            kind: if m.liked_by_me { .Primary } else { .Ghost }
+                            size: .Sm
+                            radius: 8.0
+                        }
+                        let react_lbl = if m.likes > 0 { "+1 (${m.likes})" } else { "+1" }
+                        ui.kit.button(mut v, "like_${m.id}", react_lbl, react_st, .Dark, .ToggleLike(m.id))
+                    }
+                    v.text("mb_${m.id}", m.body, body_font)
+                    v.row("msg_ftr_${m.id}", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                        let th_btn = ui.kit.ButtonStyle {
+                            kind: if is_thread_open { .Primary } else { .Secondary }
+                            size: .Sm
+                            radius: 6.0
+                        }
+                        ui.kit.button(mut v, "th_${m.id}", thread_lbl, th_btn, .Dark, .OpenThread(m.id))
+                    }
+                }
+            }
+        }
+
+        v.row("composer_bar", ui.Box { align: .Center, gap: 10.0, style: composer_st }) { mut v =>
+            v.col("composer_wrap", ui.Box { w: .Fill }) { mut v =>
+                ui.kit.field(mut v, "composer_field", "Message ${room.title}", s.composer, .Dark) { move ch => .ComposerChange(move ch) }
+            }
+            let send_btn = ui.kit.ButtonStyle {
+                kind: .Primary
+                size: .Md
+                radius: 8.0
+                disabled: s.composer.value.trim().is_empty()
+            }
+            ui.kit.button(mut v, "send_btn", "Send", send_btn, .Dark, .SendMessage)
+        }
+    }
+}
+
+fn draw_thread_drawer(s: State, mut v: ui.View<Msg>, t: ui.Theme, msg_id: u64) {
+    let room = s.rooms[s.selected_room]
+    let found_ix: Option<u64> = .None
+    for j in 0..room.messages.len() {
+        if room.messages[j].id == msg_id {
+            found_ix = .Some(j)
+        }
+    }
+    let .Some(ix) = found_ix else { return }
+    let parent = room.messages[ix]
+
+    let drawer_st = v.style(ui.Style {
+        bg: .Some(t.surface)
+        border_w: 1.0
+        border: .Some(t.border)
+    })
+    let hdr_st = v.style(ui.Style { pad: ui.Insets.all(14.0), border_w: 1.0, border: .Some(t.border) })
+    let title_font = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) })
+    let sub_font = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.muted) })
+    let sender_font = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+    let body_font = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let card_st = v.style(ui.Style {
+        radius: 8.0
+        corners: .Squircle
+        bg: .Some(t.bg)
+        pad: ui.Insets.all(10.0)
+        border_w: 1.0
+        border: .Some(t.border)
+    })
+
+    v.col("thread_drawer", ui.Box { w: .Fixed(340.0), h: .Fill, style: drawer_st }) { mut v =>
+        v.row("th_hdr", ui.Box { align: .Center, gap: 8.0, style: hdr_st }) { mut v =>
+            v.col("th_hdr_meta", ui.Box { gap: 2.0 }) { mut v =>
+                v.text("th_title", "Thread", title_font)
+                v.text("th_sub", room.title, sub_font)
+            }
+            v.space()
+            let close_btn = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }
+            ui.kit.button(mut v, "th_close", "Close", close_btn, .Dark, .CloseThread)
+        }
+
+        v.scroll("th_scroll", ui.Box { h: .Fill, gap: 10.0, style: v.style(ui.Style { pad: ui.Insets.all(12.0) }) }) { mut v =>
+            v.col("th_parent", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
+                v.row("th_p_hdr", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                    v.text("th_ps", parent.sender, sender_font)
+                    v.text("th_pt", parent.time, sub_font)
+                }
+                v.text("th_pb", parent.body, body_font)
+            }
+
+            ui.kit.divider_oriented(mut v, "th_div", .Horizontal, .Dark)
+            v.text("th_cnt", "${parent.replies.len()} replies", sub_font)
+
+            for k in 0..parent.replies.len() {
+                let rep = parent.replies[k]
+                v.col("rep_${rep.id}", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
+                    v.row("rep_h_${rep.id}", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                        v.text("rep_s_${rep.id}", rep.sender, sender_font)
+                        v.text("rep_t_${rep.id}", rep.time, sub_font)
+                    }
+                    v.text("rep_b_${rep.id}", rep.body, body_font)
+                }
+            }
+        }
+
+        v.row("th_comp", ui.Box { align: .Center, gap: 8.0, style: hdr_st }) { mut v =>
+            v.col("th_comp_w", ui.Box { w: .Fill }) { mut v =>
+                ui.kit.field(mut v, "th_field", "Reply in thread", s.thread_composer, .Dark) { move ch => .ThreadComposerChange(move ch) }
+            }
+            let send_btn = ui.kit.ButtonStyle {
+                kind: .Primary
+                size: .Sm
+                radius: 6.0
+                disabled: s.thread_composer.value.trim().is_empty()
+            }
+            ui.kit.button(mut v, "th_send", "Reply", send_btn, .Dark, .SendThreadReply)
+        }
+    }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg) })
+    v.row("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        draw_sidebar(s, mut v, t)
+        draw_timeline(s, mut v, t)
+        if s.open_thread_msg_id is .Some(mid) {
+            draw_thread_drawer(s, mut v, t, mid)
+        }
+    }
+}
+
+fn schedule_tick(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+    if ms > 0 {
+        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .AuthTick)
+    }
+    move cmds
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { auth.MacNative } {
+    match msg {
+        .SelectRoom(ix) => {
+            if ix < s.rooms.len() {
+                s.selected_room = ix
+                s.rooms[ix].unread = 0
+                s.open_thread_msg_id = .None
+            }
+        }
+        .SetFilter(tab) => {
+            s.filter_tab = tab
+        }
+        .SearchChange(ch) => {
+            let _ = s.search.apply_change(ch)
+        }
+        .ComposerChange(ch) => {
+            let _ = s.composer.apply_change(ch)
+        }
+        .ThreadComposerChange(ch) => {
+            let _ = s.thread_composer.apply_change(ch)
+        }
+        .SendMessage => {
+            let body = s.composer.value.trim()
+            if !body.is_empty() && s.selected_room < s.rooms.len() {
+                let id = s.next_id
+                s.next_id += 1
+                s.rooms[s.selected_room].messages.push(Message {
+                    id: id
+                    sender: "You"
+                    initials: "TN"
+                    time: "Now"
+                    body: move body
+                    from_me: true
+                    likes: 0
+                    liked_by_me: false
+                    replies: Vec.with_capacity<Reply>(0)
+                })
+                s.composer.set("")
+            }
+        }
+        .SendThreadReply => {
+            let body = s.thread_composer.value.trim()
+            if !body.is_empty() && s.selected_room < s.rooms.len() {
+                if s.open_thread_msg_id is .Some(mid) {
+                    let n = s.rooms[s.selected_room].messages.len()
+                    for j in 0..n {
+                        if s.rooms[s.selected_room].messages[j].id == mid {
+                            let id = s.next_id
+                            s.next_id += 1
+                            s.rooms[s.selected_room].messages[j].replies.push(Reply {
+                                id: id
+                                sender: "You"
+                                initials: "TN"
+                                time: "Now"
+                                body: body.clone()
+                                from_me: true
+                            })
+                        }
+                    }
+                    s.thread_composer.set("")
+                }
+            }
+        }
+        .OpenThread(mid) => {
+            s.open_thread_msg_id = .Some(mid)
+        }
+        .CloseThread => {
+            s.open_thread_msg_id = .None
+        }
+        .ToggleLike(msg_id) => {
+            if s.selected_room < s.rooms.len() {
+                let n = s.rooms[s.selected_room].messages.len()
+                for j in 0..n {
+                    if s.rooms[s.selected_room].messages[j].id == msg_id {
+                        if s.rooms[s.selected_room].messages[j].liked_by_me {
+                            s.rooms[s.selected_room].messages[j].liked_by_me = false
+                            if s.rooms[s.selected_room].messages[j].likes > 0 {
+                                s.rooms[s.selected_room].messages[j].likes -= 1
+                            }
+                        } else {
+                            s.rooms[s.selected_room].messages[j].liked_by_me = true
+                            s.rooms[s.selected_room].messages[j].likes += 1
+                        }
+                    }
+                }
+            }
+        }
+        .MarkUnread => {
+            if s.selected_room < s.rooms.len() {
+                s.rooms[s.selected_room].unread = 1
+            }
+        }
+        .SignIn => {
+            let ms = s.auth_ctrl.begin_live()
+            return schedule_tick(move cmds, ms)
+        }
+        .SignOut => {
+            s.auth_ctrl.sign_out()
+        }
+        .RefreshSession => {
+            let ms = s.auth_ctrl.trigger_refresh()
+            return schedule_tick(move cmds, ms)
+        }
+        .AuthTick => {
+            let ms = s.auth_ctrl.tick()
+            return schedule_tick(move cmds, ms)
+        }
+    }
+    move cmds
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, auth.MacNative } {
+        let args = std.os.args()
+        if args.len() >= 2 && args[0] == "--e2e-auth-renew" {
+            return auth.run_e2e_renew(args[1], false)
+        }
+        if args.len() >= 2 && args[0] == "--e2e-auth-renew-fail" {
+            return auth.run_e2e_renew(args[1], true)
+        }
+        let state = seed_state()
+        for i in 0..args.len() {
+            if args[i] == "--live" {
+                let _ = state.auth_ctrl.begin_live()
+            }
+        }
+        ui.run("OpenTeams (Blood · Slack-like)", 1240.0, 740.0, move state, draw, on)
+    }
+}
