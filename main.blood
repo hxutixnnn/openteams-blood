@@ -1,43 +1,5 @@
 namespace openteams_blood
 
-struct Reply {
-    id: u64
-    sender: str
-    initials: str
-    time: str
-    body: str
-    from_me: bool
-}
-
-struct Message {
-    id: u64
-    sender: str
-    initials: str
-    time: str
-    body: str
-    from_me: bool
-    likes: u64
-    liked_by_me: bool
-    replies: Vec<Reply>
-}
-
-@derive(Copy, Eq)
-enum RoomKind {
-    Channel
-    Direct
-}
-
-struct Room {
-    id: u64
-    kind: RoomKind
-    title: str
-    initials: str
-    topic: str
-    avatar_rgb: u32
-    unread: u64
-    messages: Vec<Message>
-}
-
 enum Msg {
     SelectRoom(u64)
     SetFilter(u64)
@@ -54,10 +16,11 @@ enum Msg {
     SignOut
     RefreshSession
     AuthTick
+    SyncTick
 }
 
 struct State {
-    rooms: Vec<Room>
+    rooms: Vec<teams.Room>
     selected_room: u64
     open_thread_msg_id: Option<u64>
     filter_tab: u64
@@ -65,87 +28,89 @@ struct State {
     composer: ui.TextField = ui.TextField {}
     thread_composer: ui.TextField = ui.TextField {}
     auth_ctrl: auth.AuthController = auth.AuthController.synthetic()
+    sync: teams.TeamsSync = teams.TeamsSync {}
+    live_chats_requested: bool = false
     next_id: u64 = 200
 }
 
 fn seed_state() -> State {
-    let rooms = Vec.with_capacity<Room>(5)
+    let rooms = Vec.with_capacity<teams.Room>(5)
 
-    let r0_m0_replies = Vec.with_capacity<Reply>(2)
-    r0_m0_replies.push(Reply {
+    let r0_m0_replies = Vec.with_capacity<teams.Reply>(2)
+    r0_m0_replies.push(teams.Reply {
         id: 101, sender: "You", initials: "TN", time: "09:14"
-        body: "Native macOS URLSession + Keychain shim is wired through Blood FFI."
+        body: "Native macOS URLSession async pool + Keychain shim wired via Blood FFI."
         from_me: true
     })
-    r0_m0_replies.push(Reply {
+    r0_m0_replies.push(teams.Reply {
         id: 102, sender: "Linh Tran", initials: "LT", time: "09:16"
-        body: "Love the Slack-style thread drawer. Keeps channel noise out of the main timeline."
+        body: "Both channel parentMessageId and 1:1 quote-replies project into this drawer."
         from_me: false
     })
 
-    let r0_msgs = Vec.with_capacity<Message>(3)
-    r0_msgs.push(Message {
+    let r0_msgs = Vec.with_capacity<teams.Message>(3)
+    r0_msgs.push(teams.Message {
         id: 1, sender: "Linh Tran", initials: "LT", time: "09:12"
-        body: "P0-2 live: 4-tier MSAL keep-alive ladder backed by REA Teams evidence."
+        body: "P0-3 live: CSA chat sync, thread-first projection, ic3 minting, and mark-read."
         from_me: false, likes: 3, liked_by_me: true, replies: move r0_m0_replies
     })
-    r0_msgs.push(Message {
+    r0_msgs.push(teams.Message {
         id: 2, sender: "You", initials: "TN", time: "09:20"
-        body: "Binary is native arm64 Metal with Foundation, Security, AppKit, and WebKit FFI."
-        from_me: true, likes: 2, liked_by_me: false, replies: Vec.with_capacity<Reply>(0)
+        body: "8-slot non-blocking NSURLSession keeps UI responsive during live sync."
+        from_me: true, likes: 2, liked_by_me: false, replies: Vec.with_capacity<teams.Reply>(0)
     })
-    rooms.push(Room {
+    rooms.push(teams.Room {
         id: 0, kind: .Channel, title: "#openteams-blood", initials: "OB"
         topic: "Thread-first Blood rebuild · 4 members"
-        avatar_rgb: 0x5B5FC7, unread: 0, messages: move r0_msgs
+        avatar_rgb: 0x5B5FC7, unread: 0, messages: move r0_msgs, messages_loaded: true
     })
 
-    let r1_msgs = Vec.with_capacity<Message>(2)
-    r1_msgs.push(Message {
+    let r1_msgs = Vec.with_capacity<teams.Message>(2)
+    r1_msgs.push(teams.Message {
         id: 3, sender: "Design Ops", initials: "DO", time: "08:45"
         body: "Unified Teams channels and chat quote-replies into one right-hand Thread drawer."
-        from_me: false, likes: 4, liked_by_me: true, replies: Vec.with_capacity<Reply>(0)
+        from_me: false, likes: 4, liked_by_me: true, replies: Vec.with_capacity<teams.Reply>(0)
     })
-    rooms.push(Room {
+    rooms.push(teams.Room {
         id: 1, kind: .Channel, title: "#design-system", initials: "DS"
         topic: "Dark surfaces, typography & squircle cards"
-        avatar_rgb: 0xB7791F, unread: 1, messages: move r1_msgs
+        avatar_rgb: 0xB7791F, unread: 1, messages: move r1_msgs, messages_loaded: true
     })
 
-    let r2_msgs = Vec.with_capacity<Message>(1)
-    r2_msgs.push(Message {
+    let r2_msgs = Vec.with_capacity<teams.Message>(1)
+    r2_msgs.push(teams.Message {
         id: 4, sender: "Release Bot", initials: "RB", time: "Yesterday"
-        body: "5-scope refresh exchange verified headlessly against mock OAuth2 token endpoint."
-        from_me: false, likes: 1, liked_by_me: false, replies: Vec.with_capacity<Reply>(0)
+        body: "Live Teams read-only sync verified with redacted counts and zero leaked tokens."
+        from_me: false, likes: 1, liked_by_me: false, replies: Vec.with_capacity<teams.Reply>(0)
     })
-    rooms.push(Room {
+    rooms.push(teams.Room {
         id: 2, kind: .Channel, title: "#general", initials: "GN"
         topic: "Company announcements · 18 members"
-        avatar_rgb: 0x2B6CB0, unread: 0, messages: move r2_msgs
+        avatar_rgb: 0x2B6CB0, unread: 0, messages: move r2_msgs, messages_loaded: true
     })
 
-    let r3_msgs = Vec.with_capacity<Message>(2)
-    r3_msgs.push(Message {
+    let r3_msgs = Vec.with_capacity<teams.Message>(2)
+    r3_msgs.push(teams.Message {
         id: 5, sender: "Minh Pham", initials: "MP", time: "10:02"
         body: "Can the app keep the Teams session alive silently without re-prompting MFA?"
-        from_me: false, likes: 0, liked_by_me: false, replies: Vec.with_capacity<Reply>(0)
+        from_me: false, likes: 0, liked_by_me: false, replies: Vec.with_capacity<teams.Reply>(0)
     })
-    rooms.push(Room {
+    rooms.push(teams.Room {
         id: 3, kind: .Direct, title: "Minh Pham", initials: "MP"
         topic: "Available · Engineering"
-        avatar_rgb: 0x2F855A, unread: 2, messages: move r3_msgs
+        avatar_rgb: 0x2F855A, unread: 2, messages: move r3_msgs, messages_loaded: true
     })
 
-    let r4_msgs = Vec.with_capacity<Message>(1)
-    r4_msgs.push(Message {
+    let r4_msgs = Vec.with_capacity<teams.Message>(1)
+    r4_msgs.push(teams.Message {
         id: 6, sender: "Linh Tran", initials: "LT", time: "09:40"
         body: "Let's ship features one by one from highest priority."
-        from_me: false, likes: 1, liked_by_me: false, replies: Vec.with_capacity<Reply>(0)
+        from_me: false, likes: 1, liked_by_me: false, replies: Vec.with_capacity<teams.Reply>(0)
     })
-    rooms.push(Room {
+    rooms.push(teams.Room {
         id: 4, kind: .Direct, title: "Linh Tran", initials: "LT"
         topic: "Active now · Product"
-        avatar_rgb: 0x9B2C2C, unread: 0, messages: move r4_msgs
+        avatar_rgb: 0x9B2C2C, unread: 0, messages: move r4_msgs, messages_loaded: true
     })
 
     State {
@@ -164,7 +129,7 @@ fn total_unread(s: State) -> u64 {
     sum
 }
 
-fn room_matches(r: Room, filter_tab: u64, query: str) -> bool {
+fn room_matches(r: teams.Room, filter_tab: u64, query: str) -> bool {
     if filter_tab == 1 && r.unread == 0 { return false }
     let q = query.trim()
     if q.is_empty() { return true }
@@ -184,7 +149,7 @@ fn tier_badge_tone(tier: auth.AuthTier) -> ui.kit.BadgeTone {
     }
 }
 
-fn draw_room_group(s: State, mut v: ui.View<Msg>, t: ui.Theme, kind: RoomKind, section_title: str, key_prefix: str) {
+fn draw_room_group(s: State, mut v: ui.View<Msg>, t: ui.Theme, kind: teams.RoomKind, section_title: str, key_prefix: str) {
     let sec_font = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(t.muted) })
     let title_font = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
     v.text("${key_prefix}_hdr", section_title, sec_font)
@@ -286,6 +251,13 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
 }
 
 fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+    let sub_font = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.muted) })
+    if s.rooms.is_empty() || s.selected_room >= s.rooms.len() {
+        v.col("timeline_empty", ui.Box { w: .Fill, h: .Fill, align: .Center, style: v.style(ui.Style { pad: ui.Insets.all(24.0) }) }) { mut v =>
+            v.text("empty_lbl", "No conversations loaded", sub_font)
+        }
+        return
+    }
     let room = s.rooms[s.selected_room]
     let header_st = v.style(ui.Style {
         bg: .Some(t.surface)
@@ -294,7 +266,6 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
         border: .Some(t.border)
     })
     let title_font = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD) })
-    let sub_font = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.muted) })
     let sender_font = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
     let body_font = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_REGULAR) })
     let composer_st = v.style(ui.Style {
@@ -316,6 +287,10 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
         }
 
         v.scroll("timeline_scroll", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: v.style(ui.Style { pad: ui.Insets.all(16.0) }) }) { mut v =>
+            if room.messages.is_empty() {
+                let empty_msg = if s.sync.msgs_in_flight { "Loading messages..." } else { "No messages in this conversation" }
+                v.text("timeline_no_msgs", empty_msg, sub_font)
+            }
             for j in 0..room.messages.len() {
                 let m = room.messages[j]
                 let is_thread_open = match s.open_thread_msg_id {
@@ -382,6 +357,7 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
 }
 
 fn draw_thread_drawer(s: State, mut v: ui.View<Msg>, t: ui.Theme, msg_id: u64) {
+    if s.rooms.is_empty() || s.selected_room >= s.rooms.len() { return }
     let room = s.rooms[s.selected_room]
     let found_ix: Option<u64> = .None
     for j in 0..room.messages.len() {
@@ -480,13 +456,88 @@ fn schedule_tick(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
     move cmds
 }
 
+fn schedule_sync(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+    if ms > 0 {
+        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .SyncTick)
+    }
+    move cmds
+}
+
+fn merge_rooms(mut s: State, move incoming: Vec<teams.Room>) {
+    let selected_remote = if s.selected_room < s.rooms.len() {
+        s.rooms[s.selected_room].remote_id.clone()
+    } else {
+        ""
+    }
+    for i in 0..incoming.len() {
+        for j in 0..s.rooms.len() {
+            if !incoming[i].remote_id.is_empty() && incoming[i].remote_id == s.rooms[j].remote_id && s.rooms[j].messages_loaded {
+                incoming[i].messages = s.rooms[j].messages.clone()
+                incoming[i].messages_loaded = true
+                break
+            }
+        }
+    }
+    s.rooms = move incoming
+    if s.rooms.is_empty() {
+        s.selected_room = 0
+        s.open_thread_msg_id = .None
+        return
+    }
+    let found = for i in 0..s.rooms.len() {
+        if !selected_remote.is_empty() && s.rooms[i].remote_id == selected_remote {
+            s.selected_room = i
+            break true
+        }
+    } else {
+        false
+    }
+    if !found {
+        s.selected_room = 0
+        s.open_thread_msg_id = .None
+    }
+}
+
+fn maybe_start_live_chats(mut s: State, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { auth.MacNative } {
+    if s.auth_ctrl.tier == .Live && !s.live_chats_requested {
+        if s.auth_ctrl.session is .Some(sess) {
+            if s.sync.start_fetch_chats(sess) {
+                s.live_chats_requested = true
+                return schedule_sync(move cmds, 150u64)
+            }
+        }
+    }
+    move cmds
+}
+
 fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { auth.MacNative } {
     match msg {
         .SelectRoom(ix) => {
             if ix < s.rooms.len() {
                 s.selected_room = ix
+                let was_unread = s.rooms[ix].unread > 0
                 s.rooms[ix].unread = 0
                 s.open_thread_msg_id = .None
+                if s.auth_ctrl.tier == .Live {
+                    let rid = s.rooms[ix].remote_id.clone()
+                    let lms = s.rooms[ix].last_arrival_ms
+                    let cmid = s.rooms[ix].last_client_msg_id.clone()
+                    if !rid.is_empty() {
+                        if s.auth_ctrl.session is .Some(sess) {
+                            let started = s.sync.start_fetch_messages(sess, rid)
+                            if was_unread && lms > 0 && !cmid.is_empty() {
+                                let _ = s.sync.start_mark_read(sess, teams.MarkReadRequest {
+                                    chat_id: rid
+                                    arrival_ms: lms
+                                    client_msg_id: cmid
+                                })
+                            }
+                            if started {
+                                return schedule_sync(move cmds, 150u64)
+                            }
+                        }
+                    }
+                }
             }
         }
         .SetFilter(tab) => {
@@ -506,7 +557,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             if !body.is_empty() && s.selected_room < s.rooms.len() {
                 let id = s.next_id
                 s.next_id += 1
-                s.rooms[s.selected_room].messages.push(Message {
+                s.rooms[s.selected_room].messages.push(teams.Message {
                     id: id
                     sender: "You"
                     initials: "TN"
@@ -515,7 +566,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                     from_me: true
                     likes: 0
                     liked_by_me: false
-                    replies: Vec.with_capacity<Reply>(0)
+                    replies: Vec.with_capacity<teams.Reply>(0)
                 })
                 s.composer.set("")
             }
@@ -529,7 +580,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                         if s.rooms[s.selected_room].messages[j].id == mid {
                             let id = s.next_id
                             s.next_id += 1
-                            s.rooms[s.selected_room].messages[j].replies.push(Reply {
+                            s.rooms[s.selected_room].messages[j].replies.push(teams.Reply {
                                 id: id
                                 sender: "You"
                                 initials: "TN"
@@ -573,11 +624,17 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             }
         }
         .SignIn => {
+            s.live_chats_requested = false
             let ms = s.auth_ctrl.begin_live()
-            return schedule_tick(move cmds, ms)
+            cmds = schedule_tick(move cmds, ms)
+            return maybe_start_live_chats(mut s, move cmds)
         }
         .SignOut => {
             s.auth_ctrl.sign_out()
+            s.live_chats_requested = false
+            s.rooms = seed_state().rooms
+            s.selected_room = 0
+            s.open_thread_msg_id = .Some(1)
         }
         .RefreshSession => {
             let ms = s.auth_ctrl.trigger_refresh()
@@ -585,7 +642,56 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         }
         .AuthTick => {
             let ms = s.auth_ctrl.tick()
-            return schedule_tick(move cmds, ms)
+            cmds = schedule_tick(move cmds, ms)
+            return maybe_start_live_chats(mut s, move cmds)
+        }
+        .SyncTick => {
+            let own_id = match s.auth_ctrl.session {
+                .Some(sess) => sess.account_id.clone()
+                .None => ""
+            }
+            let out = s.sync.poll(own_id)
+            if out.auth_401 {
+                let ms = s.auth_ctrl.trigger_refresh()
+                return schedule_tick(move cmds, ms)
+            }
+            if move out.rooms_updated is .Some(new_rooms) {
+                merge_rooms(mut s, move new_rooms)
+                if s.selected_room < s.rooms.len() && !s.rooms[s.selected_room].messages_loaded && !s.sync.msgs_in_flight {
+                    let rid = s.rooms[s.selected_room].remote_id.clone()
+                    if !rid.is_empty() {
+                        if s.auth_ctrl.session is .Some(sess) {
+                            let _ = s.sync.start_fetch_messages(sess, rid)
+                            out.in_flight = true
+                        }
+                    }
+                }
+            }
+            if move out.msgs_updated is .Some(new_msgs) {
+                for i in 0..s.rooms.len() {
+                    if s.rooms[i].remote_id == out.msgs_room_id {
+                        s.rooms[i].messages = move new_msgs
+                        s.rooms[i].messages_loaded = true
+                        break
+                    }
+                }
+            }
+            if s.auth_ctrl.tier == .Live {
+                if out.in_flight {
+                    return schedule_sync(move cmds, 150u64)
+                }
+                if !s.sync.chats_in_flight {
+                    if s.auth_ctrl.session is .Some(sess) {
+                        let now = auth.MacNative.now_unix_secs()
+                        if now - s.sync.last_sync_unix >= 15 {
+                            if s.sync.start_fetch_chats(sess) {
+                                return schedule_sync(move cmds, 150u64)
+                            }
+                        }
+                    }
+                }
+                return schedule_sync(move cmds, 15000u64)
+            }
         }
     }
     move cmds
@@ -610,6 +716,12 @@ pub fn main() -> u8 {
         let args = std.os.args()
         if args.len() >= 1 && args[0] == "--verify-live-auth" {
             return auth.run_live_verify()
+        }
+        if args.len() >= 1 && args[0] == "--verify-live-sync" {
+            return teams.run_live_sync_verify()
+        }
+        if args.len() >= 2 && args[0] == "--e2e-sync" {
+            return teams.run_e2e_sync(args[1])
         }
         if args.len() >= 2 && args[0] == "--e2e-auth-renew" {
             return auth.run_e2e_renew(args[1], false)

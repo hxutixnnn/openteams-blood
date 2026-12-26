@@ -1,0 +1,1139 @@
+namespace openteams_blood.teams
+
+const SLOT_CHATS: i32 = 0
+const SLOT_MESSAGES: i32 = 1
+const SLOT_MARK_READ: i32 = 2
+
+pub struct Reply {
+    pub id: u64
+    pub remote_id: str = ""
+    pub sender: str
+    pub initials: str
+    pub time: str
+    pub arrival_ms: i64 = 0
+    pub body: str
+    pub from_me: bool
+}
+
+pub struct Message {
+    pub id: u64
+    pub remote_id: str = ""
+    pub client_message_id: str = ""
+    pub sender: str
+    pub initials: str
+    pub time: str
+    pub arrival_ms: i64 = 0
+    pub body: str
+    pub from_me: bool
+    pub likes: u64
+    pub liked_by_me: bool
+    pub replies: Vec<Reply>
+}
+
+@derive(Copy, Eq)
+pub enum RoomKind {
+    Channel
+    Direct
+}
+
+pub struct Room {
+    pub id: u64
+    pub remote_id: str = ""
+    pub kind: RoomKind
+    pub title: str
+    pub initials: str
+    pub topic: str
+    pub preview: str = ""
+    pub last_arrival_ms: i64 = 0
+    pub last_client_msg_id: str = ""
+    pub avatar_rgb: u32
+    pub unread: u64
+    pub messages: Vec<Message>
+    pub messages_loaded: bool = false
+}
+
+pub struct RawMessage {
+    pub remote_id: str
+    pub parent_id: str
+    pub client_message_id: str
+    pub sender: str
+    pub sender_id: str
+    pub arrival_ms: i64
+    pub time_label: str
+    pub body: str
+    pub from_me: bool
+    pub likes: u64
+    pub liked_by_me: bool
+}
+
+pub struct HtmlResult {
+    pub text: str
+    pub reply_parent_id: str
+}
+
+pub fn url_encode(s: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = Vec.with_capacity<u8>(s.len() * 3)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let unres = (b >= 65u8 && b <= 90u8) ||
+                    (b >= 97u8 && b <= 122u8) ||
+                    (b >= 48u8 && b <= 57u8) ||
+                    b == 45u8 || b == 46u8 || b == 95u8 || b == 126u8
+        if unres {
+            out.push(b)
+        } else {
+            out.push(37u8)
+            out.push(hex.byte((b >> 4).to_u64()))
+            out.push(hex.byte((b & 15u8).to_u64()))
+        }
+    }
+    try { std.text.from_utf8_slice(out)? } catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn to_upper_ascii(b: u8) -> u8 {
+    if b >= 97u8 && b <= 122u8 { b - 32u8 } else { b }
+}
+
+priv fn is_ascii_alnum(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8)
+}
+
+pub fn initials_for(name: str) -> str {
+    let out = Vec.with_capacity<u8>(2)
+    let want_next = true
+    for i in 0..name.len() {
+        if out.len() >= 2 { break }
+        let b = name.byte(i)
+        if b == 32u8 || b == 35u8 || b == 45u8 || b == 95u8 || b == 44u8 {
+            want_next = true
+        } else if want_next && is_ascii_alnum(b) {
+            out.push(to_upper_ascii(b))
+            want_next = false
+        }
+    }
+    if out.is_empty() { return "?" }
+    try { std.text.from_utf8_slice(out)? } catch { std.Malformed { .. } => "?" }
+}
+
+@overflow(wrap)
+pub fn avatar_rgb_for(seed: str) -> u32 {
+    let hash: u64 = 5381
+    for i in 0..seed.len() {
+        hash = hash * 33 + seed.byte(i).to_u64()
+    }
+    match hash % 6u64 {
+        0 => 0x5B5FC7
+        1 => 0x2F855A
+        2 => 0xB7791F
+        3 => 0x2B6CB0
+        4 => 0x9B2C2C
+        _ => 0x6B46C1
+    }
+}
+
+priv fn parse_dec_slice(s: str, start: u64, end: u64) -> Option<i64> {
+    if end > s.len() || end <= start { return .None }
+    let val: i64 = 0
+    for i in start..end {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return .None }
+        val = val * 10 + (b - 48u8).to_i64()
+    }
+    .Some(val)
+}
+
+pub fn parse_arrival_ms(raw: str) -> i64 {
+    let s = raw.trim()
+    if s.is_empty() { return 0i64 }
+    let is_num = true
+    let has_dot = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 46u8 && !has_dot {
+            has_dot = true
+        } else if b < 48u8 || b > 57u8 {
+            is_num = false
+            break
+        }
+    }
+    if is_num {
+        let f = try { std.num.parse_f64(s)? } catch { std.Malformed { .. } => 0.0 }
+        if f <= 0.0 { return 0i64 }
+        let ms = if f > 100000000000.0 { f } else { f * 1000.0 }
+        return ms.to_i64()
+    }
+    if s.len() < 19 { return 0i64 }
+    let .Some(y) = parse_dec_slice(s, 0, 4) else { return 0i64 }
+    let .Some(mo) = parse_dec_slice(s, 5, 7) else { return 0i64 }
+    let .Some(d) = parse_dec_slice(s, 8, 10) else { return 0i64 }
+    let .Some(h) = parse_dec_slice(s, 11, 13) else { return 0i64 }
+    let .Some(mi) = parse_dec_slice(s, 14, 16) else { return 0i64 }
+    let .Some(sec) = parse_dec_slice(s, 17, 19) else { return 0i64 }
+    if mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || sec > 60 { return 0i64 }
+    let yy = if mo <= 2 { y - 1 } else { y }
+    let era = if yy >= 0 { yy / 400 } else { (yy - 399) / 400 }
+    let yoe = yy - era * 400
+    let mp = (mo + 9) % 12
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    let days = era * 146097 + doe - 719468
+    let ms = (((days * 24 + h) * 60 + mi) * 60 + sec) * 1000
+    let idx: u64 = 19
+    if idx < s.len() && s.byte(idx) == 46u8 {
+        idx += 1
+        let mul: i64 = 100
+        while idx < s.len() && s.byte(idx) >= 48u8 && s.byte(idx) <= 57u8 {
+            if mul >= 1 {
+                ms += (s.byte(idx) - 48u8).to_i64() * mul
+                mul = mul / 10
+            }
+            idx += 1
+        }
+    }
+    if idx < s.len() {
+        let sign_b = s.byte(idx)
+        if sign_b == 43u8 || sign_b == 45u8 {
+            if idx + 6 <= s.len() {
+                let .Some(oh) = parse_dec_slice(s, idx + 1, idx + 3) else { return ms }
+                let .Some(om) = parse_dec_slice(s, idx + 4, idx + 6) else { return ms }
+                let off = (oh * 60 + om) * 60000
+                if sign_b == 43u8 { ms -= off } else { ms += off }
+            }
+        }
+    }
+    if ms < 0 { 0i64 } else { ms }
+}
+
+priv fn pad2(v: i64) -> str {
+    if v < 10 { "0${v}" } else { "${v}" }
+}
+
+pub fn format_time_label(ms: i64) -> str {
+    if ms <= 0 { return "" }
+    let secs = (ms / 1000) % 86400
+    let h = secs / 3600
+    let m = (secs % 3600) / 60
+    "${pad2(h)}:${pad2(m)}"
+}
+
+priv fn find_attr_value(tag: str, name: str) -> str {
+    let needle = "${name}="
+    let at = try { tag.find(needle)? } catch { NotFound { .. } => return "" }
+    let pos = at + needle.len()
+    if pos >= tag.len() { return "" }
+    let quote = tag.byte(pos)
+    if quote == 34u8 || quote == 39u8 {
+        let start = pos + 1
+        let end = start
+        while end < tag.len() && tag.byte(end) != quote {
+            end += 1
+        }
+        return tag[start..end].clone()
+    }
+    let end = pos
+    while end < tag.len() && tag.byte(end) != 32u8 && tag.byte(end) != 62u8 {
+        end += 1
+    }
+    tag[pos..end].clone()
+}
+
+priv fn decode_entity(ent: str) -> str {
+    if ent == "amp" { return "&" }
+    if ent == "lt" { return "<" }
+    if ent == "gt" { return ">" }
+    if ent == "quot" { return "\"" }
+    if ent == "apos" || ent == "#39" { return "'" }
+    if ent == "nbsp" { return " " }
+    if ent.starts_with("#x") || ent.starts_with("#X") {
+        let code = try { std.num.parse_u64_radix(ent[2..ent.len()], 16u8)? } catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }
+        if code > 0u64 && code < 128u64 {
+            let b = Vec.with_capacity<u8>(1)
+            b.push(code.to_u8())
+            return try { std.text.from_utf8_slice(b)? } catch { std.Malformed { .. } => " " }
+        }
+        return " "
+    }
+    if ent.starts_with("#") {
+        let code = try { std.num.parse_u64(ent[1..ent.len()])? } catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }
+        if code > 0u64 && code < 128u64 {
+            let b = Vec.with_capacity<u8>(1)
+            b.push(code.to_u8())
+            return try { std.text.from_utf8_slice(b)? } catch { std.Malformed { .. } => " " }
+        }
+        return " "
+    }
+    "&${ent};"
+}
+
+priv fn push_decoded_entities(s: str) -> str {
+    let out = Vec.with_capacity<u8>(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 38u8 {
+            let end = i + 1
+            let found = false
+            while end < s.len() && end - i <= 14 {
+                if s.byte(end) == 59u8 {
+                    found = true
+                    break
+                }
+                end += 1
+            }
+            if found {
+                let dec = decode_entity(s[(i + 1)..end])
+                for k in 0..dec.len() {
+                    out.push(dec.byte(k))
+                }
+                i = end + 1
+                continue
+            }
+        }
+        out.push(b)
+        i += 1
+    }
+    try { std.text.from_utf8_slice(out)? } catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn collapse_ws(s: str) -> str {
+    let out = Vec.with_capacity<u8>(s.len())
+    let last_space = true
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let is_ws = b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+        if is_ws {
+            if !last_space {
+                out.push(32u8)
+                last_space = true
+            }
+        } else {
+            out.push(b)
+            last_space = false
+        }
+    }
+    let trimmed_len = out.len()
+    while trimmed_len > 0 && out[trimmed_len - 1] == 32u8 {
+        trimmed_len -= 1
+    }
+    try { std.text.from_utf8_slice(out[0..trimmed_len])? } catch { std.Malformed { .. } => s.trim() }
+}
+
+pub fn parse_html_content(html: str) -> HtmlResult {
+    let reply_parent_id = ""
+    let out = Vec.with_capacity<u8>(html.len())
+    let i: u64 = 0
+    let quote_depth: u64 = 0
+    while i < html.len() {
+        let b = html.byte(i)
+        if b == 60u8 {
+            let end = i + 1
+            while end < html.len() && html.byte(end) != 62u8 {
+                end += 1
+            }
+            if end < html.len() {
+                let tag = html[(i + 1)..end]
+                if tag.starts_with("blockquote") {
+                    quote_depth += 1
+                    if reply_parent_id.is_empty() && tag.contains("schema.skype.com/Reply") {
+                        reply_parent_id = find_attr_value(tag, "itemid")
+                    }
+                } else if tag.starts_with("/blockquote") {
+                    if quote_depth > 0 { quote_depth -= 1 }
+                } else if quote_depth == 0 {
+                    if tag.starts_with("br") || tag.starts_with("/p") || tag.starts_with("/div") {
+                        out.push(32u8)
+                    }
+                }
+                i = end + 1
+                continue
+            }
+        }
+        if quote_depth == 0 {
+            out.push(b)
+        }
+        i += 1
+    }
+    let stripped = try { std.text.from_utf8_slice(out)? } catch { std.Malformed { .. } => html.clone() }
+    let decoded = push_decoded_entities(stripped)
+    HtmlResult { text: collapse_ws(decoded), reply_parent_id: reply_parent_id }
+}
+
+priv fn is_deleted_props(props_opt: Option<std.json.Cursor>) -> bool {
+    let .Some(props) = props_opt else { return false }
+    try {
+        let dt = props.str_or("deletetime", "")?
+        if !dt.is_empty() && dt != "0" { return true }
+        let dt2 = props.str_or("deleteTime", "")?
+        if !dt2.is_empty() && dt2 != "0" { return true }
+        if props.opt_u64("deletetime")? is .Some(n) {
+            if n > 0 { return true }
+        }
+        if props.opt_u64("deleteTime")? is .Some(n) {
+            if n > 0 { return true }
+        }
+        false
+    } catch {
+        std.json.Bad { .. } => false
+    }
+}
+
+priv fn extract_qtd_parent(props_opt: Option<std.json.Cursor>) -> Option<str> {
+    let .Some(props) = props_opt else { return .None }
+    try {
+        let .Some(qfield) = props.opt_field("qtdMsgs")? else { return .None }
+        let qcur = match qfield.kind()? {
+            .Str => std.json.Cursor.new(std.bytes.of_str(qfield.as_str()?))
+            .Array => qfield
+            _ => return .None
+        }
+        if qcur.next_elem()? is .Some(first) {
+            let mid = first.str_or("messageId", "")?
+            if !mid.is_empty() { return .Some(mid) }
+            let alt = first.str_or("id", "")?
+            if !alt.is_empty() { return .Some(alt) }
+        }
+        .None
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+@derive(Copy)
+priv struct ReactionStats {
+    likes: u64 = 0
+    liked_by_me: bool = false
+}
+
+priv fn extract_reactions(props_opt: Option<std.json.Cursor>, own_account_id: str) -> ReactionStats {
+    let stats = ReactionStats {}
+    let .Some(props) = props_opt else { return stats }
+    try {
+        let .Some(efield) = props.opt_field("emotions")? else { return stats }
+        let ecur = match efield.kind()? {
+            .Str => std.json.Cursor.new(std.bytes.of_str(efield.as_str()?))
+            .Array => efield
+            _ => return stats
+        }
+        loop {
+            let .Some(entry) = ecur.next_elem()? else { break }
+            if entry.opt_field("users")? is .Some(users_ref) {
+                let users = users_ref
+                loop {
+                    let .Some(u) = users.next_elem()? else { break }
+                    stats.likes += 1
+                    if !own_account_id.is_empty() {
+                        let mri = u.str_or("mri", "")?
+                        if mri.contains(own_account_id) {
+                            stats.liked_by_me = true
+                        }
+                    }
+                }
+            }
+        }
+        stats
+    } catch {
+        std.json.Bad { .. } => stats
+    }
+}
+
+priv fn extract_sender_id(c: std.json.Cursor) -> Option<str> {
+    try {
+        let .Some(f) = c.opt_field("from")? else { return .None }
+        match f.kind()? {
+            .Str => {
+                let s = f.as_str()?
+                if !s.is_empty() { .Some(s) } else { .None }
+            }
+            .Object => {
+                let m = f.str_or("mri", "")?
+                if !m.is_empty() { return .Some(m) }
+                let id = f.str_or("id", "")?
+                if !id.is_empty() { return .Some(id) }
+                let oid = f.str_or("objectId", "")?
+                if !oid.is_empty() { .Some(oid) } else { .None }
+            }
+            _ => .None
+        }
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+priv fn is_system_message_type(mt: str) -> bool {
+    if mt == "Control/Typing" || mt == "Control/ClearTyping" || mt == "Event/Call" {
+        return true
+    }
+    mt.starts_with("ThreadActivity/")
+}
+
+pub fn parse_chats_json(text: str, own_account_id: str) -> Vec<Room> {
+    let rooms = Vec.with_capacity<Room>(16)
+    let bytes = std.bytes.of_str(text)
+    let root = std.json.Cursor.new(bytes)
+    let next_id: u64 = 1
+    let parsed_ok = try {
+        let .Some(items) = root.opt_field("items")? else { return rooms }
+        loop {
+            let .Some(item) = items.next_elem()? else { break }
+            let rid = item.str_or("id", "")?
+            if rid.is_empty() { continue }
+            let ttype = item.str_or("threadType", "")?
+            let kind = if ttype == "channel" || ttype == "space" { RoomKind.Channel } else { RoomKind.Direct }
+            let title = item.str_or("title", "")?.trim()
+            let member_names = ""
+            let member_count: u64 = 0
+            if item.opt_field("members")? is .Some(marr_ref) {
+                let marr = marr_ref
+                loop {
+                    let .Some(m) = marr.next_elem()? else { break }
+                    let mid = m.str_or("mri", "")?
+                    let dname = m.str_or("displayName", "")?
+                    if dname.is_empty() {
+                        dname = m.str_or("friendlyName", "")?
+                    }
+                    if dname.starts_with("Bot-") { dname = "Bot" }
+                    member_count += 1
+                    let is_self = !own_account_id.is_empty() && mid.contains(own_account_id)
+                    if !dname.is_empty() && !is_self {
+                        if member_names.is_empty() {
+                            member_names = dname
+                        } else {
+                            member_names.push(", ")
+                            member_names.push(dname)
+                        }
+                    }
+                }
+            }
+            if title.is_empty() {
+                title = if !member_names.is_empty() { member_names } else { "Teams chat" }
+            }
+            let unread: u64 = 0
+            if item.opt_bool("isRead")? is .Some(is_read) {
+                if !is_read { unread = 1 }
+            }
+            if item.opt_u64("unreadMessageCount")? is .Some(uc) { unread = uc }
+            else if item.opt_u64("unreadCount")? is .Some(uc) { unread = uc }
+            else if item.opt_u64("unreadMessagesCount")? is .Some(uc) { unread = uc }
+
+            let preview = ""
+            let last_ms: i64 = 0
+            let last_cmid = ""
+            if item.opt_field("lastMessage")? is .Some(lm) {
+                let lmid = lm.str_or("id", "")?
+                if !lmid.is_empty() {
+                    let lm_props = lm.opt_field("properties")?
+                    if is_deleted_props(lm_props) {
+                        preview = "This message has been deleted"
+                    } else {
+                        let parsed = parse_html_content(lm.str_or("content", "")?)
+                        preview = parsed.text
+                    }
+                    let arr_s = lm.str_or("originalArrivalTime", "")?
+                    last_ms = parse_arrival_ms(arr_s)
+                    last_cmid = lm.str_or("clientMessageId", "")?
+                    if last_cmid.is_empty() {
+                        last_cmid = lm.str_or("clientmessageid", "")?
+                    }
+                }
+            }
+            let topic = if kind == .Channel {
+                if member_count > 0 { "Channel · ${member_count} members" } else { "Channel" }
+            } else {
+                if !preview.is_empty() { preview.clone() } else { "Direct message" }
+            }
+            rooms.push(Room {
+                id: next_id
+                remote_id: rid.clone()
+                kind: kind
+                title: title.clone()
+                initials: initials_for(title)
+                topic: topic
+                preview: preview
+                last_arrival_ms: last_ms
+                last_client_msg_id: last_cmid
+                avatar_rgb: avatar_rgb_for(rid)
+                unread: unread
+                messages: Vec.with_capacity<Message>(0)
+                messages_loaded: false
+            })
+            next_id += 1
+        }
+        true
+    } catch {
+        std.json.Bad { .. } => false
+    }
+    let _ = parsed_ok
+    rooms
+}
+
+pub fn parse_messages_json(text: str, own_account_id: str) -> Vec<RawMessage> {
+    let out = Vec.with_capacity<RawMessage>(32)
+    let bytes = std.bytes.of_str(text)
+    let root = std.json.Cursor.new(bytes)
+    let parsed_ok = try {
+        let .Some(msgs) = root.opt_field("messages")? else { return out }
+        loop {
+            let .Some(m) = msgs.next_elem()? else { break }
+            let rid = m.str_or("id", "")?
+            if rid.is_empty() { continue }
+            let mt = m.str_or("messageType", "")?
+            if mt.is_empty() { mt = m.str_or("messagetype", "")? }
+            if is_system_message_type(mt) { continue }
+            let props_opt = m.opt_field("properties")?
+            let parent_id = m.str_or("parentMessageId", "")?
+            let parsed_html = parse_html_content(m.str_or("content", "")?)
+            if parent_id.is_empty() {
+                parent_id = extract_qtd_parent(props_opt) ?? ""
+            }
+            if parent_id.is_empty() {
+                parent_id = parsed_html.reply_parent_id
+            }
+            let body = if is_deleted_props(props_opt) {
+                "This message has been deleted"
+            } else {
+                parsed_html.text
+            }
+            if body.is_empty() { continue }
+            let sender_id = extract_sender_id(m) ?? ""
+            let sender = m.str_or("imDisplayName", "")?
+            if sender.is_empty() {
+                sender = if !own_account_id.is_empty() && sender_id.contains(own_account_id) { "You" } else { "Member" }
+            }
+            let from_me = !own_account_id.is_empty() && sender_id.contains(own_account_id)
+            let arr_str = m.str_or("originalArrivalTime", "")?
+            if arr_str.is_empty() { arr_str = m.str_or("composeTime", "")? }
+            let arr_ms = parse_arrival_ms(arr_str)
+            let cmid = m.str_or("clientMessageId", "")?
+            if cmid.is_empty() { cmid = m.str_or("clientmessageid", "")? }
+            let rstats = extract_reactions(props_opt, own_account_id)
+            out.push(RawMessage {
+                remote_id: rid
+                parent_id: parent_id
+                client_message_id: cmid
+                sender: sender
+                sender_id: sender_id
+                arrival_ms: arr_ms
+                time_label: format_time_label(arr_ms)
+                body: body
+                from_me: from_me
+                likes: rstats.likes
+                liked_by_me: rstats.liked_by_me
+            })
+        }
+        true
+    } catch {
+        std.json.Bad { .. } => false
+    }
+    let _ = parsed_ok
+    out
+}
+
+priv fn find_raw_index(raw: Vec<RawMessage>, remote_id: str) -> Option<u64> {
+    if remote_id.is_empty() { return .None }
+    for i in 0..raw.len() {
+        if raw[i].remote_id == remote_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn resolve_root_id(raw: Vec<RawMessage>, start_parent: str) -> str {
+    let curr = start_parent.clone()
+    for _hop in 0..8u64 {
+        let .Some(p_ix) = find_raw_index(raw, curr) else { return "" }
+        let next_p = raw[p_ix].parent_id.clone()
+        if next_p.is_empty() || next_p == curr {
+            return raw[p_ix].remote_id.clone()
+        }
+        if find_raw_index(raw, next_p).is_none() {
+            return raw[p_ix].remote_id.clone()
+        }
+        curr = next_p
+    }
+    curr
+}
+
+pub fn project_threads(raw: Vec<RawMessage>) -> Vec<Message> {
+    let n = raw.len()
+    let order = Vec.with_capacity<u64>(n)
+    for i in 0..n {
+        order.push(i)
+    }
+    for i in 1..n {
+        let key_ix = order[i]
+        let key_ms = raw[key_ix].arrival_ms
+        let j = i
+        while j > 0 && raw[order[j - 1]].arrival_ms > key_ms {
+            order[j] = order[j - 1]
+            j -= 1
+        }
+        order[j] = key_ix
+    }
+
+    let roots = Vec.with_capacity<Message>(n)
+    let root_ids = Vec.with_capacity<str>(n)
+    let next_id: u64 = 1
+
+    for k in 0..n {
+        let idx = order[k]
+        let resolved = resolve_root_id(raw, raw[idx].parent_id)
+        if resolved.is_empty() || resolved == raw[idx].remote_id {
+            root_ids.push(raw[idx].remote_id.clone())
+            roots.push(Message {
+                id: next_id
+                remote_id: raw[idx].remote_id.clone()
+                client_message_id: raw[idx].client_message_id.clone()
+                sender: raw[idx].sender.clone()
+                initials: initials_for(raw[idx].sender)
+                time: raw[idx].time_label.clone()
+                arrival_ms: raw[idx].arrival_ms
+                body: raw[idx].body.clone()
+                from_me: raw[idx].from_me
+                likes: raw[idx].likes
+                liked_by_me: raw[idx].liked_by_me
+                replies: Vec.with_capacity<Reply>(0)
+            })
+            next_id += 1
+        }
+    }
+
+    for k in 0..n {
+        let idx = order[k]
+        let resolved = resolve_root_id(raw, raw[idx].parent_id)
+        if !resolved.is_empty() && resolved != raw[idx].remote_id {
+            for r in 0..root_ids.len() {
+                if root_ids[r] == resolved {
+                    roots[r].replies.push(Reply {
+                        id: next_id
+                        remote_id: raw[idx].remote_id.clone()
+                        sender: raw[idx].sender.clone()
+                        initials: initials_for(raw[idx].sender)
+                        time: raw[idx].time_label.clone()
+                        arrival_ms: raw[idx].arrival_ms
+                        body: raw[idx].body.clone()
+                        from_me: raw[idx].from_me
+                    })
+                    next_id += 1
+                    break
+                }
+            }
+        }
+    }
+    roots
+}
+
+priv struct HttpCall {
+    slot: i32
+    method: str
+    url: str
+    bearer: str
+    extra_name: str
+    extra_val: str
+    body: str
+}
+
+priv fn start_http(call: HttpCall) -> i32 needs { openteams_blood.auth.MacNative } {
+    let body_bytes = std.bytes.of_str(call.body)
+    let rc = -1i32
+    provide { std.mem.Arena } {
+        rc = try {
+            let m = std.ffi.CStr.from_str(call.method)?
+            let u = std.ffi.CStr.from_str(call.url)?
+            let b = std.ffi.CStr.from_str(call.bearer)?
+            let ek = std.ffi.CStr.from_str(call.extra_name)?
+            let ev = std.ffi.CStr.from_str(call.extra_val)?
+            openteams_blood.auth.MacNative.http_async_start(call.slot, m, u, b, ek, ev, body_bytes, body_bytes.len())
+        } catch {
+            std.Malformed { .. } => -1i32
+        }
+    }
+    rc
+}
+
+priv fn trim_trailing_slash(s: str) -> str {
+    if s.ends_with("/") && s.len() > 1 {
+        s[0..(s.len() - 1)].clone()
+    } else {
+        s.clone()
+    }
+}
+
+priv fn extract_client_suffix(client_msg_id: str) -> str {
+    let start: u64 = 0
+    for i in 0..client_msg_id.len() {
+        if client_msg_id.byte(i) == 95u8 {
+            start = i + 1
+        }
+    }
+    let suffix = client_msg_id[start..client_msg_id.len()]
+    if suffix.is_empty() || suffix.len() > 30 { return "" }
+    for i in 0..suffix.len() {
+        let b = suffix.byte(i)
+        if b < 48u8 || b > 57u8 { return "" }
+    }
+    suffix.clone()
+}
+
+pub struct TeamsSync {
+    pub chats_in_flight: bool = false
+    pub msgs_in_flight: bool = false
+    pub msgs_target_room: str = ""
+    pub mark_read_in_flight: bool = false
+    pub last_sync_unix: i64 = 0
+    pub last_error: str = ""
+    pub needs_reauth: bool = false
+}
+
+pub struct SyncPollOutcome {
+    pub rooms_updated: Option<Vec<Room>> = .None
+    pub msgs_room_id: str = ""
+    pub msgs_updated: Option<Vec<Message>> = .None
+    pub mark_read_done: bool = false
+    pub auth_401: bool = false
+    pub in_flight: bool = false
+}
+
+pub struct MarkReadRequest {
+    pub chat_id: str
+    pub arrival_ms: i64
+    pub client_msg_id: str
+}
+
+priv fn start_fetch_chats_raw(mut ts: TeamsSync, base_url: str, token: str) -> bool needs { openteams_blood.auth.MacNative } {
+    let url = "${trim_trailing_slash(base_url)}/api/v2/teams/users/me/chats?pageSize=50"
+    let rc = start_http(HttpCall {
+        slot: SLOT_CHATS
+        method: "GET"
+        url: url
+        bearer: token.clone()
+        extra_name: ""
+        extra_val: ""
+        body: ""
+    })
+    if rc == 0i32 {
+        ts.chats_in_flight = true
+        ts.needs_reauth = false
+        true
+    } else {
+        false
+    }
+}
+
+priv fn start_fetch_messages_raw(mut ts: TeamsSync, base_url: str, token: str, chat_id: str) -> bool needs { openteams_blood.auth.MacNative } {
+    let url = "${trim_trailing_slash(base_url)}/api/v1/chats/${url_encode(chat_id)}/messages?messagePageSize=50"
+    let rc = start_http(HttpCall {
+        slot: SLOT_MESSAGES
+        method: "GET"
+        url: url
+        bearer: token.clone()
+        extra_name: ""
+        extra_val: ""
+        body: ""
+    })
+    if rc == 0i32 {
+        ts.msgs_in_flight = true
+        ts.msgs_target_room = chat_id.clone()
+        true
+    } else {
+        false
+    }
+}
+
+priv fn start_mark_read_raw(mut ts: TeamsSync, msg_base: str, msg_token: str, req: MarkReadRequest) -> bool needs { openteams_blood.auth.MacNative } {
+    if msg_base.is_empty() || msg_token.is_empty() || req.arrival_ms <= 0 {
+        return false
+    }
+    let suffix = extract_client_suffix(req.client_msg_id)
+    if suffix.is_empty() { return false }
+    let now_ms = openteams_blood.auth.MacNative.now_unix_ms()
+    let body = "{\"consumptionhorizon\":\"${req.arrival_ms};${now_ms};${suffix}\"}"
+    let url = "${trim_trailing_slash(msg_base)}/v1/users/ME/conversations/${url_encode(req.chat_id)}/properties?name=consumptionhorizon"
+    let rc = start_http(HttpCall {
+        slot: SLOT_MARK_READ
+        method: "PUT"
+        url: url
+        bearer: msg_token.clone()
+        extra_name: ""
+        extra_val: ""
+        body: body
+    })
+    if rc == 0i32 {
+        ts.mark_read_in_flight = true
+        true
+    } else {
+        false
+    }
+}
+
+pub fn TeamsSync.start_fetch_chats(mut ts: TeamsSync, sess: openteams_blood.auth.TeamsSession) -> bool needs { openteams_blood.auth.MacNative } {
+    if !openteams_blood.auth.is_valid_csa_base(sess.csa_base) || sess.csa_token.is_empty() {
+        ts.last_error = "invalid CSA session"
+        return false
+    }
+    start_fetch_chats_raw(mut ts, sess.csa_base, sess.csa_token)
+}
+
+pub fn TeamsSync.start_fetch_messages(mut ts: TeamsSync, sess: openteams_blood.auth.TeamsSession, chat_id: str) -> bool needs { openteams_blood.auth.MacNative } {
+    if !openteams_blood.auth.is_valid_csa_base(sess.csa_base) || sess.csa_token.is_empty() || chat_id.is_empty() {
+        return false
+    }
+    start_fetch_messages_raw(mut ts, sess.csa_base, sess.csa_token, chat_id)
+}
+
+pub fn TeamsSync.start_mark_read(mut ts: TeamsSync, sess: openteams_blood.auth.TeamsSession, req: MarkReadRequest) -> bool needs { openteams_blood.auth.MacNative } {
+    let base = if sess.messaging_base.is_empty() {
+        openteams_blood.auth.derive_messaging_base(sess.csa_base)
+    } else {
+        sess.messaging_base.clone()
+    }
+    start_mark_read_raw(mut ts, base, sess.messaging_token, req)
+}
+
+priv fn take_slot_text(slot: i32) -> Option<str> needs { openteams_blood.auth.MacNative } {
+    let raw_len = openteams_blood.auth.MacNative.http_async_len(slot)
+    let cap = if raw_len == 0 { 16u64 } else if raw_len > 4194304u64 { 4194304u64 } else { raw_len + 1u64 }
+    let buf = openteams_blood.auth.zero_buf(cap)
+    let n = openteams_blood.auth.MacNative.http_async_take(slot, mut buf, cap)
+    if n < 0 { return .None }
+    if n == 0 { return .Some("") }
+    openteams_blood.auth.decode_buf_utf8(buf, n)
+}
+
+pub fn TeamsSync.poll(mut ts: TeamsSync, own_account_id: str) -> SyncPollOutcome needs { openteams_blood.auth.MacNative } {
+    let out = SyncPollOutcome {}
+
+    if ts.chats_in_flight {
+        let st = openteams_blood.auth.MacNative.http_async_state(SLOT_CHATS)
+        if st == 0i32 {
+            out.in_flight = true
+        } else {
+            ts.chats_in_flight = false
+            let code = openteams_blood.auth.MacNative.http_async_http_status(SLOT_CHATS)
+            let body_opt = take_slot_text(SLOT_CHATS)
+            if code == 401i32 {
+                out.auth_401 = true
+                ts.needs_reauth = true
+                ts.last_error = "HTTP 401"
+            } else if st == 1i32 && code >= 200i32 && code < 300i32 {
+                if body_opt is .Some(text) {
+                    out.rooms_updated = .Some(parse_chats_json(text, own_account_id))
+                    ts.last_sync_unix = openteams_blood.auth.MacNative.now_unix_secs()
+                    ts.last_error = ""
+                }
+            } else {
+                ts.last_error = "chats HTTP ${code}"
+            }
+        }
+    }
+
+    if ts.msgs_in_flight {
+        let st = openteams_blood.auth.MacNative.http_async_state(SLOT_MESSAGES)
+        if st == 0i32 {
+            out.in_flight = true
+        } else {
+            ts.msgs_in_flight = false
+            let target = ts.msgs_target_room.clone()
+            let code = openteams_blood.auth.MacNative.http_async_http_status(SLOT_MESSAGES)
+            let body_opt = take_slot_text(SLOT_MESSAGES)
+            if code == 401i32 {
+                out.auth_401 = true
+                ts.needs_reauth = true
+                ts.last_error = "HTTP 401"
+            } else if st == 1i32 && code >= 200i32 && code < 300i32 {
+                if body_opt is .Some(text) {
+                    let raw = parse_messages_json(text, own_account_id)
+                    out.msgs_room_id = target
+                    out.msgs_updated = .Some(project_threads(raw))
+                    ts.last_error = ""
+                }
+            } else {
+                ts.last_error = "messages HTTP ${code}"
+            }
+        }
+    }
+
+    if ts.mark_read_in_flight {
+        let st = openteams_blood.auth.MacNative.http_async_state(SLOT_MARK_READ)
+        if st == 0i32 {
+            out.in_flight = true
+        } else {
+            ts.mark_read_in_flight = false
+            let code = openteams_blood.auth.MacNative.http_async_http_status(SLOT_MARK_READ)
+            let _ = take_slot_text(SLOT_MARK_READ)
+            if code == 401i32 {
+                out.auth_401 = true
+                ts.needs_reauth = true
+            } else if st == 1i32 && code >= 200i32 && code < 300i32 {
+                out.mark_read_done = true
+            }
+        }
+    }
+
+    out
+}
+
+priv fn wait_slot_done(slot: i32) -> i32 needs { openteams_blood.auth.MacNative } {
+    for _i in 0..200u64 {
+        let st = openteams_blood.auth.MacNative.http_async_state(slot)
+        if st != 0i32 { return st }
+        openteams_blood.auth.MacNative.sleep_ms(25u32)
+    }
+    0i32
+}
+
+pub fn run_e2e_sync(mock_base_url: str) -> u8 needs { openteams_blood.auth.MacNative, std.sys.Stdio } {
+    let ts = TeamsSync {}
+    if !start_fetch_chats_raw(mut ts, mock_base_url, "mock-csa-tok") {
+        openteams_blood.auth.write_line("{\"ok\":false,\"error\":\"start chats failed\"}")
+        return 1u8
+    }
+    let _ = wait_slot_done(SLOT_CHATS)
+    let c_out = ts.poll("oid-me")
+    let .Some(rooms) = c_out.rooms_updated else {
+        openteams_blood.auth.write_line("{\"ok\":false,\"error\":\"chats poll failed: ${ts.last_error}\"}")
+        return 1u8
+    }
+    if rooms.len() != 2 || rooms[0].kind != .Channel || rooms[1].kind != .Direct || rooms[1].unread == 0 {
+        openteams_blood.auth.write_line("{\"ok\":false,\"error\":\"unexpected parsed chats count=${rooms.len()}\"}")
+        return 1u8
+    }
+
+    if !start_fetch_messages_raw(mut ts, mock_base_url, "mock-csa-tok", rooms[0].remote_id) {
+        openteams_blood.auth.write_line("{\"ok\":false,\"error\":\"start chan msgs failed\"}")
+        return 1u8
+    }
+    let _ = wait_slot_done(SLOT_MESSAGES)
+    let m0_out = ts.poll("oid-me")
+    let .Some(ch_msgs) = m0_out.msgs_updated else {
+        openteams_blood.auth.write_line("{\"ok\":false,\"error\":\"chan msgs poll failed: ${ts.last_error}\"}")
+        return 1u8
+    }
+    if ch_msgs.len() != 1 || ch_msgs[0].replies.len() != 1 {
+        openteams_blood.auth.write_line("{\"ok\":false,\"error\":\"channel thread projection mismatch roots=${ch_msgs.len()}\"}")
+        return 1u8
+    }
+
+    if !start_fetch_messages_raw(mut ts, mock_base_url, "mock-csa-tok", rooms[1].remote_id) {
+        openteams_blood.auth.write_line("{\"ok\":false,\"error\":\"start dm msgs failed\"}")
+        return 1u8
+    }
+    let _ = wait_slot_done(SLOT_MESSAGES)
+    let m1_out = ts.poll("oid-me")
+    let .Some(dm_msgs) = m1_out.msgs_updated else {
+        openteams_blood.auth.write_line("{\"ok\":false,\"error\":\"dm msgs poll failed: ${ts.last_error}\"}")
+        return 1u8
+    }
+    if dm_msgs.len() != 2 || dm_msgs[0].replies.len() != 1 || dm_msgs[0].body != "Hello & welcome" || dm_msgs[1].body != "This message has been deleted" {
+        openteams_blood.auth.write_line("{\"ok\":false,\"error\":\"dm thread projection mismatch roots=${dm_msgs.len()}\"}")
+        return 1u8
+    }
+    if dm_msgs[0].replies[0].body != "Reply via thread!" {
+        openteams_blood.auth.write_line("{\"ok\":false,\"error\":\"quote reply html strip mismatch: ${dm_msgs[0].replies[0].body}\"}")
+        return 1u8
+    }
+
+    let mr_ok = start_mark_read_raw(mut ts, mock_base_url, "mock-ic3-tok", MarkReadRequest {
+        chat_id: rooms[1].remote_id.clone()
+        arrival_ms: rooms[1].last_arrival_ms
+        client_msg_id: rooms[1].last_client_msg_id.clone()
+    })
+    if !mr_ok {
+        openteams_blood.auth.write_line("{\"ok\":false,\"error\":\"start mark_read failed\"}")
+        return 1u8
+    }
+    let _ = wait_slot_done(SLOT_MARK_READ)
+    let mr_out = ts.poll("oid-me")
+    if !mr_out.mark_read_done {
+        openteams_blood.auth.write_line("{\"ok\":false,\"error\":\"mark_read did not succeed\"}")
+        return 1u8
+    }
+
+    let _ = start_fetch_messages_raw(mut ts, mock_base_url, "expired-tok", "unauthorized")
+    let _ = wait_slot_done(SLOT_MESSAGES)
+    let u_out = ts.poll("oid-me")
+    if !u_out.auth_401 {
+        openteams_blood.auth.write_line("{\"ok\":false,\"error\":\"expected auth_401 on HTTP 401\"}")
+        return 1u8
+    }
+
+    openteams_blood.auth.write_line("{\"ok\":true,\"rooms\":${rooms.len()},\"ch_roots\":${ch_msgs.len()},\"ch_replies\":${ch_msgs[0].replies.len()},\"dm_roots\":${dm_msgs.len()},\"dm_replies\":${dm_msgs[0].replies.len()},\"mark_read\":true,\"auth_401\":true}")
+    0u8
+}
+
+pub fn run_live_sync_verify() -> u8 needs { openteams_blood.auth.MacNative, std.sys.Stdio } {
+    let .Some(sess) = openteams_blood.auth.keychain_load() else {
+        openteams_blood.auth.write_line("{\"ok\":false,\"error\":\"no keychain session\"}")
+        return 1u8
+    }
+    let now = openteams_blood.auth.MacNative.now_unix_secs()
+    if sess.messaging_token.is_empty() || sess.csa_expiry_unix <= now + 600 {
+        if openteams_blood.auth.refresh_session_blocking(sess) is .Some(updated) {
+            let _ = openteams_blood.auth.keychain_save(updated)
+            sess = move updated
+        }
+    }
+    let has_ic3 = !sess.messaging_token.is_empty()
+    let has_msg_base = !sess.messaging_base.is_empty()
+    if !openteams_blood.auth.is_valid_csa_base(sess.csa_base) {
+        openteams_blood.auth.write_line("{\"ok\":false,\"error\":\"invalid csa_base\",\"has_ic3\":${has_ic3}}")
+        return 1u8
+    }
+
+    let chats_url = "${trim_trailing_slash(sess.csa_base)}/api/v2/teams/users/me/chats?pageSize=20"
+    let _ = start_http(HttpCall {
+        slot: SLOT_CHATS
+        method: "GET"
+        url: chats_url
+        bearer: sess.csa_token.clone()
+        extra_name: ""
+        extra_val: ""
+        body: ""
+    })
+    let _ = wait_slot_done(SLOT_CHATS)
+    let chats_http = openteams_blood.auth.MacNative.http_async_http_status(SLOT_CHATS)
+    let chats_text = take_slot_text(SLOT_CHATS) ?? ""
+    if chats_http < 200i32 || chats_http >= 300i32 {
+        openteams_blood.auth.write_line("{\"ok\":false,\"has_ic3\":${has_ic3},\"has_msg_base\":${has_msg_base},\"chats_http\":${chats_http}}")
+        return 1u8
+    }
+    let rooms = parse_chats_json(chats_text, sess.account_id)
+    let ch_cnt: u64 = 0
+    let dm_cnt: u64 = 0
+    for i in 0..rooms.len() {
+        if rooms[i].kind == .Channel { ch_cnt += 1 } else { dm_cnt += 1 }
+    }
+
+    let msgs_http: i32 = 0
+    let raw_cnt: u64 = 0
+    let root_cnt: u64 = 0
+    let reply_cnt: u64 = 0
+    if rooms.len() > 0 {
+        let msgs_url = "${trim_trailing_slash(sess.csa_base)}/api/v1/chats/${url_encode(rooms[0].remote_id)}/messages?messagePageSize=20"
+        let _ = start_http(HttpCall {
+            slot: SLOT_MESSAGES
+            method: "GET"
+            url: msgs_url
+            bearer: sess.csa_token.clone()
+            extra_name: ""
+            extra_val: ""
+            body: ""
+        })
+        let _ = wait_slot_done(SLOT_MESSAGES)
+        msgs_http = openteams_blood.auth.MacNative.http_async_http_status(SLOT_MESSAGES)
+        let msgs_text = take_slot_text(SLOT_MESSAGES) ?? ""
+        if msgs_http >= 200i32 && msgs_http < 300i32 {
+            let raw = parse_messages_json(msgs_text, sess.account_id)
+            raw_cnt = raw.len()
+            let roots = project_threads(raw)
+            root_cnt = roots.len()
+            for r in 0..roots.len() {
+                reply_cnt += roots[r].replies.len()
+            }
+        }
+    }
+
+    openteams_blood.auth.write_line("{\"ok\":true,\"has_ic3\":${has_ic3},\"has_msg_base\":${has_msg_base},\"chats_http\":${chats_http},\"chat_count\":${rooms.len()},\"channel_count\":${ch_cnt},\"dm_count\":${dm_cnt},\"msgs_http\":${msgs_http},\"raw_msg_count\":${raw_cnt},\"root_count\":${root_cnt},\"reply_count\":${reply_cnt}}")
+    0u8
+}

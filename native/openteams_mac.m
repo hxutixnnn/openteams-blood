@@ -184,6 +184,128 @@ int64_t ot_now_unix_secs(void) {
     return (int64_t)time(NULL);
 }
 
+int64_t ot_now_unix_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+}
+
+#define OT_HTTP_SLOTS 8
+
+static NSObject *ot_http_lock(void) {
+    static NSObject *lockObj = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        lockObj = [[NSObject alloc] init];
+    });
+    return lockObj;
+}
+
+static int32_t g_http_state[OT_HTTP_SLOTS] = {-2, -2, -2, -2, -2, -2, -2, -2};
+static int32_t g_http_status[OT_HTTP_SLOTS] = {0};
+static NSData *g_http_data[OT_HTTP_SLOTS] = {nil};
+static uint64_t g_http_gen[OT_HTTP_SLOTS] = {0};
+
+int32_t ot_http_async_start(
+    int32_t slot,
+    const char *method,
+    const char *url_str,
+    const char *bearer_token,
+    const char *extra_hdr_name,
+    const char *extra_hdr_val,
+    const uint8_t *body,
+    uint64_t body_len
+) {
+    @autoreleasepool {
+        if (slot < 0 || slot >= OT_HTTP_SLOTS || !method || !url_str) return -1;
+        NSURL *url = [NSURL URLWithString:[NSString stringWithUTF8String:url_str]];
+        if (!url) return -1;
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+        req.HTTPMethod = [NSString stringWithUTF8String:method];
+        req.timeoutInterval = 20.0;
+        [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+        if (bearer_token && bearer_token[0] != '\0') {
+            NSString *hdr = [NSString stringWithFormat:@"Bearer %s", bearer_token];
+            [req setValue:hdr forHTTPHeaderField:@"Authorization"];
+        }
+        if (extra_hdr_name && extra_hdr_name[0] != '\0' && extra_hdr_val && extra_hdr_val[0] != '\0') {
+            NSString *k = [NSString stringWithUTF8String:extra_hdr_name];
+            NSString *v = [NSString stringWithUTF8String:extra_hdr_val];
+            [req setValue:v forHTTPHeaderField:k];
+        }
+        if (body && body_len > 0) {
+            req.HTTPBody = [NSData dataWithBytes:body length:(NSUInteger)body_len];
+            [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        }
+        uint64_t myGen = 0;
+        @synchronized (ot_http_lock()) {
+            g_http_gen[slot] += 1;
+            myGen = g_http_gen[slot];
+            g_http_state[slot] = 0;
+            g_http_status[slot] = 0;
+            g_http_data[slot] = nil;
+        }
+        NSURLSessionDataTask *task = [[NSURLSession sharedSession]
+            dataTaskWithRequest:req
+            completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+                int32_t statusCode = 0;
+                if ([response isKindOfClass:[NSHTTPURLResponse class]]) {
+                    statusCode = (int32_t)((NSHTTPURLResponse *)response).statusCode;
+                }
+                @synchronized (ot_http_lock()) {
+                    if (g_http_gen[slot] != myGen) return;
+                    g_http_status[slot] = statusCode;
+                    g_http_data[slot] = data ? data : [NSData data];
+                    g_http_state[slot] = error ? -1 : 1;
+                }
+            }];
+        [task resume];
+        return 0;
+    }
+}
+
+int32_t ot_http_async_state(int32_t slot) {
+    if (slot < 0 || slot >= OT_HTTP_SLOTS) return -2;
+    @synchronized (ot_http_lock()) {
+        return g_http_state[slot];
+    }
+}
+
+int32_t ot_http_async_http_status(int32_t slot) {
+    if (slot < 0 || slot >= OT_HTTP_SLOTS) return 0;
+    @synchronized (ot_http_lock()) {
+        return g_http_status[slot];
+    }
+}
+
+uint64_t ot_http_async_len(int32_t slot) {
+    if (slot < 0 || slot >= OT_HTTP_SLOTS) return 0;
+    @synchronized (ot_http_lock()) {
+        if (!g_http_data[slot]) return 0;
+        return (uint64_t)g_http_data[slot].length;
+    }
+}
+
+int64_t ot_http_async_take(int32_t slot, uint8_t *out_buf, uint64_t out_cap) {
+    @autoreleasepool {
+        if (slot < 0 || slot >= OT_HTTP_SLOTS) return -1;
+        NSData *data = nil;
+        int32_t st = -2;
+        @synchronized (ot_http_lock()) {
+            st = g_http_state[slot];
+            data = g_http_data[slot];
+            g_http_data[slot] = nil;
+            g_http_state[slot] = -2;
+        }
+        if (st != 1) return -1;
+        if (!data || data.length == 0 || !out_buf || out_cap == 0) return 0;
+        uint64_t n = (uint64_t)data.length;
+        if (n > out_cap) n = out_cap;
+        if (n > 0) memcpy(out_buf, data.bytes, (size_t)n);
+        return (int64_t)n;
+    }
+}
+
 void ot_sleep_ms(uint32_t ms) {
     usleep(ms * 1000);
 }

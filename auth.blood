@@ -11,10 +11,16 @@ const IO_BUF_CAP: u64 = 32768
 
 pub extern service MacNative {
     fn now_unix_secs() -> i64 = "ot_now_unix_secs"
+    fn now_unix_ms() -> i64 = "ot_now_unix_ms"
     fn sleep_ms(ms: u32) = "ot_sleep_ms"
     fn keychain_set(service: std.ffi.CStr, account: std.ffi.CStr, @ptr val: [u8], val_len: u64) -> i32 = "ot_keychain_set"
     fn keychain_get(service: std.ffi.CStr, account: std.ffi.CStr, @ptr mut out_buf: [u8], out_cap: u64) -> i64 = "ot_keychain_get"
     fn keychain_delete(service: std.ffi.CStr, account: std.ffi.CStr) -> i32 = "ot_keychain_delete"
+    fn http_async_start(slot: i32, method: std.ffi.CStr, url: std.ffi.CStr, bearer: std.ffi.CStr, extra_name: std.ffi.CStr, extra_val: std.ffi.CStr, @ptr body: [u8], body_len: u64) -> i32 = "ot_http_async_start"
+    fn http_async_state(slot: i32) -> i32 = "ot_http_async_state"
+    fn http_async_http_status(slot: i32) -> i32 = "ot_http_async_http_status"
+    fn http_async_len(slot: i32) -> u64 = "ot_http_async_len"
+    fn http_async_take(slot: i32, @ptr mut out_buf: [u8], out_cap: u64) -> i64 = "ot_http_async_take"
     fn renew_start(token_base_url: std.ffi.CStr, tenant_id: std.ffi.CStr, client_id: std.ffi.CStr, refresh_token: std.ffi.CStr, include_messaging: i32) -> i32 = "ot_renew_start"
     fn renew_poll(@ptr mut out_buf: [u8], out_cap: u64) -> i64 = "ot_renew_poll"
     fn renew_last_error(@ptr mut out_buf: [u8], out_cap: u64) -> i64 = "ot_renew_last_error"
@@ -128,7 +134,16 @@ priv fn decide_tier(session: Option<TeamsSession>, now_unix: i64, auth_failed: b
     }
 }
 
-fn zero_buf(cap: u64) -> Vec<u8> {
+pub fn derive_messaging_base(csa_base: str) -> str {
+    if !is_valid_csa_base(csa_base) { return "" }
+    let start = CSA_BASE_PREFIX.len()
+    let n = csa_base.len()
+    let end = if csa_base.ends_with("/") { n - 1 } else { n }
+    let csa_region = csa_base[start..end]
+    "https://teams.cloud.microsoft/api/chatsvc/${csa_region}"
+}
+
+pub fn zero_buf(cap: u64) -> Vec<u8> {
     let out = Vec.with_capacity<u8>(cap)
     for _i in 0..cap {
         out.push(0u8)
@@ -144,7 +159,7 @@ priv struct RenewRequest {
     include_messaging: i32
 }
 
-priv fn decode_buf_utf8(buf: Vec<u8>, n: i64) -> Option<str> {
+pub fn decode_buf_utf8(buf: Vec<u8>, n: i64) -> Option<str> {
     if n <= 0 { return .None }
     let len = n.to_u64()
     let capped = if len > buf.len() { buf.len() } else { len }
@@ -168,11 +183,15 @@ pub fn parse_webview_session_json(text: str) -> Option<TeamsSession> {
         let dir_base = c.str_or("directoryBaseURL", "")?
         let refresh_token = c.str_or("refreshToken", "")?
 
-        let messaging_base = ""
+        let messaging_base = c.str_or("messagingBaseURL", "")?
         let messaging_token = ""
         if c.opt_field("messaging")? is .Some(mc) {
-            messaging_base = mc.str_or("baseURL", "")?
+            let mb = mc.str_or("baseURL", "")?
+            if !mb.is_empty() { messaging_base = mb }
             messaging_token = mc.str_or("accessToken", "")?
+        }
+        if messaging_base.is_empty() {
+            messaging_base = derive_messaging_base(csa_base)
         }
 
         let search_token = ""
@@ -238,6 +257,9 @@ pub fn apply_renew_json(session: TeamsSession, text: str) -> Option<TeamsSession
         out.csa_token = csa_token
         if csa_expiry > 0 { out.csa_expiry_unix = csa_expiry }
         if !msg_token.is_empty() { out.messaging_token = msg_token }
+        if out.messaging_base.is_empty() && !out.csa_base.is_empty() {
+            out.messaging_base = derive_messaging_base(out.csa_base)
+        }
         if !search_token.is_empty() {
             out.search_token = search_token
             if search_expiry > 0 { out.search_expiry_unix = search_expiry }
@@ -415,7 +437,7 @@ pub fn AuthController.begin_live(mut c: AuthController) -> u64 needs { MacNative
         }
         .ProactiveRenew => {
             if c.session is .Some(s) {
-                let inc_msg = if s.messaging_token.is_empty() { 0i32 } else { 1i32 }
+                let inc_msg = 1i32
                 let cid = if s.client_id.is_empty() { TEAMS_CLIENT_ID } else { s.client_id }
                 let rc = start_renew_native(RenewRequest {
                 base_url: LOGIN_BASE_URL
@@ -557,7 +579,7 @@ pub fn AuthController.trigger_refresh(mut c: AuthController) -> u64 needs { MacN
     }
     if c.session is .Some(s) {
         if !s.refresh_token.is_empty() && !s.tenant_id.is_empty() {
-            let inc_msg = if s.messaging_token.is_empty() { 0i32 } else { 1i32 }
+            let inc_msg = 1i32
             let cid = if s.client_id.is_empty() { TEAMS_CLIENT_ID } else { s.client_id }
             let rc = start_renew_native(RenewRequest {
                 base_url: LOGIN_BASE_URL
@@ -598,9 +620,34 @@ pub fn AuthController.sign_out(mut c: AuthController) needs { MacNative } {
     c.status_detail = "Session cleared from Keychain"
 }
 
-priv fn write_line(msg: str) needs { std.sys.Stdio } {
+pub fn write_line(msg: str) needs { std.sys.Stdio } {
     let b = std.bytes.of_str("${msg}\n")
     try { std.sys.Stdio.write_out(b)? } catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("stdout write failed") }
+}
+
+pub fn refresh_session_blocking(curr: TeamsSession) -> Option<TeamsSession> needs { MacNative } {
+    if curr.refresh_token.is_empty() || curr.tenant_id.is_empty() {
+        return .None
+    }
+    let cid = if curr.client_id.is_empty() { TEAMS_CLIENT_ID } else { curr.client_id.clone() }
+    let rc = start_renew_native(RenewRequest {
+        base_url: LOGIN_BASE_URL
+        tenant_id: curr.tenant_id.clone()
+        client_id: cid
+        refresh_token: curr.refresh_token.clone()
+        include_messaging: 1i32
+    })
+    if rc != 0i32 && rc != 1i32 { return .None }
+    let rbuf = zero_buf(IO_BUF_CAP)
+    let poll_res = 0i64
+    for _i in 0..150u64 {
+        MacNative.pump_runloop_ms(100u32)
+        poll_res = MacNative.renew_poll(mut rbuf, IO_BUF_CAP)
+        if poll_res != 0 { break }
+    }
+    if poll_res <= 0 { return .None }
+    let .Some(rtext) = decode_buf_utf8(rbuf, poll_res) else { return .None }
+    apply_renew_json(curr, rtext)
 }
 
 pub fn run_e2e_renew(mock_base_url: str, expect_fail: bool) -> u8 needs { MacNative, std.sys.Stdio } {
@@ -888,7 +935,7 @@ pub fn run_live_verify() -> u8 needs { MacNative, std.sys.Stdio } {
     let renew_err = ""
     if !curr.refresh_token.is_empty() && !curr.tenant_id.is_empty() {
         renew_attempted = true
-        let inc_msg = if curr.messaging_token.is_empty() { 0i32 } else { 1i32 }
+        let inc_msg = 1i32
         let cid = if curr.client_id.is_empty() { TEAMS_CLIENT_ID } else { curr.client_id.clone() }
         let rc = start_renew_native(RenewRequest {
             base_url: LOGIN_BASE_URL
