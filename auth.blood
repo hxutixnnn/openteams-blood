@@ -45,6 +45,7 @@ pub extern service MacNative {
     fn notify_post(title: std.ffi.CStr, body: std.ffi.CStr, thread_id: std.ffi.CStr, identifier: std.ffi.CStr, sound: i32) = "ot_notify_post"
     fn open_url(url: std.ffi.CStr) -> i32 = "ot_open_url"
     fn clipboard_copy(text: std.ffi.CStr) -> i32 = "ot_clipboard_copy"
+    fn pick_file(@ptr mut out_buf: [u8], out_cap: u64) -> i64 = "ot_pick_file"
 }
 
 pub fn new_uuid() -> str needs { MacNative } {

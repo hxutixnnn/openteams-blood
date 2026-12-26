@@ -42,6 +42,9 @@ pub struct Message {
     pub delivery_state: u8 = 0
     pub pinned: bool = false
     pub saved: bool = false
+    pub importance: u8 = 0
+    pub urgent_acked: bool = false
+    pub attachments: Vec<str> = Vec.with_capacity<str>(0)
     pub likes: u64
     pub liked_by_me: bool
     pub reactions: Vec<ReactionEntry> = Vec.with_capacity<ReactionEntry>(0)
@@ -93,6 +96,9 @@ pub struct RawMessage {
     pub from_me: bool
     pub edited: bool = false
     pub deleted: bool = false
+    pub importance: u8 = 0
+    pub urgent_acked: bool = false
+    pub attachments: Vec<str> = Vec.with_capacity<str>(0)
     pub likes: u64
     pub liked_by_me: bool
     pub reactions: Vec<ReactionEntry> = Vec.with_capacity<ReactionEntry>(0)
@@ -101,6 +107,7 @@ pub struct RawMessage {
 pub struct HtmlResult {
     pub text: str
     pub reply_parent_id: str
+    pub has_image: bool = false
 }
 
 pub fn url_encode(s: str) -> str {
@@ -372,6 +379,7 @@ priv fn collapse_ws(s: str) -> str {
 
 pub fn parse_html_content(html: str) -> HtmlResult {
     let reply_parent_id = ""
+    let has_image = false
     let out = Vec.with_capacity<u8>(html.len())
     let i: u64 = 0
     let quote_depth: u64 = 0
@@ -392,7 +400,9 @@ pub fn parse_html_content(html: str) -> HtmlResult {
                 } else if tag.starts_with("/blockquote") {
                     if quote_depth > 0 { quote_depth -= 1 }
                 } else if quote_depth == 0 {
-                    if tag.starts_with("br") || tag.starts_with("/p") || tag.starts_with("/div") {
+                    if tag.starts_with("img") {
+                        has_image = true
+                    } else if tag.starts_with("br") || tag.starts_with("/p") || tag.starts_with("/div") {
                         out.push(32u8)
                     }
                 }
@@ -407,7 +417,7 @@ pub fn parse_html_content(html: str) -> HtmlResult {
     }
     let stripped = try { std.text.from_utf8_slice(out)? } catch { std.Malformed { .. } => html.clone() }
     let decoded = push_decoded_entities(stripped)
-    HtmlResult { text: collapse_ws(decoded), reply_parent_id: reply_parent_id }
+    HtmlResult { text: collapse_ws(decoded), reply_parent_id: reply_parent_id, has_image: has_image }
 }
 
 priv fn is_deleted_props(props_opt: Option<std.json.Cursor>) -> bool {
@@ -476,7 +486,55 @@ priv fn is_supported_reaction(key: str) -> bool {
 priv struct ReactionStats {
     likes: u64 = 0
     liked_by_me: bool = false
+    urgent_acked: bool = false
     entries: Vec<ReactionEntry> = Vec.with_capacity<ReactionEntry>(0)
+}
+
+priv fn extract_importance(props_opt: Option<std.json.Cursor>) -> u8 {
+    let .Some(props) = props_opt else { return 0u8 }
+    try {
+        let imp = props.str_or("importance", "")?
+        if imp == "urgent" { return 2u8 }
+        if imp == "high" { return 1u8 }
+        if props.opt_u64("importance")? is .Some(n) {
+            if n == 3u64 { return 2u8 }
+            if n == 2u64 { return 1u8 }
+        }
+        0u8
+    } catch {
+        std.json.Bad { .. } => 0u8
+    }
+}
+
+priv fn extract_attachments(props_opt: Option<std.json.Cursor>, has_image: bool) -> Vec<str> {
+    let out = Vec.with_capacity<str>(2)
+    if has_image {
+        out.push("Image")
+    }
+    let .Some(props) = props_opt else { return out }
+    let parsed_ok = try {
+        let .Some(ffield) = props.opt_field("files")? else { return out }
+        let fcur = match ffield.kind()? {
+            .Str => std.json.Cursor.new(std.bytes.of_str(ffield.as_str()?))
+            .Array => ffield
+            _ => return out
+        }
+        loop {
+            let .Some(item) = fcur.next_elem()? else { break }
+            let name = item.str_or("fileName", "")?
+            if name.is_empty() {
+                name = item.str_or("title", "")?
+            }
+            if !name.is_empty() {
+                out.push("File: ${name}")
+            }
+        }
+        true
+    } catch {
+        std.json.Bad { .. } => false
+    }
+    let _ = parsed_ok
+    out
 }
 
 priv fn add_reaction_entry(mut entries: Vec<ReactionEntry>, key: str, count: u64, by_me: bool) {
@@ -504,7 +562,20 @@ priv fn extract_reactions(props_opt: Option<std.json.Cursor>, own_account_id: st
         loop {
             let .Some(entry) = ecur.next_elem()? else { break }
             let rkey = entry.str_or("key", "")?
-            if rkey == "acks" { continue }
+            if rkey == "acks" {
+                if !own_account_id.is_empty() && entry.opt_field("users")? is .Some(ack_users_ref) {
+                    let ack_users = ack_users_ref
+                    loop {
+                        let .Some(u) = ack_users.next_elem()? else { break }
+                        let mri = u.str_or("mri", "")?
+                        let uid = if mri.is_empty() { u.str_or("id", "")? } else { mri }
+                        if uid.contains(own_account_id) {
+                            stats.urgent_acked = true
+                        }
+                    }
+                }
+                continue
+            }
             let key = if rkey.is_empty() { "like" } else { rkey }
             let count: u64 = 0
             let by_me = false
@@ -699,8 +770,12 @@ pub fn parse_messages_json(text: str, own_account_id: str) -> Vec<RawMessage> {
             }
             let deleted = is_deleted_props(props_opt)
             let edited = !deleted && is_edited_props(props_opt)
+            let importance = if deleted { 0u8 } else { extract_importance(props_opt) }
+            let attachments = if deleted { Vec.with_capacity<str>(0) } else { extract_attachments(props_opt, parsed_html.has_image) }
             let body = if deleted {
                 "This message has been deleted"
+            } else if parsed_html.text.is_empty() && !attachments.is_empty() {
+                "[Attachment]"
             } else {
                 parsed_html.text
             }
@@ -729,6 +804,9 @@ pub fn parse_messages_json(text: str, own_account_id: str) -> Vec<RawMessage> {
                 from_me: from_me
                 edited: edited
                 deleted: deleted
+                importance: importance
+                urgent_acked: rstats.urgent_acked
+                attachments: move attachments
                 likes: rstats.likes
                 liked_by_me: rstats.liked_by_me
                 reactions: move rstats.entries
@@ -808,6 +886,9 @@ pub fn project_threads(raw: Vec<RawMessage>) -> Vec<Message> {
                 edited: raw[idx].edited
                 deleted: raw[idx].deleted
                 delivery_state: 0u8
+                importance: raw[idx].importance
+                urgent_acked: raw[idx].urgent_acked
+                attachments: raw[idx].attachments.clone()
                 likes: raw[idx].likes
                 liked_by_me: raw[idx].liked_by_me
                 reactions: raw[idx].reactions.clone()

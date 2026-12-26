@@ -192,7 +192,7 @@ int64_t ot_now_unix_ms(void) {
     return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
 }
 
-#define OT_HTTP_SLOTS 16
+#define OT_HTTP_SLOTS 20
 
 static NSObject *ot_http_lock(void) {
     static NSObject *lockObj = nil;
@@ -203,7 +203,7 @@ static NSObject *ot_http_lock(void) {
     return lockObj;
 }
 
-static int32_t g_http_state[OT_HTTP_SLOTS] = {-2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2};
+static int32_t g_http_state[OT_HTTP_SLOTS] = {-2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2};
 static int32_t g_http_status[OT_HTTP_SLOTS] = {0};
 static NSData *g_http_data[OT_HTTP_SLOTS] = {nil};
 static NSString *g_http_location[OT_HTTP_SLOTS] = {nil};
@@ -240,6 +240,19 @@ int32_t ot_http_async_start(
             if (extra_hdr_val && extra_hdr_val[0] != '\0') {
                 [req setValue:[NSString stringWithUTF8String:extra_hdr_val] forHTTPHeaderField:@"ms-cv"];
             }
+        } else if (extra_hdr_name && strcmp(extra_hdr_name, "x-ms-teams-ams-create") == 0) {
+            [req setValue:@"True" forHTTPHeaderField:@"X-MS-Migration"];
+            [req setValue:@"False" forHTTPHeaderField:@"X-Ms-Test-User"];
+            [req setValue:@"Inline" forHTTPHeaderField:@"x-ams-post-sharing-mode"];
+        } else if (extra_hdr_name && strcmp(extra_hdr_name, "x-ms-teams-ams-upload") == 0) {
+            [req setValue:@"True" forHTTPHeaderField:@"X-MS-Migration"];
+            [req setValue:@"False" forHTTPHeaderField:@"X-Ms-Test-User"];
+        } else if (extra_hdr_name && strcmp(extra_hdr_name, "x-ms-teams-translate") == 0) {
+            [req setValue:@"true" forHTTPHeaderField:@"x-ms-use-acs-translation"];
+            [req setValue:@"xx" forHTTPHeaderField:@"x-ms-knownLanguages"];
+            if (extra_hdr_val && extra_hdr_val[0] != '\0') {
+                [req setValue:[NSString stringWithUTF8String:extra_hdr_val] forHTTPHeaderField:@"x-ms-request-id"];
+            }
         } else if (extra_hdr_name && extra_hdr_name[0] != '\0' && extra_hdr_val && extra_hdr_val[0] != '\0') {
             NSString *k = [NSString stringWithUTF8String:extra_hdr_name];
             NSString *v = [NSString stringWithUTF8String:extra_hdr_val];
@@ -247,7 +260,10 @@ int32_t ot_http_async_start(
         }
         if (body && body_len > 0) {
             req.HTTPBody = [NSData dataWithBytes:body length:(NSUInteger)body_len];
-            [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+            NSString *ct = (extra_hdr_name && strcmp(extra_hdr_name, "x-ms-teams-ams-upload") == 0)
+                ? @"application/octet-stream"
+                : @"application/json";
+            [req setValue:ct forHTTPHeaderField:@"Content-Type"];
         }
         uint64_t myGen = 0;
         @synchronized (ot_http_lock()) {
@@ -1244,4 +1260,28 @@ int32_t ot_clipboard_copy(const char *text) {
         BOOL ok = [pb setString:str forType:NSPasteboardTypeString];
         return ok ? 0 : -1;
     }
+}
+
+int64_t ot_pick_file(uint8_t *out_buf, uint64_t out_cap) {
+    if (!out_buf || out_cap == 0) return -1;
+    __block int64_t result = 0;
+    dispatch_block_t block = ^{
+        @autoreleasepool {
+            if (!NSApp) return;
+            NSOpenPanel *panel = [NSOpenPanel openPanel];
+            panel.canChooseFiles = YES;
+            panel.canChooseDirectories = NO;
+            panel.allowsMultipleSelection = NO;
+            if ([panel runModal] == NSModalResponseOK && panel.URL && panel.URL.path) {
+                NSData *data = [panel.URL.path dataUsingEncoding:NSUTF8StringEncoding];
+                result = data ? ot_copy_data(data, out_buf, out_cap) : -1;
+            }
+        }
+    };
+    if ([NSThread isMainThread]) {
+        block();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), block);
+    }
+    return result;
 }

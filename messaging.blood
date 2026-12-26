@@ -25,6 +25,7 @@ pub struct WriteJob {
     pub remote_msg_id: str = ""
     pub client_msg_id: str = ""
     pub text: str = ""
+    pub importance: str = ""
     pub reaction_key: str = ""
     pub parent_remote_id: str = ""
     pub parent_sender: str = ""
@@ -235,6 +236,7 @@ pub struct RootMessageArgs {
     pub client_id: str
     pub text: str
     pub iso_now: str
+    pub importance: str = ""
 }
 
 pub fn build_root_message_body(sess: openteams_blood.auth.TeamsSession, args: RootMessageArgs) -> str {
@@ -245,7 +247,8 @@ pub fn build_root_message_body(sess: openteams_blood.auth.TeamsSession, args: Ro
     let dname = json_escape(sess.display_name)
     let snd = json_escape(sender)
     let ts = json_escape(args.iso_now)
-    "{\"id\":\"-1\",\"type\":\"Message\",\"conversationid\":\"${cid}\",\"conversationLink\":\"blah/${cid}\",\"from\":\"${snd}\",\"fromUserId\":\"${snd}\",\"composetime\":\"${ts}\",\"originalarrivaltime\":\"${ts}\",\"content\":\"${body}\",\"messagetype\":\"Text\",\"contenttype\":\"Text\",\"imdisplayname\":\"${dname}\",\"clientmessageid\":\"${cmid}\",\"callId\":\"\",\"state\":0,\"version\":\"0\",\"amsreferences\":[],\"properties\":{\"importance\":\"\",\"links\":\"[]\",\"mentions\":\"[]\",\"onbehalfof\":null,\"files\":\"[]\",\"formatVariant\":\"TEAMS\"}}"
+    let imp = json_escape(args.importance)
+    "{\"id\":\"-1\",\"type\":\"Message\",\"conversationid\":\"${cid}\",\"conversationLink\":\"blah/${cid}\",\"from\":\"${snd}\",\"fromUserId\":\"${snd}\",\"composetime\":\"${ts}\",\"originalarrivaltime\":\"${ts}\",\"content\":\"${body}\",\"messagetype\":\"Text\",\"contenttype\":\"Text\",\"imdisplayname\":\"${dname}\",\"clientmessageid\":\"${cmid}\",\"callId\":\"\",\"state\":0,\"version\":\"0\",\"amsreferences\":[],\"properties\":{\"importance\":\"${imp}\",\"links\":\"[]\",\"mentions\":\"[]\",\"onbehalfof\":null,\"files\":\"[]\",\"formatVariant\":\"TEAMS\"}}"
 }
 
 pub fn build_reply_message_body(sess: openteams_blood.auth.TeamsSession, chat_id: str, client_id: str, text: str, parent: ReplyTarget, iso_now: str) -> str {
@@ -376,6 +379,7 @@ priv fn build_write_call(sess: openteams_blood.auth.TeamsSession, job: WriteJob,
                 client_id: job.client_msg_id.clone()
                 text: job.text.clone()
                 iso_now: iso_now.clone()
+                importance: job.importance.clone()
             })
             .Some(HttpWriteCall { method: "POST", url: "${conv_url}/messages", bearer: sess.messaging_token.clone(), body: body })
         }
