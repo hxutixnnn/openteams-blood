@@ -1,0 +1,281 @@
+namespace openteams_blood.search
+
+const SLOT_SEARCH: i32 = 7
+
+pub struct SearchHit {
+    pub chat: str
+    pub id: str
+    pub sender: str
+    pub title: str
+    pub preview: str
+}
+
+pub struct PersonHit {
+    pub id: str
+    pub name: str
+    pub email: str
+}
+
+pub struct Filters {
+    pub from_id: str = ""
+    pub hasattachment: bool = false
+    pub mentions: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum SearchOp {
+    Idle
+    Messages
+    People
+    Directory
+    CreateChat
+}
+
+pub struct SearchSync {
+    pub substrate_base: str = "https://substrate.office.com"
+    pub pending: SearchOp = .Idle
+    pub messages: Vec<SearchHit> = Vec.with_capacity<SearchHit>(0)
+    pub people: Vec<PersonHit> = Vec.with_capacity<PersonHit>(0)
+    pub chat_id: str = ""
+    pub status: i32 = 0
+    pub ok: bool = false
+    pub needs_reauth: bool = false
+    account: str = ""
+}
+
+priv fn begin(mut s: SearchSync, op: SearchOp, url: str, token: str, body: str) -> bool needs { openteams_blood.auth.MacNative } {
+    if s.pending != .Idle || body.is_empty() || !openteams_blood.channels.start_request(SLOT_SEARCH, url, token, body) { return false }
+    s.pending = op
+    s.needs_reauth = false
+    s.ok = false
+    s.status = 0
+    s.chat_id = ""
+    true
+}
+
+priv fn expression(term: str, filters: Filters, account: str) -> str {
+    let q = ""
+    if filters.hasattachment { q.push("hasattachment:yes AND ") }
+    if filters.mentions {
+        let oid = account.replace("-", "")
+        q.push("mentions:${oid} AND ")
+    }
+    q.push("NOT (isClientSoftDeleted:TRUE) ")
+    if !filters.from_id.is_empty() {
+        let id = filters.from_id.replace("8:orgid:", "")
+        q.push("(Extension_SkypeSpaces_ConversationPost_Extension_FromSkypeInternalId_String:8:orgid:${id}) AND ")
+    }
+    q.push(term)
+    q
+}
+
+priv fn query_body(term: str, query: str, people: bool) -> str {
+    let kind = if people { "People" } else { "Message" }
+    let tab = if people { "People" } else { "Messages" }
+    let fields = if people {
+        r#""contentSources":["Exchange"],"fields":["DisplayName","EmailAddresses","MRI","UserPrincipalName"],"filter":{"And":[{"Or":[{"Term":{"Flags":"NonHidden"}}]}]}"#
+    } else {
+        r#""contentSources":["Teams"],"fields":["Extension_SkypeSpaces_ConversationPost_Extension_FromSkypeInternalId_String","Extension_SkypeSpaces_ConversationPost_Extension_ThreadType_String","Extension_SkypeSpaces_ConversationPost_Extension_SkypeGroupId_String","Extension_SkypeSpaces_ConversationPost_Extension_ParentMessageId_String"],"propertySet":"Optimized","topResultsCount":8"#
+    }
+    let body = "{\"entityRequests\":[{${fields},\"entityType\":\"${kind}\",\"from\":0,\"size\":25,"
+    body.push("\"query\":{\"queryString\":${std.json.encode(query)},\"displayQueryString\":${std.json.encode(term)}}}],")
+    body.push("\"scenario\":{\"Name\":\"powerbar\",\"Dimensions\":[{\"DimensionName\":\"QueryType\",\"DimensionValue\":\"${tab}\"},")
+    body.push(r#"{"DimensionName":"FormFactor","DimensionValue":"general.web.reactSearch"}]}}"#)
+    body
+}
+
+pub fn SearchSync.start_messages(mut s: SearchSync, sess: openteams_blood.auth.TeamsSession, term: str, filters: Filters) -> bool needs { openteams_blood.auth.MacNative } {
+    let body = query_body(term, expression(term, filters, sess.account_id), false)
+    let url = "${s.substrate_base}/searchservice/api/v2/query"
+    begin(mut s, .Messages, url, sess.search_token, body)
+}
+
+pub fn SearchSync.start_people(mut s: SearchSync, sess: openteams_blood.auth.TeamsSession, term: str) -> bool needs { openteams_blood.auth.MacNative } {
+    let url = "${s.substrate_base}/searchservice/api/v2/query"
+    begin(mut s, .People, url, sess.search_token, query_body(term, term, true))
+}
+
+pub fn SearchSync.start_directory(mut s: SearchSync, sess: openteams_blood.auth.TeamsSession, term: str) -> bool needs { openteams_blood.auth.MacNative } {
+    if sess.directory_base.is_empty() { return false }
+    let url = "${sess.directory_base}/beta/users/searchV2?includeDLs=true&enableGuest=true&includeBots=true&includeEDUsers=true&skypeTeamsInfo=true&source=newChat"
+    if !begin(mut s, .Directory, url, sess.directory_token, term) { return false }
+    s.account = sess.account_id.clone()
+    true
+}
+
+pub fn SearchSync.start_create_chat(mut s: SearchSync, sess: openteams_blood.auth.TeamsSession, recipients: Vec<PersonHit>) -> bool needs { openteams_blood.auth.MacNative } {
+    if sess.messaging_base.is_empty() || sess.account_id.is_empty() || recipients.len() == 0 { return false }
+    let own = "8:orgid:${sess.account_id}"
+    let body = "{\"members\":[{\"id\":${std.json.encode(own)},\"role\":\"Admin\"}"
+    for i in 0..recipients.len() {
+        let id = recipients[i].id
+        if id.is_empty() || id == own { return false }
+        for j in 0..i {
+            if recipients[j].id == id { return false }
+        }
+        body.push(",{\"id\":${std.json.encode(id)},\"role\":\"Admin\"}")
+    }
+    body.push(r#"],"properties":{"threadType":"chat","chatFilesIndexId":2"#)
+    if recipients.len() == 1 { body.push(r#","fixedRoster":true,"uniquerosterthread":true"#) }
+    body.push("}}")
+    begin(mut s, .CreateChat, "${sess.messaging_base}/v1/threads", sess.messaging_token, body)
+}
+
+priv fn read_directory(root: std.json.Cursor, account: str) -> Vec<PersonHit> fails { std.json.Bad } {
+    let users = root.field("value")?
+    let people = Vec.with_capacity<PersonHit>(8)
+    loop {
+        let .Some(user) = users.next_elem()? else { break }
+        if user.opt_bool("accountEnabled")? is .Some(enabled) {
+            if !enabled { continue }
+        }
+        let id = user.str_or("mri", "")?
+        if id.is_empty() {
+            let oid = user.str_or("objectId", "")?
+            id = "8:orgid:${oid}"
+        }
+        if !id.starts_with("8:orgid:") || id.len() <= 8 || id == "8:orgid:${account}" { continue }
+        let seen = false
+        for i in 0..people.len() {
+            if people[i].id == id { seen = true }
+        }
+        if seen { continue }
+        let email = user.str_or("email", "")?
+        if email.is_empty() { email = user.str_or("userPrincipalName", "")? }
+        let name = user.str_or("displayName", "")?.trim()
+        if name.is_empty() { name = email.clone() }
+        if !name.is_empty() { people.push(PersonHit { id: move id, name: move name, email: move email }) }
+    }
+    people
+}
+
+priv fn sender_name(src: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    let .Some(sender) = src.opt_field(key)? else { return "" }
+    let .Some(addr) = sender.opt_field("EmailAddress")? else { return "" }
+    addr.str_or("Name", "")?
+}
+
+priv fn read_hit(src: std.json.Cursor) -> Option<SearchHit> fails { std.json.Bad } {
+    let chat = src.str_or("ClientThreadId", "")?
+    if chat.is_empty() { chat = src.str_or("ClientConversationId", "")? }
+    if chat.is_empty() || chat.contains("/") || chat.contains("\\") { return .None }
+    let .Some(mid) = src.opt_field("InternetMessageId")? else { return .None }
+    let id = match mid.kind()? {
+        .Str => mid.as_str()?
+        _ => std.text.show(mid.as_u64()?)
+    }
+    if id.is_empty() { return .None }
+    for i in 0..id.len() {
+        if id.byte(i) < 48u8 || id.byte(i) > 57u8 { return .None }
+    }
+    let sender = sender_name(src, "Sender")?
+    if sender.is_empty() { sender = sender_name(src, "From")? }
+    let title = src.str_or("ConversationTopic", "")?
+    if title.is_empty() { title = sender.clone() }
+    let preview = openteams_blood.teams.parse_html_content(src.str_or("Preview", "")?).text
+    .Some(SearchHit { chat: move chat, id: move id, sender: move sender, title: move title, preview: move preview })
+}
+
+priv fn read_person(src: std.json.Cursor) -> Option<PersonHit> fails { std.json.Bad } {
+    let id = src.str_or("MRI", "")?
+    let name = src.str_or("DisplayName", "")?
+    if id.is_empty() || name.is_empty() { return .None }
+    let email = src.str_or("UserPrincipalName", "")?
+    if src.opt_field("EmailAddresses")? is .Some(array) {
+        let addresses = array
+        if addresses.next_elem()? is .Some(addr) {
+            if addr.kind()? == .Str { email = addr.as_str()? }
+        }
+    }
+    .Some(PersonHit { id: move id, name: move name, email: move email })
+}
+
+priv fn parse_search(mut s: SearchSync, op: SearchOp, text: str) -> bool fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(text)
+    let root = std.json.Cursor.new(bytes)
+    if op == .CreateChat {
+        s.chat_id = root.str_or("id", "")?
+        return !s.chat_id.is_empty()
+    }
+    if op == .Directory {
+        s.people = read_directory(root, s.account)?
+        return true
+    }
+    let entities = root.field("EntitySets")?
+    let messages = Vec.with_capacity<SearchHit>(16)
+    let people = Vec.with_capacity<PersonHit>(16)
+    loop {
+        let .Some(entity) = entities.next_elem()? else { return false }
+        let kind = entity.str_or("EntityType", "")?
+        if op == .People && kind != "People" { continue }
+        if op == .Messages && kind != "Message" && kind != "Conversation" { continue }
+        let sets = entity.field("ResultSets")?
+        loop {
+            let .Some(set) = sets.next_elem()? else { break }
+            if set.opt_field("Error")? is .Some(err) {
+                if err.kind()? != .Null { return false }
+            }
+            let rows = set.field("Results")?
+            loop {
+                let .Some(row) = rows.next_elem()? else { break }
+                let .Some(src) = row.opt_field("Source")? else { continue }
+                if op == .People {
+                    let .Some(person) = read_person(src)? else { continue }
+                    people.push(move person)
+                } else {
+                    let .Some(hit) = read_hit(src)? else { continue }
+                    messages.push(move hit)
+                }
+            }
+        }
+        break
+    }
+    if op == .People { s.people = move people } else { s.messages = move messages }
+    true
+}
+
+pub fn SearchSync.poll(mut s: SearchSync) -> bool needs { openteams_blood.auth.MacNative } {
+    let op = s.pending
+    if op == .Idle { return false }
+    let .Some(response) = openteams_blood.channels.poll_request(SLOT_SEARCH) else { return false }
+    s.pending = .Idle
+    s.status = response.status
+    s.needs_reauth = response.status == 401i32
+    let ok = try { !response.body.is_empty() && parse_search(mut s, op, response.body)? } catch { std.json.Bad { .. } => false }
+    s.ok = ok
+    true
+}
+
+priv fn finish(mut s: SearchSync) -> bool needs { openteams_blood.auth.MacNative } {
+    for _i in 0..900u64 {
+        if s.poll() { return s.ok }
+        openteams_blood.auth.MacNative.sleep_ms(25u32)
+    }
+    false
+}
+
+pub fn run_e2e_search(mock_base_url: str) -> u8 needs { openteams_blood.auth.MacNative, std.sys.Stdio } {
+    let sess = openteams_blood.auth.TeamsSession {
+        account_id: "me-id"
+        search_token: "mock-search"
+        directory_token: "mock-directory"
+        messaging_token: "mock-messaging"
+        directory_base: mock_base_url.clone()
+        messaging_base: mock_base_url.clone()
+    }
+    let s = SearchSync { substrate_base: mock_base_url.clone() }
+    let filters = Filters { from_id: "8:orgid:ada", hasattachment: true, mentions: true }
+    if !s.start_messages(sess, "my \"plan\"", filters) || s.start_people(sess, "busy") || !finish(mut s) || s.messages.len() != 1 { return 1u8 }
+    let hit = s.messages[0]
+    if hit.id != "123" || hit.chat != "chat-1" || hit.title != "Tools" || hit.sender != "Ada" || hit.preview != "Plan" { return 2u8 }
+    if !s.start_people(sess, "Ada") || !finish(mut s) || s.people.len() != 1 { return 3u8 }
+    if s.people[0].id != "8:orgid:ada" || s.people[0].name != "Ada" || s.people[0].email != "ada@example.org" { return 4u8 }
+    if !s.start_directory(sess, "Ada") || !finish(mut s) || s.people.len() != 1 { return 5u8 }
+    let recipients = s.people.clone()
+    if recipients[0].id != "8:orgid:ada" || recipients[0].email != "ada@example.org" || recipients[0].name != "Ada Lovelace" { return 6u8 }
+    if !s.start_create_chat(sess, recipients) || !finish(mut s) || s.chat_id != "new-thread" { return 7u8 }
+    if !s.start_messages(sess, "expired", Filters {}) || finish(mut s) || !s.needs_reauth { return 8u8 }
+    if !s.start_people(sess, "failed") || finish(mut s) || s.needs_reauth || s.status != 200i32 { return 9u8 }
+    openteams_blood.auth.write_line("search ok")
+    0u8
+}

@@ -1,0 +1,314 @@
+namespace openteams_blood.channels
+
+const SLOT_TEAMS: i32 = 4
+const SLOT_CHANNELS: i32 = 5
+const SLOT_CHANNEL_POSTS: i32 = 6
+
+pub struct TeamEntry {
+    pub id: str
+    pub name: str
+}
+
+pub struct ChannelEntry {
+    pub team_id: str
+    pub team_name: str
+    pub id: str
+    pub name: str
+}
+
+pub fn channels_to_rooms(chans: Vec<ChannelEntry>) -> Vec<openteams_blood.teams.Room> {
+    let rooms = Vec.with_capacity<openteams_blood.teams.Room>(chans.len())
+    for i in 0..chans.len() {
+        let c = chans[i]
+        let key = "ch|${c.team_id}|${c.id}"
+        rooms.push(openteams_blood.teams.Room {
+            id: i + 1
+            remote_id: key.clone()
+            kind: .Channel
+            title: "#${c.name}"
+            initials: openteams_blood.teams.initials_for(c.name)
+            topic: "${c.team_name} · Channel"
+            avatar_rgb: openteams_blood.teams.avatar_rgb_for(key)
+            unread: 0
+            messages: Vec.with_capacity<openteams_blood.teams.Message>(0)
+        })
+    }
+    rooms
+}
+
+pub fn start_request(slot: i32, url: str, token: str, body: str) -> bool needs { openteams_blood.auth.MacNative } {
+    if token.is_empty() { return false }
+    let bytes = std.bytes.of_str(body)
+    let method = if body.is_empty() { "GET" } else { "POST" }
+    let rc = -1i32
+    provide { std.mem.Arena } {
+        rc = try {
+            let m = std.ffi.CStr.from_str(method)?
+            let u = std.ffi.CStr.from_str(url)?
+            let b = std.ffi.CStr.from_str(token)?
+            let empty = std.ffi.CStr.from_str("")?
+            openteams_blood.auth.MacNative.http_async_start(slot, m, u, b, empty, empty, bytes, bytes.len())
+        } catch {
+            std.Malformed { .. } => -1i32
+        }
+    }
+    rc == 0i32
+}
+
+pub struct Response {
+    pub status: i32
+    pub body: str = ""
+}
+
+pub fn poll_request(slot: i32) -> Option<Response> needs { openteams_blood.auth.MacNative } {
+    let state = openteams_blood.auth.MacNative.http_async_state(slot)
+    if state == 0i32 { return .None }
+    let status = openteams_blood.auth.MacNative.http_async_http_status(slot)
+    let size = openteams_blood.auth.MacNative.http_async_len(slot)
+    let ok = state == 1i32 && status >= 200i32 && status < 300i32 && size <= 4194304u64
+    let cap = if ok { size + 1u64 } else { 1u64 }
+    let buf = openteams_blood.auth.zero_buf(cap)
+    let n = openteams_blood.auth.MacNative.http_async_take(slot, mut buf, cap)
+    if ok && n > 0 {
+        if openteams_blood.auth.decode_buf_utf8(buf, n) is .Some(text) {
+            return .Some(Response { status: status, body: move text })
+        }
+    }
+    .Some(Response { status: status })
+}
+
+@derive(Copy, Eq)
+pub enum GraphOp {
+    Idle
+    Teams
+    Channels
+    Posts
+    CreatePost
+    CreateReply
+}
+
+pub struct ChannelSync {
+    pub graph_base: str = "https://graph.microsoft.com/beta"
+    pub pending: GraphOp = .Idle
+    pub teams: Vec<TeamEntry> = Vec.with_capacity<TeamEntry>(0)
+    pub channels: Vec<ChannelEntry> = Vec.with_capacity<ChannelEntry>(0)
+    pub posts: Vec<openteams_blood.teams.Message> = Vec.with_capacity<openteams_blood.teams.Message>(0)
+    pub created_id: str = ""
+    pub status: i32 = 0
+    pub ok: bool = false
+    pub needs_reauth: bool = false
+    team_id: str = ""
+    team_name: str = ""
+    account: str = ""
+}
+
+priv fn slot_for(op: GraphOp) -> i32 {
+    if op == .Teams { return SLOT_TEAMS }
+    if op == .Channels { return SLOT_CHANNELS }
+    SLOT_CHANNEL_POSTS
+}
+
+priv fn begin(mut s: ChannelSync, sess: openteams_blood.auth.TeamsSession, op: GraphOp, path: str, body: str) -> bool needs { openteams_blood.auth.MacNative } {
+    if s.pending != .Idle || !start_request(slot_for(op), "${s.graph_base}${path}", sess.graph_token, body) { return false }
+    s.pending = op
+    s.account = sess.account_id.clone()
+    s.status = 0
+    s.ok = false
+    s.needs_reauth = false
+    s.created_id = ""
+    true
+}
+
+pub fn ChannelSync.start_fetch_teams(mut s: ChannelSync, sess: openteams_blood.auth.TeamsSession) -> bool needs { openteams_blood.auth.MacNative } {
+    begin(mut s, sess, .Teams, "/me/joinedTeams", "")
+}
+
+pub fn ChannelSync.start_fetch_channels(mut s: ChannelSync, sess: openteams_blood.auth.TeamsSession, team: TeamEntry) -> bool needs { openteams_blood.auth.MacNative } {
+    if !begin(mut s, sess, .Channels, "/teams/${openteams_blood.teams.url_encode(team.id)}/channels", "") { return false }
+    s.team_id = team.id.clone()
+    s.team_name = team.name.clone()
+    true
+}
+
+priv fn messages_path(c: ChannelEntry) -> str {
+    "/teams/${openteams_blood.teams.url_encode(c.team_id)}/channels/${openteams_blood.teams.url_encode(c.id)}/messages"
+}
+
+pub fn ChannelSync.start_fetch_posts(mut s: ChannelSync, sess: openteams_blood.auth.TeamsSession, c: ChannelEntry) -> bool needs { openteams_blood.auth.MacNative } {
+    begin(mut s, sess, .Posts, "${messages_path(c)}?$$expand=replies", "")
+}
+
+priv fn post_body(html: str, subject: str) -> str {
+    let extra = if subject.is_empty() { "" } else { ",\"subject\":${std.json.encode(subject)}" }
+    "{\"body\":{\"contentType\":\"html\",\"content\":${std.json.encode(html)}}${extra}}"
+}
+
+pub fn ChannelSync.start_create_post(mut s: ChannelSync, sess: openteams_blood.auth.TeamsSession, c: ChannelEntry, html: str, subject: str) -> bool needs { openteams_blood.auth.MacNative } {
+    begin(mut s, sess, .CreatePost, messages_path(c), post_body(html, subject))
+}
+
+pub fn ChannelSync.start_create_reply(mut s: ChannelSync, sess: openteams_blood.auth.TeamsSession, c: ChannelEntry, parent: str, html: str) -> bool needs { openteams_blood.auth.MacNative } {
+    begin(mut s, sess, .CreateReply, "${messages_path(c)}/${openteams_blood.teams.url_encode(parent)}/replies", post_body(html, ""))
+}
+
+priv fn read_entry(item: std.json.Cursor, id: u64, account: str) -> openteams_blood.teams.Reply fails { std.json.Bad } {
+    let sender = "Unknown"
+    let sender_id = ""
+    if item.opt_field("from")? is .Some(author) {
+        if author.kind()? == .Object {
+            if author.opt_field("user")? is .Some(user) {
+                if user.kind()? == .Object {
+                    sender_id = user.str_or("id", "")?
+                    sender = user.str_or("displayName", "")?
+                    if sender.is_empty() { sender = sender_id.clone() }
+                }
+            }
+        }
+    }
+    let ms = openteams_blood.teams.parse_arrival_ms(item.str_or("createdDateTime", "")?)
+    let text = ""
+    if item.opt_field("body")? is .Some(body) {
+        if body.kind()? == .Object {
+            text = openteams_blood.teams.parse_html_content(body.str_or("content", "")?).text
+        }
+    }
+    let subject = item.str_or("subject", "")?
+    openteams_blood.teams.Reply {
+        id: id
+        remote_id: item.str_or("id", "")?
+        sender: sender.clone()
+        initials: openteams_blood.teams.initials_for(sender)
+        time: openteams_blood.teams.format_time_label(ms)
+        arrival_ms: ms
+        body: if subject.is_empty() { text.clone() } else { "${subject}\n${text}" }
+        from_me: !account.is_empty() && account == sender_id
+    }
+}
+
+priv fn read_posts(items: std.json.Cursor, account: str) -> Vec<openteams_blood.teams.Message> fails { std.json.Bad } {
+    let posts = Vec.with_capacity<openteams_blood.teams.Message>(16)
+    let rows = items
+    let id = 1u64
+    loop {
+        let .Some(item) = rows.next_elem()? else { break }
+        let p = read_entry(item, id, account)?
+        if p.remote_id.is_empty() { continue }
+        id += 1
+        let replies = Vec.with_capacity<openteams_blood.teams.Reply>(0)
+        if item.opt_field("replies")? is .Some(array) {
+            let children = array
+            loop {
+                let .Some(child) = children.next_elem()? else { break }
+                let reply = read_entry(child, id, account)?
+                if reply.remote_id.is_empty() { continue }
+                replies.push(move reply)
+                id += 1
+            }
+        }
+        posts.push(openteams_blood.teams.Message {
+            id: p.id
+            remote_id: p.remote_id.clone()
+            sender: p.sender.clone()
+            initials: p.initials.clone()
+            time: p.time.clone()
+            arrival_ms: p.arrival_ms
+            body: p.body.clone()
+            from_me: p.from_me
+            likes: 0
+            liked_by_me: false
+            replies: move replies
+        })
+    }
+    posts
+}
+
+priv fn parse_graph(mut s: ChannelSync, op: GraphOp, text: str) -> bool fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(text)
+    let root = std.json.Cursor.new(bytes)
+    if op == .CreatePost || op == .CreateReply {
+        s.created_id = root.str_or("id", "")?
+        return !s.created_id.is_empty()
+    }
+    let items = root.field("value")?
+    if op == .Posts {
+        s.posts = read_posts(items, s.account)?
+        return true
+    }
+    let teams = Vec.with_capacity<TeamEntry>(8)
+    let channels = Vec.with_capacity<ChannelEntry>(8)
+    loop {
+        let .Some(item) = items.next_elem()? else { break }
+        let id = item.str_or("id", "")?
+        let name = item.str_or("displayName", "")?
+        if id.is_empty() || name.is_empty() { continue }
+        if op == .Teams {
+            teams.push(TeamEntry { id: move id, name: move name })
+        } else {
+            channels.push(ChannelEntry { team_id: s.team_id.clone(), team_name: s.team_name.clone(), id: move id, name: move name })
+        }
+    }
+    if op == .Teams { s.teams = move teams } else { s.channels = move channels }
+    true
+}
+
+pub fn ChannelSync.poll(mut s: ChannelSync) -> bool needs { openteams_blood.auth.MacNative } {
+    let op = s.pending
+    if op == .Idle { return false }
+    let .Some(response) = poll_request(slot_for(op)) else { return false }
+    s.pending = .Idle
+    s.status = response.status
+    s.needs_reauth = response.status == 401i32
+    let ok = try { !response.body.is_empty() && parse_graph(mut s, op, response.body)? } catch { std.json.Bad { .. } => false }
+    s.ok = ok
+    true
+}
+
+priv fn finish(mut s: ChannelSync) -> bool needs { openteams_blood.auth.MacNative } {
+    for _i in 0..900u64 {
+        if s.poll() { return s.ok }
+        openteams_blood.auth.MacNative.sleep_ms(25u32)
+    }
+    false
+}
+
+pub fn run_live_channels_verify() -> u8 needs { openteams_blood.auth.MacNative, std.sys.Stdio } {
+    let .Some(sess) = openteams_blood.auth.keychain_load() else { return 1u8 }
+    let s = ChannelSync {}
+    if !s.start_fetch_teams(sess) || !finish(mut s) { return 2u8 }
+    let count = 0u64
+    let posts = 0u64
+    for i in 0..s.teams.len() {
+        let team = s.teams[i].clone()
+        if !s.start_fetch_channels(sess, team) || !finish(mut s) { return 3u8 }
+        if count == 0 && s.channels.len() > 0 {
+            let channel = s.channels[0].clone()
+            if !s.start_fetch_posts(sess, channel) || !finish(mut s) { return 4u8 }
+            posts = s.posts.len()
+        }
+        count += s.channels.len()
+    }
+    openteams_blood.auth.write_line("{\"teams\":${s.teams.len()},\"channels\":${count},\"first_channel_posts\":${posts}}")
+    0u8
+}
+
+pub fn run_e2e_channels(mock_base_url: str) -> u8 needs { openteams_blood.auth.MacNative, std.sys.Stdio } {
+    let sess = openteams_blood.auth.TeamsSession { account_id: "me", graph_token: "mock-graph" }
+    let s = ChannelSync { graph_base: mock_base_url.clone() }
+    if !s.start_fetch_teams(sess) || !finish(mut s) || s.teams.len() != 1 { return 1u8 }
+    let team = s.teams[0].clone()
+    if !s.start_fetch_channels(sess, team) || !finish(mut s) || s.channels.len() != 1 { return 2u8 }
+    let rooms = channels_to_rooms(s.channels)
+    if rooms.len() != 1 || rooms[0].kind != .Channel || rooms[0].remote_id != "ch|team 1|19:dev@thread" || rooms[0].title != "#Dev" || rooms[0].topic != "Tools · Channel" { return 3u8 }
+    let channel = s.channels[0].clone()
+    if !s.start_fetch_posts(sess, channel) || !finish(mut s) || s.posts.len() != 1 { return 4u8 }
+    let p = s.posts[0]
+    if p.remote_id != "101" || p.sender != "Ada" || p.from_me || p.body != "Plan\nHello" || p.replies.len() != 2 || p.arrival_ms != 1704067200000i64 || p.time.is_empty() { return 5u8 }
+    if p.replies[1].sender != "fallback" || p.replies[1].body != "More" { return 6u8 }
+    let r = p.replies[0]
+    if !r.from_me || r.remote_id != "102" || r.body != "Yes" || r.sender != "Me" || r.arrival_ms <= p.arrival_ms { return 6u8 }
+    if !s.start_create_post(sess, channel, "<p>Hi</p>", "New \"plan\"") || !finish(mut s) || s.created_id != "103" { return 7u8 }
+    if !s.start_create_reply(sess, channel, "103", "<p>Done</p>") || !finish(mut s) || s.created_id != "104" { return 8u8 }
+    if !s.start_fetch_teams(sess) || finish(mut s) || !s.needs_reauth { return 9u8 }
+    openteams_blood.auth.write_line("channels ok")
+    0u8
+}

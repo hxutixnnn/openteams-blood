@@ -744,6 +744,15 @@ pub fn main() -> u8 {
         if args.len() >= 3 && args[0] == "--e2e-visible-close" {
             return auth.run_e2e_visible_signin(args[1], args[2], true)
         }
+        if args.len() >= 1 && args[0] == "--verify-live-channels" {
+            return channels.run_live_channels_verify()
+        }
+        if args.len() >= 2 && args[0] == "--e2e-channels" {
+            return channels.run_e2e_channels(args[1])
+        }
+        if args.len() >= 2 && args[0] == "--e2e-search" {
+            return search.run_e2e_search(args[1])
+        }
         let state = seed_state()
         let start_live = false
         for i in 0..args.len() {
