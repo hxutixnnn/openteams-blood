@@ -78,6 +78,22 @@ enum Msg {
     TranslateMsg(u64)
     ToggleReminder(u64)
     ExtrasTick
+    PeopleTick
+    WorkspaceTick
+    SetWorkLocation(people.WorkLocation)
+    ClearWorkLocation
+    TogglePeoplePanel
+    ViewPersonProfile(str)
+    InviteEmailChange(ui.FieldChange)
+    InviteGuest
+    ToggleMeetingsPanel
+    MeetingSubjectChange(ui.FieldChange)
+    CreateMeeting
+    ToggleTabsPanel
+    TabAppChange(ui.FieldChange)
+    AddChatTab
+    DeleteChatTab(str)
+    CopyText(str)
 }
 
 struct State {
@@ -132,6 +148,22 @@ struct State {
     pending_image_name: str = ""
     pending_extras_room: Option<u64> = .None
     pending_extras_msg_id: Option<u64> = .None
+    people_sync: people.PeopleSync = people.PeopleSync {}
+    ws_sync: workspace.WorkspaceSync = workspace.WorkspaceSync {}
+    work_location: Option<people.WorkLocation> = .None
+    people_panel_open: bool = false
+    contacts_list: Vec<people.Person> = Vec.with_capacity<people.Person>(0)
+    selected_profile: Option<people.Person> = .None
+    invite_email_field: ui.TextField = ui.TextField {}
+    last_invitation: Option<workspace.Invitation> = .None
+    meetings_panel_open: bool = false
+    meeting_subject_field: ui.TextField = ui.TextField {}
+    last_meeting: Option<workspace.Meeting> = .None
+    calendar_events: Vec<workspace.CalendarEvent> = Vec.with_capacity<workspace.CalendarEvent>(0)
+    tabs_panel_open: bool = false
+    chat_tabs: Vec<workspace.ChatTab> = Vec.with_capacity<workspace.ChatTab>(0)
+    tab_app_field: ui.TextField = ui.TextField {}
+    pending_delete_tab_id: str = ""
     chan_teams: Vec<channels.TeamEntry> = Vec.with_capacity<channels.TeamEntry>(0)
     chan_team_cursor: u64 = 0
     loaded_channels: Vec<channels.ChannelEntry> = Vec.with_capacity<channels.ChannelEntry>(0)
@@ -641,6 +673,27 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
             ui.kit.button(mut v, "sched_btn", "Later", sc_btn, .Dark, .ToggleSchedulePanel)
         }
 
+        v.row("side_tools_2", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+            let ppl_btn = ui.kit.ButtonStyle {
+                kind: if s.people_panel_open { .Primary } else { .Ghost }
+                size: .Sm
+                radius: 6.0
+            }
+            ui.kit.button(mut v, "people_btn", "People", ppl_btn, .Dark, .TogglePeoplePanel)
+            let mt_btn = ui.kit.ButtonStyle {
+                kind: if s.meetings_panel_open { .Primary } else { .Ghost }
+                size: .Sm
+                radius: 6.0
+            }
+            ui.kit.button(mut v, "meet_btn", "Meet", mt_btn, .Dark, .ToggleMeetingsPanel)
+            let tb_btn = ui.kit.ButtonStyle {
+                kind: if s.tabs_panel_open { .Primary } else { .Ghost }
+                size: .Sm
+                radius: 6.0
+            }
+            ui.kit.button(mut v, "tabs_btn", "Tabs", tb_btn, .Dark, .ToggleTabsPanel)
+        }
+
         ui.kit.field(mut v, "search_field", "Filter rooms", s.search, .Dark) { move ch => .SearchChange(move ch) }
         v.row("filter_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
             let seg_w = if unread_total > 0 { 154.0 } else { 240.0 }
@@ -765,6 +818,216 @@ fn draw_status_panel(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
             }
             let save_st = ui.kit.ButtonStyle { kind: .Primary, size: .Sm, radius: 6.0 }
             ui.kit.button(mut v, "stp_save", "Save", save_st, .Dark, .SaveOwnStatusNote)
+        }
+        v.row("stp_loc_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            v.text("stp_loc_lbl", "Work:", sub_font)
+            let off_st = ui.kit.ButtonStyle { kind: if s.work_location == .Some(.Office) { .Primary } else { .Secondary }, size: .Sm, radius: 6.0 }
+            ui.kit.button(mut v, "stp_loc_off", "Office", off_st, .Dark, .SetWorkLocation(.Office))
+            let rem_st = ui.kit.ButtonStyle { kind: if s.work_location == .Some(.Remote) { .Primary } else { .Secondary }, size: .Sm, radius: 6.0 }
+            ui.kit.button(mut v, "stp_loc_rem", "Remote", rem_st, .Dark, .SetWorkLocation(.Remote))
+            let to_st = ui.kit.ButtonStyle { kind: if s.work_location == .Some(.TimeOff) { .Primary } else { .Secondary }, size: .Sm, radius: 6.0 }
+            ui.kit.button(mut v, "stp_loc_to", "Time Off", to_st, .Dark, .SetWorkLocation(.TimeOff))
+            let clr_st = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }
+            ui.kit.button(mut v, "stp_loc_clr", "Clear", clr_st, .Dark, .ClearWorkLocation)
+        }
+    }
+}
+
+fn draw_people_panel(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+    let panel_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x1D2030, 1.0))
+        pad: ui.Insets.all(12.0)
+        border_w: 1.0
+        border: .Some(t.accent)
+    })
+    let row_st = v.style(ui.Style {
+        radius: 6.0
+        corners: .Squircle
+        bg: .Some(t.surface)
+        hover_bg: .Some(ui.Color.from_rgb(0x2B2F4A, 1.0))
+        pad: ui.Insets.all(8.0)
+    })
+    let label_font = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+    let sub_font = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.muted) })
+
+    v.col("people_panel", ui.Box { gap: 8.0, style: panel_st }) { mut v =>
+        v.row("ppl_hdr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.text("ppl_title", "People & Guests", label_font)
+            v.space()
+            let close_st = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }
+            ui.kit.button(mut v, "ppl_close", "Close", close_st, .Dark, .TogglePeoplePanel)
+        }
+        if s.selected_profile is .Some(prof) {
+            v.col("ppl_prof", ui.Box { gap: 2.0, style: row_st }) { mut v =>
+                v.text("ppl_pn", prof.display_name, label_font)
+                if !prof.email.is_empty() {
+                    v.text("ppl_pe", prof.email, sub_font)
+                }
+                let meta = ""
+                if !prof.job_title.is_empty() { meta = prof.job_title.clone() }
+                if !prof.department.is_empty() { meta = if meta.is_empty() { prof.department.clone() } else { "${meta} · ${prof.department}" } }
+                if !prof.company.is_empty() { meta = if meta.is_empty() { prof.company.clone() } else { "${meta} · ${prof.company}" } }
+                if !prof.office.is_empty() { meta = if meta.is_empty() { prof.office.clone() } else { "${meta} · ${prof.office}" } }
+                if !meta.is_empty() {
+                    v.text("ppl_pm", meta, sub_font)
+                }
+                if !prof.phones.is_empty() {
+                    v.text("ppl_pp", prof.phones[0], sub_font)
+                }
+            }
+        }
+        let max_c = if s.contacts_list.len() > 6u64 { 6u64 } else { s.contacts_list.len() }
+        if max_c == 0u64 {
+            v.text("ppl_empty", "No contacts loaded.", sub_font)
+        }
+        for i in 0..max_c {
+            let c = s.contacts_list[i]
+            v.row("ppl_c_${i}", ui.Box { align: .Center, gap: 8.0, style: row_st }) { mut v =>
+                v.on_click(.ViewPersonProfile(c.id.clone()))
+                v.col("ppl_cc_${i}", ui.Box { gap: 2.0 }) { mut v =>
+                    v.text("ppl_cn_${i}", c.display_name, label_font)
+                    let desc = if !c.job_title.is_empty() && !c.email.is_empty() { "${c.email} · ${c.job_title}" } else if !c.email.is_empty() { c.email.clone() } else { c.job_title.clone() }
+                    if !desc.is_empty() {
+                        v.text("ppl_ce_${i}", desc, sub_font)
+                    }
+                }
+                v.space()
+            }
+        }
+        v.row("ppl_inv_row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.col("ppl_inv_w", ui.Box { w: .Fill }) { mut v =>
+                v.key(ui.KeyIn.Enter, ui.Mods {}, .InviteGuest)
+                ui.kit.field(mut v, "ppl_inv_field", "Invite guest email", s.invite_email_field, .Dark) { move ch => .InviteEmailChange(move ch) }
+            }
+            let inv_st = ui.kit.ButtonStyle { kind: .Primary, size: .Sm, radius: 6.0 }
+            ui.kit.button(mut v, "ppl_inv_btn", "Invite", inv_st, .Dark, .InviteGuest)
+        }
+        if s.last_invitation is .Some(inv) {
+            v.row("ppl_inv_res", ui.Box { align: .Center, gap: 6.0, style: row_st }) { mut v =>
+                v.text("ppl_inv_lbl", "Invited ${inv.email}", sub_font)
+                v.space()
+                let act_st = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
+                ui.kit.button(mut v, "ppl_inv_cp", "Copy", act_st, .Dark, .CopyText(inv.redeem_url.clone()))
+                ui.kit.button(mut v, "ppl_inv_op", "Open", act_st, .Dark, .OpenMsgUrl(inv.redeem_url.clone()))
+            }
+        }
+    }
+}
+
+fn draw_meetings_panel(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+    let panel_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x1D2030, 1.0))
+        pad: ui.Insets.all(12.0)
+        border_w: 1.0
+        border: .Some(t.accent)
+    })
+    let row_st = v.style(ui.Style {
+        radius: 6.0
+        corners: .Squircle
+        bg: .Some(t.surface)
+        pad: ui.Insets.all(8.0)
+    })
+    let label_font = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+    let sub_font = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.muted) })
+
+    v.col("meetings_panel", ui.Box { gap: 8.0, style: panel_st }) { mut v =>
+        v.row("mt_hdr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.text("mt_title", "Meetings & Calendar", label_font)
+            v.space()
+            let close_st = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }
+            ui.kit.button(mut v, "mt_close", "Close", close_st, .Dark, .ToggleMeetingsPanel)
+        }
+        v.row("mt_new_row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.col("mt_sub_w", ui.Box { w: .Fill }) { mut v =>
+                v.key(ui.KeyIn.Enter, ui.Mods {}, .CreateMeeting)
+                ui.kit.field(mut v, "mt_sub_field", "Meeting subject", s.meeting_subject_field, .Dark) { move ch => .MeetingSubjectChange(move ch) }
+            }
+            let cr_st = ui.kit.ButtonStyle { kind: .Primary, size: .Sm, radius: 6.0 }
+            ui.kit.button(mut v, "mt_create_btn", "Create 30m", cr_st, .Dark, .CreateMeeting)
+        }
+        if s.last_meeting is .Some(mt) {
+            v.row("mt_last_row", ui.Box { align: .Center, gap: 6.0, style: row_st }) { mut v =>
+                v.text("mt_last_lbl", mt.subject, label_font)
+                v.space()
+                let act_st = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
+                ui.kit.button(mut v, "mt_last_join", "Join", act_st, .Dark, .OpenMsgUrl(mt.join_web_url.clone()))
+                ui.kit.button(mut v, "mt_last_cp", "Copy", act_st, .Dark, .CopyText(mt.join_web_url.clone()))
+            }
+        }
+        let max_e = if s.calendar_events.len() > 6u64 { 6u64 } else { s.calendar_events.len() }
+        if max_e == 0u64 {
+            v.text("mt_empty", "No upcoming events.", sub_font)
+        }
+        for i in 0..max_e {
+            let ev = s.calendar_events[i]
+            v.row("mt_ev_${i}", ui.Box { align: .Center, gap: 8.0, style: row_st }) { mut v =>
+                v.col("mt_ec_${i}", ui.Box { gap: 2.0 }) { mut v =>
+                    v.text("mt_es_${i}", ev.subject, label_font)
+                    if !ev.start.date_time.is_empty() {
+                        v.text("mt_et_${i}", ev.start.date_time, sub_font)
+                    }
+                }
+                v.space()
+                if !ev.join_url.is_empty() {
+                    let j_st = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
+                    ui.kit.button(mut v, "mt_ej_${i}", "Join", j_st, .Dark, .OpenMsgUrl(ev.join_url.clone()))
+                }
+            }
+        }
+    }
+}
+
+fn draw_tabs_panel(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+    let panel_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x1D2030, 1.0))
+        pad: ui.Insets.all(12.0)
+        border_w: 1.0
+        border: .Some(t.accent)
+    })
+    let row_st = v.style(ui.Style {
+        radius: 6.0
+        corners: .Squircle
+        bg: .Some(t.surface)
+        pad: ui.Insets.all(8.0)
+    })
+    let label_font = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+    let sub_font = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.muted) })
+
+    v.col("tabs_panel", ui.Box { gap: 8.0, style: panel_st }) { mut v =>
+        v.row("tb_hdr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.text("tb_title", "Chat Tabs", label_font)
+            v.space()
+            let close_st = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }
+            ui.kit.button(mut v, "tb_close", "Close", close_st, .Dark, .ToggleTabsPanel)
+        }
+        v.row("tb_add_row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.col("tb_app_w", ui.Box { w: .Fill }) { mut v =>
+                v.key(ui.KeyIn.Enter, ui.Mods {}, .AddChatTab)
+                ui.kit.field(mut v, "tb_app_field", "Teams app ID", s.tab_app_field, .Dark) { move ch => .TabAppChange(move ch) }
+            }
+            let add_st = ui.kit.ButtonStyle { kind: .Primary, size: .Sm, radius: 6.0 }
+            ui.kit.button(mut v, "tb_add_btn", "Add tab", add_st, .Dark, .AddChatTab)
+        }
+        if s.chat_tabs.is_empty() {
+            v.text("tb_empty", "No chat tabs.", sub_font)
+        }
+        for i in 0..s.chat_tabs.len() {
+            let tab = s.chat_tabs[i]
+            v.row("tb_r_${i}", ui.Box { align: .Center, gap: 8.0, style: row_st }) { mut v =>
+                v.col("tb_c_${i}", ui.Box { gap: 2.0 }) { mut v =>
+                    v.text("tb_n_${i}", tab.display_name, label_font)
+                    if !tab.app_name.is_empty() {
+                        v.text("tb_a_${i}", tab.app_name, sub_font)
+                    }
+                }
+                v.space()
+                if !tab.web_url.is_empty() {
+                    let op_st = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
+                    ui.kit.button(mut v, "tb_op_${i}", "Open", op_st, .Dark, .OpenMsgUrl(tab.web_url.clone()))
+                }
+                let del_st = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }
+                ui.kit.button(mut v, "tb_del_${i}", "Remove", del_st, .Dark, .DeleteChatTab(tab.id.clone()))
+            }
         }
     }
 }
@@ -1044,6 +1307,18 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
 
         if s.manage_panel_open {
             draw_manage_panel(s, mut v, t)
+        }
+
+        if s.people_panel_open {
+            draw_people_panel(s, mut v, t)
+        }
+
+        if s.meetings_panel_open {
+            draw_meetings_panel(s, mut v, t)
+        }
+
+        if s.tabs_panel_open {
+            draw_tabs_panel(s, mut v, t)
         }
 
         if s.forward_msg_id.is_some() {
@@ -1473,6 +1748,20 @@ fn schedule_media(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
 fn schedule_extras(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
     if ms > 0 {
         cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .ExtrasTick)
+    }
+    move cmds
+}
+
+fn schedule_people(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+    if ms > 0 {
+        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .PeopleTick)
+    }
+    move cmds
+}
+
+fn schedule_workspace(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+    if ms > 0 {
+        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .WorkspaceTick)
     }
     move cmds
 }
@@ -2287,6 +2576,13 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             s.status_panel_open = !s.status_panel_open
             if s.status_panel_open {
                 s.status_note_field.set(s.own_status_note.clone())
+                if s.auth_ctrl.tier == .Live {
+                    if s.auth_ctrl.session is .Some(sess) {
+                        if s.people_sync.start_get_location(sess) {
+                            return schedule_people(move cmds, 150u64)
+                        }
+                    }
+                }
             }
         }
         .SetOwnAvailability(avail) => {
@@ -3046,6 +3342,314 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 return schedule_extras(move cmds, 150u64)
             }
         }
+        .SetWorkLocation(loc) => {
+            s.work_location = .Some(loc)
+            if s.auth_ctrl.tier == .Live {
+                if s.auth_ctrl.session is .Some(sess) {
+                    if s.people_sync.start_set_location(sess, loc) {
+                        return schedule_people(move cmds, 150u64)
+                    }
+                }
+                return move cmds
+            }
+            s.status_banner = "Work location updated"
+        }
+        .ClearWorkLocation => {
+            s.work_location = .None
+            if s.auth_ctrl.tier == .Live {
+                if s.auth_ctrl.session is .Some(sess) {
+                    if s.people_sync.start_clear_location(sess) {
+                        return schedule_people(move cmds, 150u64)
+                    }
+                }
+                return move cmds
+            }
+            s.status_banner = "Work location cleared"
+        }
+        .TogglePeoplePanel => {
+            s.people_panel_open = !s.people_panel_open
+            if s.people_panel_open {
+                if s.auth_ctrl.tier == .Live {
+                    if s.auth_ctrl.session is .Some(sess) {
+                        if s.people_sync.start_contacts(sess) {
+                            return schedule_people(move cmds, 150u64)
+                        }
+                    }
+                } else if s.contacts_list.is_empty() {
+                    let seed = Vec.with_capacity<people.Person>(2)
+                    let ph1 = Vec.with_capacity<str>(1)
+                    ph1.push("+1 555-0101")
+                    seed.push(people.Person {
+                        id: "p-linh"
+                        display_name: "Linh Tran"
+                        email: "linh@example.local"
+                        phones: move ph1
+                        job_title: "Staff Engineer"
+                        department: "Core"
+                        company: "OpenTeams"
+                        office: "HCMC"
+                    })
+                    let ph2 = Vec.with_capacity<str>(1)
+                    ph2.push("+1 555-0102")
+                    seed.push(people.Person {
+                        id: "p-minh"
+                        display_name: "Minh Pham"
+                        email: "minh@example.local"
+                        phones: move ph2
+                        job_title: "Product Designer"
+                        department: "Design"
+                        company: "OpenTeams"
+                        office: "Remote"
+                    })
+                    s.contacts_list = move seed
+                }
+            }
+        }
+        .ViewPersonProfile(pid) => {
+            if s.auth_ctrl.tier == .Live {
+                if s.auth_ctrl.session is .Some(sess) {
+                    if s.people_sync.start_profile(sess, pid) {
+                        return schedule_people(move cmds, 150u64)
+                    }
+                }
+                return move cmds
+            }
+            for i in 0..s.contacts_list.len() {
+                if s.contacts_list[i].id == pid {
+                    s.selected_profile = .Some(s.contacts_list[i].clone())
+                    break
+                }
+            }
+        }
+        .InviteEmailChange(ch) => {
+            let _ = s.invite_email_field.apply_change(ch)
+        }
+        .InviteGuest => {
+            let email = s.invite_email_field.value.trim()
+            if email.is_empty() { return move cmds }
+            if s.auth_ctrl.tier == .Live {
+                if s.auth_ctrl.session is .Some(sess) {
+                    if s.ws_sync.start_invite_guest(sess, email) {
+                        return schedule_workspace(move cmds, 150u64)
+                    }
+                }
+                return move cmds
+            }
+            if email.contains("@") {
+                s.last_invitation = .Some(workspace.Invitation {
+                    id: "inv-synth-${s.seq}"
+                    email: email
+                    redeem_url: "https://teams.microsoft.com/invite/sample"
+                })
+                s.seq += 1
+                s.invite_email_field.set("")
+                s.status_banner = "Guest invitation created"
+            } else {
+                s.status_banner = "Enter a valid email"
+            }
+        }
+        .ToggleMeetingsPanel => {
+            s.meetings_panel_open = !s.meetings_panel_open
+            if s.meetings_panel_open {
+                if s.auth_ctrl.tier == .Live {
+                    if s.auth_ctrl.session is .Some(sess) {
+                        if s.ws_sync.start_list_events(sess) {
+                            return schedule_workspace(move cmds, 150u64)
+                        }
+                    }
+                } else if s.calendar_events.is_empty() {
+                    let evs = Vec.with_capacity<workspace.CalendarEvent>(1)
+                    evs.push(workspace.CalendarEvent {
+                        id: "ev-synth-1"
+                        subject: "Design Sync"
+                        start: workspace.EventTime { date_time: "2026-12-26T15:00:00", time_zone: "UTC" }
+                        end: workspace.EventTime { date_time: "2026-12-26T15:30:00", time_zone: "UTC" }
+                        join_url: "https://teams.microsoft.com/l/meetup-join/sample"
+                    })
+                    s.calendar_events = move evs
+                }
+            }
+        }
+        .MeetingSubjectChange(ch) => {
+            let _ = s.meeting_subject_field.apply_change(ch)
+        }
+        .CreateMeeting => {
+            let raw = s.meeting_subject_field.value.trim()
+            let subject = if raw.is_empty() { "Quick Sync" } else { raw }
+            if s.auth_ctrl.tier == .Live {
+                if s.auth_ctrl.session is .Some(sess) {
+                    let now_ms = auth.MacNative.now_unix_ms()
+                    if s.ws_sync.start_create_meeting(sess, subject, now_ms, 30i64) {
+                        return schedule_workspace(move cmds, 150u64)
+                    }
+                }
+                return move cmds
+            }
+            s.last_meeting = .Some(workspace.Meeting {
+                id: "mt-synth-${s.seq}"
+                subject: subject
+                join_web_url: "https://teams.microsoft.com/l/meetup-join/sample"
+            })
+            s.seq += 1
+            s.meeting_subject_field.set("")
+            s.status_banner = "Meeting created"
+        }
+        .ToggleTabsPanel => {
+            s.tabs_panel_open = !s.tabs_panel_open
+            if s.tabs_panel_open {
+                if s.auth_ctrl.tier == .Live && s.selected_room < s.rooms.len() {
+                    let rid = s.rooms[s.selected_room].remote_id.clone()
+                    if rid.starts_with("19:") {
+                        if s.auth_ctrl.session is .Some(sess) {
+                            if s.ws_sync.start_list_tabs(sess, rid) {
+                                return schedule_workspace(move cmds, 150u64)
+                            }
+                        }
+                    }
+                } else if s.chat_tabs.is_empty() {
+                    let tabs = Vec.with_capacity<workspace.ChatTab>(1)
+                    tabs.push(workspace.ChatTab {
+                        id: "tab-synth-1"
+                        display_name: "Architecture Notes"
+                        web_url: "https://teams.microsoft.com/l/chat/19%3Aroom/conversations"
+                        app_name: "Notes"
+                    })
+                    s.chat_tabs = move tabs
+                }
+            }
+        }
+        .TabAppChange(ch) => {
+            let _ = s.tab_app_field.apply_change(ch)
+        }
+        .AddChatTab => {
+            let app_id = s.tab_app_field.value.trim()
+            if app_id.is_empty() { return move cmds }
+            if s.auth_ctrl.tier == .Live && s.selected_room < s.rooms.len() {
+                let rid = s.rooms[s.selected_room].remote_id.clone()
+                if rid.starts_with("19:") {
+                    if s.auth_ctrl.session is .Some(sess) {
+                        if s.ws_sync.start_add_tab(sess, rid, app_id) {
+                            return schedule_workspace(move cmds, 150u64)
+                        }
+                    }
+                }
+                return move cmds
+            }
+            s.chat_tabs.push(workspace.ChatTab {
+                id: "tab-synth-${s.seq}"
+                display_name: app_id.clone()
+                web_url: ""
+                app_name: app_id
+            })
+            s.seq += 1
+            s.tab_app_field.set("")
+            s.status_banner = "Tab added"
+        }
+        .DeleteChatTab(tab_id) => {
+            if s.auth_ctrl.tier == .Live && s.selected_room < s.rooms.len() {
+                let rid = s.rooms[s.selected_room].remote_id.clone()
+                if rid.starts_with("19:") {
+                    if s.auth_ctrl.session is .Some(sess) {
+                        s.pending_delete_tab_id = tab_id.clone()
+                        if s.ws_sync.start_delete_tab(sess, rid, tab_id) {
+                            return schedule_workspace(move cmds, 150u64)
+                        }
+                        s.pending_delete_tab_id = ""
+                    }
+                }
+                return move cmds
+            }
+            let kept = Vec.with_capacity<workspace.ChatTab>(s.chat_tabs.len())
+            for i in 0..s.chat_tabs.len() {
+                if s.chat_tabs[i].id != tab_id {
+                    kept.push(s.chat_tabs[i].clone())
+                }
+            }
+            s.chat_tabs = move kept
+            s.status_banner = "Tab removed"
+        }
+        .CopyText(txt) => {
+            if !txt.is_empty() && copy_to_clipboard(txt) {
+                s.status_banner = "Copied to clipboard"
+            }
+        }
+        .PeopleTick => {
+            let prev_op = s.people_sync.pending
+            if s.people_sync.poll() {
+                if s.people_sync.needs_reauth {
+                    let ms = s.auth_ctrl.trigger_refresh()
+                    return schedule_tick(move cmds, ms)
+                }
+                if s.people_sync.ok {
+                    if prev_op == .Contacts {
+                        s.contacts_list = s.people_sync.contacts.clone()
+                    } else if prev_op == .Profile {
+                        s.selected_profile = s.people_sync.profile.clone()
+                    } else if prev_op == .GetLocation {
+                        s.work_location = s.people_sync.location.kind
+                    } else if prev_op == .ClearLocation {
+                        s.work_location = .None
+                        s.status_banner = "Work location cleared"
+                    } else {
+                        s.work_location = s.people_sync.location.kind
+                        s.status_banner = "Work location updated"
+                    }
+                } else {
+                    s.status_banner = "People request failed (${s.people_sync.status})"
+                }
+            }
+            if s.people_sync.pending != .Idle {
+                return schedule_people(move cmds, 150u64)
+            }
+        }
+        .WorkspaceTick => {
+            let prev_op = s.ws_sync.pending
+            if s.ws_sync.poll() {
+                if s.ws_sync.needs_reauth {
+                    s.pending_delete_tab_id = ""
+                    let ms = s.auth_ctrl.trigger_refresh()
+                    return schedule_tick(move cmds, ms)
+                }
+                if s.ws_sync.ok {
+                    if prev_op == .CreateMeeting {
+                        s.last_meeting = s.ws_sync.meeting.clone()
+                        s.meeting_subject_field.set("")
+                        s.status_banner = "Meeting created"
+                    } else if prev_op == .ListEvents {
+                        s.calendar_events = s.ws_sync.events.clone()
+                    } else if prev_op == .InviteGuest {
+                        s.last_invitation = s.ws_sync.invitation.clone()
+                        s.invite_email_field.set("")
+                        s.status_banner = "Guest invitation created"
+                    } else if prev_op == .ListTabs {
+                        s.chat_tabs = s.ws_sync.tabs.clone()
+                    } else if prev_op == .AddTab {
+                        if s.ws_sync.added_tab is .Some(tab) {
+                            s.chat_tabs.push(tab.clone())
+                        }
+                        s.tab_app_field.set("")
+                        s.status_banner = "Tab added"
+                    } else if prev_op == .DeleteTab {
+                        let target_id = s.pending_delete_tab_id.clone()
+                        s.pending_delete_tab_id = ""
+                        let kept = Vec.with_capacity<workspace.ChatTab>(s.chat_tabs.len())
+                        for i in 0..s.chat_tabs.len() {
+                            if s.chat_tabs[i].id != target_id {
+                                kept.push(s.chat_tabs[i].clone())
+                            }
+                        }
+                        s.chat_tabs = move kept
+                        s.status_banner = "Tab removed"
+                    }
+                } else {
+                    s.pending_delete_tab_id = ""
+                    s.status_banner = "Workspace request failed (${s.ws_sync.status})"
+                }
+            }
+            if s.ws_sync.pending != .Idle {
+                return schedule_workspace(move cmds, 150u64)
+            }
+        }
         .EscapeKey => {
             if s.editing_msg_id.is_some() {
                 s.editing_msg_id = .None
@@ -3057,6 +3661,12 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 s.schedule_panel_open = false
             } else if s.manage_panel_open {
                 s.manage_panel_open = false
+            } else if s.people_panel_open {
+                s.people_panel_open = false
+            } else if s.meetings_panel_open {
+                s.meetings_panel_open = false
+            } else if s.tabs_panel_open {
+                s.tabs_panel_open = false
             } else if s.emoji_bar_open {
                 s.emoji_bar_open = false
             } else if s.expanded_reactions_msg_id.is_some() {
@@ -3378,6 +3988,12 @@ pub fn main() -> u8 {
         }
         if args.len() >= 2 && args[0] == "--e2e-extras" {
             return extras.run_e2e_extras(args[1])
+        }
+        if args.len() >= 2 && args[0] == "--e2e-people" {
+            return people.run_e2e_people(args[1])
+        }
+        if args.len() >= 2 && args[0] == "--e2e-workspace" {
+            return workspace.run_e2e_workspace(args[1])
         }
         let state = seed_state()
         let start_live = false

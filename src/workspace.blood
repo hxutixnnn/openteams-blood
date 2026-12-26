@@ -1,0 +1,279 @@
+namespace openteams_blood.workspace
+
+const SLOT_WORKSPACE: i32 = 17
+
+pub struct Meeting {
+    pub id: str
+    pub subject: str
+    pub join_web_url: str
+}
+
+pub struct EventTime {
+    pub date_time: str = ""
+    pub time_zone: str = ""
+}
+
+pub struct CalendarEvent {
+    pub id: str
+    pub subject: str
+    pub start: EventTime
+    pub end: EventTime
+    pub join_url: str
+}
+
+pub struct Invitation {
+    pub id: str
+    pub email: str
+    pub redeem_url: str
+}
+
+pub struct ChatTab {
+    pub id: str
+    pub display_name: str
+    pub web_url: str
+    pub app_name: str
+}
+
+@derive(Copy, Eq)
+pub enum Operation {
+    Idle
+    CreateMeeting
+    ListEvents
+    InviteGuest
+    ListTabs
+    AddTab
+    DeleteTab
+}
+
+pub struct WorkspaceSync {
+    pub graph_base: str = "https://graph.microsoft.com/v1.0"
+    pub pending: Operation = .Idle
+    pub status: i32 = 0
+    pub ok: bool = false
+    pub needs_reauth: bool = false
+    pub meeting: Option<Meeting> = .None
+    pub events: Vec<CalendarEvent> = Vec.with_capacity<CalendarEvent>(0)
+    pub invitation: Option<Invitation> = .None
+    pub tabs: Vec<ChatTab> = Vec.with_capacity<ChatTab>(0)
+    pub added_tab: Option<ChatTab> = .None
+    fallback: str = ""
+}
+
+priv fn begin(mut s: WorkspaceSync, sess: openteams_blood.auth.TeamsSession, op: Operation, method: str, path: str, body: str) -> bool needs { openteams_blood.auth.MacNative } {
+    if s.pending != .Idle || s.graph_base.is_empty() { return false }
+    if !openteams_blood.actions.start_http(SLOT_WORKSPACE, method, "${s.graph_base}${path}", sess.graph_token, false, body) { return false }
+    s.pending = op
+    s.status = 0
+    s.needs_reauth = false
+    s.ok = false
+    s.meeting = .None
+    s.events = Vec.with_capacity<CalendarEvent>(0)
+    s.invitation = .None
+    s.tabs = Vec.with_capacity<ChatTab>(0)
+    s.added_tab = .None
+    s.fallback = ""
+    true
+}
+
+priv fn has_control(text: str) -> bool {
+    for i in 0..text.len() {
+        if text.byte(i) < 32u8 || text.byte(i) == 127u8 { return true }
+    }
+    false
+}
+
+pub fn WorkspaceSync.start_create_meeting(mut s: WorkspaceSync, sess: openteams_blood.auth.TeamsSession, subject: str, start_ms: i64, minutes: i64) -> bool needs { openteams_blood.auth.MacNative } {
+    let title = subject.trim()
+    if title.is_empty() || title.len() > 250 || has_control(title) || minutes < 1 || minutes > 480 { return false }
+    if start_ms < 0 || start_ms >= 253402300800000i64 - minutes * 60000 { return false }
+    let from_iso = openteams_blood.messaging.format_iso_utc(start_ms / 1000)
+    let to_iso = openteams_blood.messaging.format_iso_utc(start_ms / 1000 + minutes * 60)
+    let body = "{\"subject\":${std.json.encode(title)},\"startDateTime\":\"${from_iso}\",\"endDateTime\":\"${to_iso}\"}"
+    if !begin(mut s, sess, .CreateMeeting, "POST", "/me/onlineMeetings", body) { return false }
+    s.fallback = title.clone()
+    true
+}
+
+pub fn WorkspaceSync.start_list_events(mut s: WorkspaceSync, sess: openteams_blood.auth.TeamsSession) -> bool needs { openteams_blood.auth.MacNative } {
+    begin(mut s, sess, .ListEvents, "GET", "/me/events", "")
+}
+
+pub fn WorkspaceSync.start_invite_guest(mut s: WorkspaceSync, sess: openteams_blood.auth.TeamsSession, email: str) -> bool needs { openteams_blood.auth.MacNative } {
+    let addr = email.trim()
+    if addr.len() > 254 || has_control(addr) || addr.contains(" ") { return false }
+    let parts = addr.split("@")
+    if parts.len() != 2 || !parts[1].contains(".") { return false }
+    for i in 0..parts.len() {
+        if parts[i].is_empty() || parts[i].starts_with(".") || parts[i].ends_with(".") { return false }
+    }
+    let body = "{\"invitedUserEmailAddress\":${std.json.encode(addr)},\"inviteRedirectUrl\":\"https://teams.microsoft.com/\",\"sendInvitationMessage\":false}"
+    if !begin(mut s, sess, .InviteGuest, "POST", "/invitations", body) { return false }
+    s.fallback = addr.clone()
+    true
+}
+
+priv fn valid_chat(chat: str) -> bool {
+    chat.starts_with("19:") && chat.len() <= 256 && !has_control(chat) && !chat.contains(" ")
+}
+
+priv fn tabs_path(chat: str) -> str {
+    "/chats/${openteams_blood.teams.url_encode(chat)}/tabs"
+}
+
+pub fn WorkspaceSync.start_list_tabs(mut s: WorkspaceSync, sess: openteams_blood.auth.TeamsSession, chat: str) -> bool needs { openteams_blood.auth.MacNative } {
+    if !valid_chat(chat) { return false }
+    begin(mut s, sess, .ListTabs, "GET", tabs_path(chat), "")
+}
+
+pub fn WorkspaceSync.start_add_tab(mut s: WorkspaceSync, sess: openteams_blood.auth.TeamsSession, chat: str, app_id: str) -> bool needs { openteams_blood.auth.MacNative } {
+    if !valid_chat(chat) || app_id.is_empty() || app_id.len() > 128 || app_id == "." || app_id == ".." { return false }
+    for i in 0..app_id.len() {
+        let b = app_id.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != 45u8 && b != 46u8 && b != 95u8 { return false }
+    }
+    let app = "${s.graph_base}/appCatalogs/teamsApps/${app_id}"
+    let body = "{\"teamsApp@odata.bind\":${std.json.encode(app)}}"
+    begin(mut s, sess, .AddTab, "POST", tabs_path(chat), body)
+}
+
+pub fn WorkspaceSync.start_delete_tab(mut s: WorkspaceSync, sess: openteams_blood.auth.TeamsSession, chat: str, tab_id: str) -> bool needs { openteams_blood.auth.MacNative } {
+    if !valid_chat(chat) || tab_id.is_empty() || tab_id == "." || tab_id == ".." { return false }
+    begin(mut s, sess, .DeleteTab, "DELETE", "${tabs_path(chat)}/${openteams_blood.teams.url_encode(tab_id)}", "")
+}
+
+priv fn read_time(row: std.json.Cursor, key: str) -> EventTime fails { std.json.Bad } {
+    let .Some(value) = row.opt_field(key)? else { return EventTime {} }
+    if value.kind()? != .Object { return EventTime {} }
+    EventTime { date_time: value.str_or("dateTime", "")?, time_zone: value.str_or("timeZone", "")? }
+}
+
+priv fn read_events(root: std.json.Cursor) -> Vec<CalendarEvent> fails { std.json.Bad } {
+    let rows = root.field("value")?
+    let events = Vec.with_capacity<CalendarEvent>(8)
+    loop {
+        let .Some(row) = rows.next_elem()? else { break }
+        let id = row.str_or("id", "")?
+        if id.is_empty() { continue }
+        let link = ""
+        if row.opt_field("onlineMeeting")? is .Some(online) {
+            if online.kind()? == .Object { link = online.str_or("joinUrl", "")? }
+        }
+        events.push(CalendarEvent {
+            id: move id
+            subject: row.str_or("subject", "")?
+            start: read_time(row, "start")?
+            end: read_time(row, "end")?
+            join_url: move link
+        })
+    }
+    events
+}
+
+priv fn read_tab(row: std.json.Cursor) -> Option<ChatTab> fails { std.json.Bad } {
+    let id = row.str_or("id", "")?
+    let name = row.str_or("displayName", "")?.trim()
+    if id.is_empty() || name.is_empty() { return .None }
+    let app_name = ""
+    if row.opt_field("teamsApp")? is .Some(app) {
+        if app.kind()? == .Object { app_name = app.str_or("displayName", "")? }
+    }
+    .Some(ChatTab { id: move id, display_name: move name, web_url: row.str_or("webUrl", "")?, app_name: move app_name })
+}
+
+priv fn valid_link(link: str, meeting: bool) -> bool {
+    if link.len() > 2048 || has_control(link) { return false }
+    let url = try { std.url.parse(link)? } catch { std.Malformed { .. } => return false }
+    if url.scheme != "https" || url.host.is_empty() || !url.userinfo.is_empty() { return false }
+    !meeting || url.host == "teams.microsoft.com" || url.host == "teams.cloud.microsoft"
+}
+
+priv fn parse_response(mut s: WorkspaceSync, op: Operation, text: str) -> bool fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(text))
+    if op == .ListEvents {
+        s.events = read_events(root)?
+        return true
+    }
+    if op == .ListTabs {
+        let rows = root.field("value")?
+        let tabs = Vec.with_capacity<ChatTab>(8)
+        while tabs.len() < 100 {
+            let .Some(row) = rows.next_elem()? else { break }
+            if read_tab(row)? is .Some(tab) { tabs.push(move tab) }
+        }
+        s.tabs = move tabs
+        return true
+    }
+    if s.status != 201i32 { return false }
+    if op == .AddTab {
+        s.added_tab = read_tab(root)?
+        return s.added_tab.is_some()
+    }
+    let id = root.str_or("id", "")?.trim()
+    if id.is_empty() { return false }
+    if op == .CreateMeeting {
+        let link = root.str_or("joinWebUrl", "")?.trim()
+        if !valid_link(link, true) { return false }
+        let title = root.str_or("subject", "")?.trim()
+        if title.is_empty() { title = s.fallback.clone() }
+        s.meeting = .Some(Meeting { id: move id, subject: move title, join_web_url: move link })
+        return true
+    }
+    let link = root.str_or("inviteRedeemUrl", "")?
+    if !valid_link(link, false) { return false }
+    let addr = root.str_or("invitedUserEmailAddress", "")?.trim()
+    if addr.is_empty() { addr = s.fallback.clone() }
+    s.invitation = .Some(Invitation { id: move id, email: move addr, redeem_url: move link })
+    true
+}
+
+pub fn WorkspaceSync.poll(mut s: WorkspaceSync) -> bool needs { openteams_blood.auth.MacNative } {
+    let op = s.pending
+    if op == .Idle { return false }
+    let .Some(r) = openteams_blood.channels.poll_request(SLOT_WORKSPACE) else { return false }
+    s.pending = .Idle
+    s.status = r.status
+    s.needs_reauth = r.status == 401i32
+    if r.status >= 200i32 && r.status < 300i32 {
+        let ok = try { op == .DeleteTab || parse_response(mut s, op, r.body)? } catch { std.json.Bad { .. } => false }
+        s.ok = ok
+    }
+    true
+}
+
+priv fn finish(mut s: WorkspaceSync) -> bool needs { openteams_blood.auth.MacNative } {
+    for _i in 0..500u64 {
+        if s.poll() { return s.ok }
+        openteams_blood.auth.MacNative.sleep_ms(10u32)
+    }
+    false
+}
+
+pub fn run_e2e_workspace(mock_base_url: str) -> u8 needs { openteams_blood.auth.MacNative, std.sys.Stdio } {
+    let sess = openteams_blood.auth.TeamsSession { account_id: "me", graph_token: "mock-graph" }
+    let s = WorkspaceSync { graph_base: mock_base_url.clone() }
+    let title = "Design \"sync\""
+    let join = "https://teams.microsoft.com/l/meetup-join/abc"
+    if !s.start_create_meeting(sess, title, 4102444800000i64, 45i64) || s.start_list_events(sess) || !finish(mut s) { return 1u8 }
+    let .Some(meeting) = s.meeting else { return 2u8 }
+    if meeting.id != "m1" || meeting.subject != title || meeting.join_web_url != join { return 3u8 }
+    if !s.start_list_events(sess) || !finish(mut s) || s.events.len() != 2 { return 4u8 }
+    let event = s.events[0]
+    if event.id != "e1" || event.subject != "Planning" || event.join_url != join || event.start.date_time != "2100-01-01T00:00:00" || event.end.date_time != "2100-01-01T00:45:00" || event.start.time_zone != "UTC" || event.end.time_zone != "UTC" { return 5u8 }
+    if s.events[1].id != "e2" || !s.events[1].join_url.is_empty() { return 6u8 }
+    let email = "guest+1@example.org"
+    if !s.start_invite_guest(sess, email) || !finish(mut s) { return 7u8 }
+    let .Some(invite) = s.invitation else { return 8u8 }
+    if invite.id != "i1" || invite.email != email || invite.redeem_url != "https://invite.example.org/abc" { return 9u8 }
+    let chat = "19:room@thread.v2"
+    if !s.start_list_tabs(sess, chat) || !finish(mut s) || s.tabs.len() != 1 { return 10u8 }
+    let tab = s.tabs[0]
+    if tab.id != "t1" || tab.display_name != "Notes" || tab.app_name != "Notebook" || tab.web_url != "https://example.org/notes" { return 11u8 }
+    if !s.start_add_tab(sess, chat, "app-42") || !finish(mut s) { return 12u8 }
+    let .Some(added) = s.added_tab else { return 13u8 }
+    if added.id != "tab/2+" || added.display_name != "Docs" { return 14u8 }
+    let tab_id = added.id.clone()
+    if !s.start_delete_tab(sess, chat, tab_id) || !finish(mut s) || s.status != 204i32 { return 15u8 }
+    if !s.start_list_events(sess) || finish(mut s) || !s.needs_reauth || s.status != 401i32 { return 16u8 }
+    openteams_blood.auth.write_line("workspace ok")
+    0u8
+}

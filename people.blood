@@ -1,0 +1,210 @@
+namespace openteams_blood.people
+
+const SLOT_PEOPLE: i32 = 16
+
+pub struct Person {
+    pub id: str
+    pub display_name: str
+    pub email: str
+    pub phones: Vec<str>
+    pub job_title: str
+    pub department: str
+    pub company: str
+    pub office: str
+}
+
+@derive(Copy, Eq)
+pub enum WorkLocation {
+    Office
+    Remote
+    TimeOff
+}
+
+pub struct LocationState {
+    pub kind: Option<WorkLocation> = .None
+    pub source: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum Operation {
+    Idle
+    Profile
+    Contacts
+    GetLocation
+    SetLocation { kind: WorkLocation }
+    ClearLocation
+}
+
+pub struct PeopleSync {
+    pub graph_base: str = "https://graph.microsoft.com/v1.0"
+    pub pending: Operation = .Idle
+    pub profile: Option<Person> = .None
+    pub contacts: Vec<Person> = Vec.with_capacity<Person>(0)
+    pub location: LocationState = LocationState {}
+    pub status: i32 = 0
+    pub ok: bool = false
+    pub needs_reauth: bool = false
+    account: str = ""
+    tenant: str = ""
+}
+
+priv fn begin(mut s: PeopleSync, sess: openteams_blood.auth.TeamsSession, op: Operation, method: str, path: str, body: str) -> bool needs { openteams_blood.auth.MacNative } {
+    if s.pending != .Idle || s.graph_base.is_empty() { return false }
+    if !openteams_blood.actions.start_http(SLOT_PEOPLE, method, "${s.graph_base}${path}", sess.graph_token, false, body) { return false }
+    if s.account != sess.account_id || s.tenant != sess.tenant_id {
+        s.profile = .None
+        s.contacts.clear()
+        s.location = LocationState {}
+        s.account = sess.account_id.clone()
+        s.tenant = sess.tenant_id.clone()
+    }
+    s.pending = op
+    s.status = 0
+    s.ok = false
+    s.needs_reauth = false
+    true
+}
+
+pub fn PeopleSync.start_profile(mut s: PeopleSync, sess: openteams_blood.auth.TeamsSession, id: str) -> bool needs { openteams_blood.auth.MacNative } {
+    if id.is_empty() || id == "." || id == ".." { return false }
+    begin(mut s, sess, .Profile, "GET", "/users/${openteams_blood.teams.url_encode(id)}", "")
+}
+
+pub fn PeopleSync.start_contacts(mut s: PeopleSync, sess: openteams_blood.auth.TeamsSession) -> bool needs { openteams_blood.auth.MacNative } {
+    begin(mut s, sess, .Contacts, "GET", "/me/contacts?$$top=100&$$select=id,displayName,emailAddresses,mobilePhone,businessPhones,jobTitle", "")
+}
+
+pub fn PeopleSync.start_get_location(mut s: PeopleSync, sess: openteams_blood.auth.TeamsSession) -> bool needs { openteams_blood.auth.MacNative } {
+    begin(mut s, sess, .GetLocation, "GET", "/me/presence", "")
+}
+
+pub fn PeopleSync.start_set_location(mut s: PeopleSync, sess: openteams_blood.auth.TeamsSession, kind: WorkLocation) -> bool needs { openteams_blood.auth.MacNative } {
+    let value = match kind {
+        .Office => "office"
+        .Remote => "remote"
+        .TimeOff => "timeOff"
+    }
+    begin(mut s, sess, .SetLocation(kind), "POST", "/me/presence/setManualLocation", "{\"workLocationType\":\"${value}\"}")
+}
+
+pub fn PeopleSync.start_clear_location(mut s: PeopleSync, sess: openteams_blood.auth.TeamsSession) -> bool needs { openteams_blood.auth.MacNative } {
+    begin(mut s, sess, .ClearLocation, "POST", "/me/presence/clearLocation", "")
+}
+
+priv fn read_person(row: std.json.Cursor, profile: bool) -> Option<Person> fails { std.json.Bad } {
+    let id = row.str_or("id", "")?
+    let name = row.str_or("displayName", "")?.trim()
+    if id.is_empty() || name.is_empty() { return .None }
+    let email = ""
+    if profile {
+        email = row.str_or("mail", "")?.trim()
+        if email.is_empty() { email = row.str_or("userPrincipalName", "")?.trim() }
+    } else if row.opt_field("emailAddresses")? is .Some(items) {
+        let addresses = items
+        if addresses.next_elem()? is .Some(first) { email = first.str_or("address", "")? }
+    }
+    let phones = Vec.with_capacity<str>(2)
+    let mobile = row.str_or("mobilePhone", "")?.trim()
+    if !profile && !mobile.is_empty() { phones.push(mobile.clone()) }
+    if row.opt_field("businessPhones")? is .Some(items) {
+        let numbers = items
+        loop {
+            let .Some(item) = numbers.next_elem()? else { break }
+            if item.kind()? != .Str { continue }
+            let phone = item.as_str()?.trim()
+            if !phone.is_empty() && !phones.contains(phone) { phones.push(move phone) }
+        }
+    }
+    if profile && !mobile.is_empty() && !phones.contains(mobile) { phones.push(move mobile) }
+    .Some(Person {
+        id: move id
+        display_name: move name
+        email: move email
+        phones: move phones
+        job_title: row.str_or("jobTitle", "")?.trim()
+        department: row.str_or("department", "")?.trim()
+        company: row.str_or("companyName", "")?.trim()
+        office: row.str_or("officeLocation", "")?.trim()
+    })
+}
+
+priv fn read_location(root: std.json.Cursor) -> LocationState fails { std.json.Bad } {
+    let .Some(loc) = root.opt_field("workLocation")? else { return LocationState {} }
+    let value = std.text.ascii_lower_str(loc.str_or("workLocationType", "")?.trim())
+    let kind: Option<WorkLocation> = match value {
+        "office" => .Some(.Office)
+        "remote" => .Some(.Remote)
+        "timeoff" | "time_off" => .Some(.TimeOff)
+        _ => .None
+    }
+    LocationState { kind: kind, source: loc.str_or("source", "")?.trim() }
+}
+
+priv fn apply_response(mut s: PeopleSync, op: Operation, body: str) -> bool fails { std.json.Bad } {
+    if op is .SetLocation(kind) {
+        s.location = LocationState { kind: .Some(kind), source: "manual" }
+        return true
+    }
+    if op == .ClearLocation {
+        s.location = LocationState {}
+        return true
+    }
+    let root = std.json.Cursor.new(std.bytes.of_str(body))
+    if op == .Profile {
+        s.profile = read_person(root, true)?
+        return s.profile.is_some()
+    }
+    if op == .GetLocation {
+        s.location = read_location(root)?
+        return true
+    }
+    let items = root.field("value")?
+    let contacts = Vec.with_capacity<Person>(16)
+    loop {
+        let .Some(row) = items.next_elem()? else { break }
+        if read_person(row, false)? is .Some(person) { contacts.push(move person) }
+    }
+    s.contacts = move contacts
+    true
+}
+
+pub fn PeopleSync.poll(mut s: PeopleSync) -> bool needs { openteams_blood.auth.MacNative } {
+    let op = s.pending
+    if op == .Idle { return false }
+    let .Some(r) = openteams_blood.channels.poll_request(SLOT_PEOPLE) else { return false }
+    s.pending = .Idle
+    s.status = r.status
+    s.needs_reauth = r.status == 401i32
+    let ok = try {
+        r.status >= 200i32 && r.status < 300i32 && apply_response(mut s, op, r.body)?
+    } catch { std.json.Bad { .. } => false }
+    s.ok = ok
+    true
+}
+
+priv fn finish(mut s: PeopleSync) -> bool needs { openteams_blood.auth.MacNative } {
+    for _i in 0..500u64 {
+        if s.poll() { return s.ok }
+        openteams_blood.auth.MacNative.sleep_ms(10u32)
+    }
+    false
+}
+
+pub fn run_e2e_people(mock_base_url: str) -> u8 needs { openteams_blood.auth.MacNative, std.sys.Stdio } {
+    let sess = openteams_blood.auth.TeamsSession { account_id: "me", graph_token: "mock-graph" }
+    let s = PeopleSync { graph_base: mock_base_url.clone() }
+    if !s.start_profile(sess, "ada+ops@example.org") || s.start_contacts(sess) || !finish(mut s) { return 1u8 }
+    let .Some(p) = s.profile.clone() else { return 2u8 }
+    if p.id != "user-1" || p.display_name != "Ada" || p.email != "ada+ops@example.org" || p.job_title != "Engineer" { return 3u8 }
+    if p.department != "Eng" || p.company != "Example" || p.office != "HQ" || p.phones.len() != 2 || p.phones[0] != "123" || p.phones[1] != "456" { return 4u8 }
+    if !s.start_contacts(sess) || !finish(mut s) || s.contacts.len() != 1 { return 5u8 }
+    let c = s.contacts[0]
+    if c.id != "c1" || c.display_name != "Lin" || c.email != "lin@example.org" || c.job_title != "Designer" { return 6u8 }
+    if c.phones.len() != 2 || c.phones[0] != "123" || c.phones[1] != "456" { return 7u8 }
+    if !s.start_get_location(sess) || !finish(mut s) || s.location.kind != .Some(.Office) || s.location.source != "manual" { return 8u8 }
+    if !s.start_set_location(sess, .TimeOff) || !finish(mut s) || s.location.kind != .Some(.TimeOff) { return 9u8 }
+    if !s.start_clear_location(sess) || !finish(mut s) || s.location.kind.is_some() || !s.location.source.is_empty() { return 10u8 }
+    if !s.start_get_location(sess) || finish(mut s) || !s.needs_reauth || s.status != 401i32 { return 11u8 }
+    openteams_blood.auth.write_line("people ok")
+    0u8
+}
