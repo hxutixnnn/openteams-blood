@@ -86,8 +86,27 @@ CHAN_MESSAGES = {
     ]
 }
 
+def make_chain_reply(msg_id, parent_id, sender_name, sender_mri, ts, preview):
+    return {
+        "id": msg_id,
+        "messageType": "RichText/Html",
+        "imDisplayName": sender_name,
+        "from": sender_mri,
+        "content": f"<blockquote itemtype=\"http://schema.skype.com/Reply\" itemid=\"{parent_id}\"><p>{preview}</p></blockquote><p>Loop reply {msg_id}</p>",
+        "originalArrivalTime": ts,
+        "clientMessageId": f"17667291{msg_id[-2:] if msg_id[-2:].isdigit() else '99'}001",
+        "properties": {
+            "qtdMsgs": json.dumps([{"messageId": parent_id, "sender": sender_mri, "time": 1766729000000}])
+        },
+    }
+
+
 DM_MESSAGES = {
     "messages": [
+        make_chain_reply("m-dm-12", "m-dm-11", "You", "8:orgid:oid-me", "2026-12-26T06:06:40Z", "Loop reply m-dm-11"),
+        make_chain_reply("m-dm-11", "m-dm-10", "Minh Pham", "8:orgid:oid-minh", "2026-12-26T06:06:30Z", "Loop reply m-dm-10"),
+        make_chain_reply("m-dm-10", "m-dm-9", "You", "8:orgid:oid-me", "2026-12-26T06:06:20Z", "Loop reply m-dm-9"),
+        make_chain_reply("m-dm-9", "m-dm-8", "Minh Pham", "8:orgid:oid-minh", "2026-12-26T06:06:10Z", "Loop reply m-dm-8"),
         {
             "id": "m-dm-3",
             "messageType": "RichText/Html",
@@ -98,6 +117,11 @@ DM_MESSAGES = {
             "clientMessageId": "1766729160001",
             "properties": {"deletetime": "1766729170000"},
         },
+        make_chain_reply("m-dm-8", "m-dm-7", "You", "8:orgid:oid-me", "2026-12-26T06:05:50Z", "Loop reply m-dm-7"),
+        make_chain_reply("m-dm-7", "m-dm-6", "Minh Pham", "8:orgid:oid-minh", "2026-12-26T06:05:40Z", "Loop reply m-dm-6"),
+        make_chain_reply("m-dm-6", "m-dm-5", "You", "8:orgid:oid-me", "2026-12-26T06:05:30Z", "Loop reply m-dm-5"),
+        make_chain_reply("m-dm-5", "m-dm-4", "Minh Pham", "8:orgid:oid-minh", "2026-12-26T06:05:20Z", "Loop reply m-dm-4"),
+        make_chain_reply("m-dm-4", "m-dm-2", "You", "8:orgid:oid-me", "2026-12-26T06:05:10Z", "Reply via thread!"),
         {
             "id": "m-dm-2",
             "messageType": "RichText/Html",
@@ -199,7 +223,7 @@ def main():
         out = json.loads(res.stdout.strip().splitlines()[-1])
         assert out["ok"] is True, out
         assert out["rooms"] == 2 and out["ch_roots"] == 1 and out["ch_replies"] == 1, out
-        assert out["dm_roots"] == 2 and out["dm_replies"] == 1 and out["mark_read"] is True and out["auth_401"] is True, out
+        assert out["dm_roots"] == 2 and out["dm_replies"] == 10 and out["dm_loop_depth"] == 10 and out["dm_loop_chain_sender_ok"] is True and out["mark_read"] is True and out["auth_401"] is True, out
         print(f"PASS sync-threads-markread-401: {json.dumps(out)}")
 
         if os.path.exists(render_path):

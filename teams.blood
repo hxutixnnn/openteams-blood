@@ -16,6 +16,8 @@ pub struct Reply {
     pub sender: str
     pub sender_id: str = ""
     pub client_message_id: str = ""
+    pub reply_to_id: str = ""
+    pub reply_to_sender: str = ""
     pub initials: str
     pub time: str
     pub arrival_ms: i64 = 0
@@ -833,10 +835,51 @@ priv fn find_raw_index(raw: Vec<RawMessage>, remote_id: str) -> Option<u64> {
     .None
 }
 
+priv fn visited_contains(visited: Vec<str>, target: str) -> bool {
+    for i in 0..visited.len() {
+        if visited[i] == target {
+            return true
+        }
+    }
+    false
+}
+
+priv fn earliest_cycle_root(raw: Vec<RawMessage>, visited: Vec<str>, start_id: str) -> str {
+    let start_pos: u64 = 0
+    for i in 0..visited.len() {
+        if visited[i] == start_id {
+            start_pos = i
+            break
+        }
+    }
+    let best_id = start_id.clone()
+    let best_ms: i64 = 0
+    let best_ix: u64 = 0
+    let have_best = false
+    for i in start_pos..visited.len() {
+        if find_raw_index(raw, visited[i]) is .Some(rix) {
+            let ms = raw[rix].arrival_ms
+            if !have_best || ms < best_ms || (ms == best_ms && rix < best_ix) {
+                have_best = true
+                best_ms = ms
+                best_ix = rix
+                best_id = raw[rix].remote_id.clone()
+            }
+        }
+    }
+    best_id
+}
+
 priv fn resolve_root_id(raw: Vec<RawMessage>, start_parent: str) -> str {
+    if start_parent.is_empty() { return "" }
     let curr = start_parent.clone()
-    for _hop in 0..8u64 {
+    let visited = Vec.with_capacity<str>(raw.len() + 1u64)
+    for _hop in 0..(raw.len() + 1u64) {
+        if visited_contains(visited, curr) {
+            return earliest_cycle_root(raw, visited, curr)
+        }
         let .Some(p_ix) = find_raw_index(raw, curr) else { return "" }
+        visited.push(curr.clone())
         let next_p = raw[p_ix].parent_id.clone()
         if next_p.is_empty() || next_p == curr {
             return raw[p_ix].remote_id.clone()
@@ -846,7 +889,7 @@ priv fn resolve_root_id(raw: Vec<RawMessage>, start_parent: str) -> str {
         }
         curr = next_p
     }
-    curr
+    earliest_cycle_root(raw, visited, curr)
 }
 
 pub fn project_threads(raw: Vec<RawMessage>) -> Vec<Message> {
@@ -905,7 +948,11 @@ pub fn project_threads(raw: Vec<RawMessage>) -> Vec<Message> {
         let idx = order[k]
         let resolved = resolve_root_id(raw, raw[idx].parent_id)
         if !resolved.is_empty() && resolved != raw[idx].remote_id {
-            for r in 0..root_ids.len() {
+            let parent_sender = ""
+            if find_raw_index(raw, raw[idx].parent_id) is .Some(p_ix) {
+                parent_sender = raw[p_ix].sender.clone()
+            }
+            let attached = for r in 0..root_ids.len() {
                 if root_ids[r] == resolved {
                     roots[r].replies.push(Reply {
                         id: next_id
@@ -913,6 +960,8 @@ pub fn project_threads(raw: Vec<RawMessage>) -> Vec<Message> {
                         sender: raw[idx].sender.clone()
                         sender_id: raw[idx].sender_id.clone()
                         client_message_id: raw[idx].client_message_id.clone()
+                        reply_to_id: raw[idx].parent_id.clone()
+                        reply_to_sender: parent_sender.clone()
                         initials: initials_for(raw[idx].sender)
                         time: raw[idx].time_label.clone()
                         arrival_ms: raw[idx].arrival_ms
@@ -923,8 +972,36 @@ pub fn project_threads(raw: Vec<RawMessage>) -> Vec<Message> {
                         delivery_state: 0u8
                     })
                     next_id += 1
-                    break
+                    break true
                 }
+            } else {
+                false
+            }
+            if !attached {
+                root_ids.push(raw[idx].remote_id.clone())
+                roots.push(Message {
+                    id: next_id
+                    remote_id: raw[idx].remote_id.clone()
+                    client_message_id: raw[idx].client_message_id.clone()
+                    sender: raw[idx].sender.clone()
+                    sender_id: raw[idx].sender_id.clone()
+                    initials: initials_for(raw[idx].sender)
+                    time: raw[idx].time_label.clone()
+                    arrival_ms: raw[idx].arrival_ms
+                    body: raw[idx].body.clone()
+                    from_me: raw[idx].from_me
+                    edited: raw[idx].edited
+                    deleted: raw[idx].deleted
+                    delivery_state: 0u8
+                    importance: raw[idx].importance
+                    urgent_acked: raw[idx].urgent_acked
+                    attachments: raw[idx].attachments.clone()
+                    likes: raw[idx].likes
+                    liked_by_me: raw[idx].liked_by_me
+                    reactions: raw[idx].reactions.clone()
+                    replies: Vec.with_capacity<Reply>(0)
+                })
+                next_id += 1
             }
         }
     }
@@ -1232,12 +1309,30 @@ pub fn run_e2e_sync(mock_base_url: str) -> u8 needs { openteams_blood.auth.MacNa
         openteams_blood.auth.write_line("{\"ok\":false,\"error\":\"dm msgs poll failed: ${ts.last_error}\"}")
         return 1u8
     }
-    if dm_msgs.len() != 2 || dm_msgs[0].replies.len() != 1 || dm_msgs[0].body != "Hello & welcome" || dm_msgs[1].body != "This message has been deleted" {
-        openteams_blood.auth.write_line("{\"ok\":false,\"error\":\"dm thread projection mismatch roots=${dm_msgs.len()}\"}")
+    if dm_msgs.len() != 2 || dm_msgs[0].replies.len() != 10 || dm_msgs[0].body != "Hello & welcome" || dm_msgs[1].body != "This message has been deleted" {
+        openteams_blood.auth.write_line("{\"ok\":false,\"error\":\"dm thread projection mismatch roots=${dm_msgs.len()} replies=${if dm_msgs.len() > 0 { dm_msgs[0].replies.len() } else { 0u64 }}\"}")
         return 1u8
     }
     if dm_msgs[0].replies[0].body != "Reply via thread!" {
         openteams_blood.auth.write_line("{\"ok\":false,\"error\":\"quote reply html strip mismatch: ${dm_msgs[0].replies[0].body}\"}")
+        return 1u8
+    }
+    let dm_loop_depth = dm_msgs[0].replies.len()
+    let chain_ok = for i in 0..dm_loop_depth {
+        let rep = dm_msgs[0].replies[i]
+        let prev_ok = if i == 0u64 {
+            rep.reply_to_id == dm_msgs[0].remote_id && rep.reply_to_sender == dm_msgs[0].sender
+        } else {
+            rep.reply_to_id == dm_msgs[0].replies[i - 1u64].remote_id && rep.reply_to_sender == dm_msgs[0].replies[i - 1u64].sender
+        }
+        if !prev_ok {
+            break false
+        }
+    } else {
+        true
+    }
+    if !chain_ok {
+        openteams_blood.auth.write_line("{\"ok\":false,\"error\":\"dm reply loop lineage mismatch\"}")
         return 1u8
     }
 
@@ -1265,7 +1360,7 @@ pub fn run_e2e_sync(mock_base_url: str) -> u8 needs { openteams_blood.auth.MacNa
         return 1u8
     }
 
-    openteams_blood.auth.write_line("{\"ok\":true,\"rooms\":${rooms.len()},\"ch_roots\":${ch_msgs.len()},\"ch_replies\":${ch_msgs[0].replies.len()},\"dm_roots\":${dm_msgs.len()},\"dm_replies\":${dm_msgs[0].replies.len()},\"mark_read\":true,\"auth_401\":true}")
+    openteams_blood.auth.write_line("{\"ok\":true,\"rooms\":${rooms.len()},\"ch_roots\":${ch_msgs.len()},\"ch_replies\":${ch_msgs[0].replies.len()},\"dm_roots\":${dm_msgs.len()},\"dm_replies\":${dm_msgs[0].replies.len()},\"dm_loop_depth\":${dm_loop_depth},\"dm_loop_chain_sender_ok\":${chain_ok},\"mark_read\":true,\"auth_401\":true}")
     0u8
 }
 
