@@ -14,7 +14,7 @@ Package {
         macos: Link {
             c_sources: ["native/openteams_mac.m"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["Foundation", "Security", "AppKit", "WebKit"]
+            frameworks: ["Foundation", "Security", "AppKit", "WebKit", "UserNotifications"]
         }
     }
 }

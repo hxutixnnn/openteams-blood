@@ -16,6 +16,7 @@ EXPECTED_SCOPES = [
     ("https://outlook.office.com/.default", "search", "rt-3"),
     ("https://api.spaces.skype.com/.default", "directory", "rt-4"),
     ("https://graph.microsoft.com/.default", "graph", "rt-5"),
+    ("https://presence.teams.microsoft.com/.default", "presence", "rt-6"),
 ]
 
 STATE = {
@@ -219,11 +220,11 @@ def main():
         ok_json = run_json_step([binary, "--e2e-auth-renew", base_url])
         if STATE["errors"]:
             raise AssertionError(f"mock server validation errors: {STATE['errors']}")
-        assert len(STATE["calls"]) == 5, STATE["calls"]
-        assert ok_json["ok"] is True and ok_json["tier"] == "Live" and ok_json["refresh"] == "rt-5", ok_json
+        assert len(STATE["calls"]) == 6, STATE["calls"]
+        assert ok_json["ok"] is True and ok_json["tier"] == "Live" and ok_json["refresh"] == "rt-6", ok_json
         assert ok_json["csa"] == "tok-csa-new" and ok_json["messaging"] == "tok-ic3-new", ok_json
         assert ok_json["search"] == "tok-search-new" and ok_json["directory"] == "tok-directory-new", ok_json
-        assert ok_json["graph"] == "tok-graph-new", ok_json
+        assert ok_json["graph"] == "tok-graph-new" and ok_json["presence"] == "tok-presence-new", ok_json
         print(f"PASS renew-5-scopes: {json.dumps(ok_json)}")
 
         STATE["fail_mode"] = True

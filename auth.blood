@@ -41,6 +41,10 @@ pub extern service MacNative {
     fn ws_send(text: std.ffi.CStr) -> i32 = "ot_ws_send"
     fn ws_poll(@ptr mut out_buf: [u8], out_cap: u64) -> i64 = "ot_ws_poll"
     fn ws_close() = "ot_ws_close"
+    fn notify_request_auth() = "ot_notify_request_auth"
+    fn notify_post(title: std.ffi.CStr, body: std.ffi.CStr, thread_id: std.ffi.CStr, identifier: std.ffi.CStr, sound: i32) = "ot_notify_post"
+    fn open_url(url: std.ffi.CStr) -> i32 = "ot_open_url"
+    fn clipboard_copy(text: std.ffi.CStr) -> i32 = "ot_clipboard_copy"
 }
 
 pub fn new_uuid() -> str needs { MacNative } {
@@ -66,6 +70,9 @@ pub struct TeamsSession {
     pub directory_base: str = ""
     pub graph_token: str = ""
     pub graph_expiry_unix: i64 = 0
+    pub presence_base: str = "https://presence.teams.microsoft.com"
+    pub presence_token: str = ""
+    pub presence_expiry_unix: i64 = 0
     pub refresh_token: str = ""
     pub client_id: str = "5e3ce6c0-2b1f-4285-8d4b-75ee78787346"
 }
@@ -226,6 +233,19 @@ pub fn parse_webview_session_json(text: str) -> Option<TeamsSession> {
             }
         }
 
+        let presence_base = c.str_or("presenceBaseURL", "")?
+        if presence_base.is_empty() {
+            presence_base = "https://presence.teams.microsoft.com"
+        }
+        let presence_token = ""
+        let presence_expiry = 0i64
+        if c.opt_field("presence")? is .Some(pc) {
+            presence_token = pc.str_or("accessToken", "")?
+            if pc.opt_f64("expiresAt")? is .Some(v) {
+                presence_expiry = v.to_i64()
+            }
+        }
+
         let sess = TeamsSession {
             account_id: oid
             tenant_id: tid
@@ -242,6 +262,9 @@ pub fn parse_webview_session_json(text: str) -> Option<TeamsSession> {
             directory_base: dir_base
             graph_token: ""
             graph_expiry_unix: 0
+            presence_base: presence_base
+            presence_token: presence_token
+            presence_expiry_unix: presence_expiry
             refresh_token: refresh_token
             client_id: TEAMS_CLIENT_ID
         }
@@ -265,6 +288,8 @@ pub fn apply_renew_json(session: TeamsSession, text: str) -> Option<TeamsSession
         let dir_expiry = c.i64_or("directoryExpiry", session.directory_expiry_unix)?
         let graph_token = c.str_or("graphToken", "")?
         let graph_expiry = c.i64_or("graphExpiry", session.graph_expiry_unix)?
+        let presence_token = c.str_or("presenceToken", "")?
+        let presence_expiry = c.i64_or("presenceExpiry", session.presence_expiry_unix)?
         let new_refresh = c.str_or("refreshToken", "")?
 
         let out = session.clone()
@@ -286,6 +311,10 @@ pub fn apply_renew_json(session: TeamsSession, text: str) -> Option<TeamsSession
             out.graph_token = graph_token
             if graph_expiry > 0 { out.graph_expiry_unix = graph_expiry }
         }
+        if !presence_token.is_empty() {
+            out.presence_token = presence_token
+            if presence_expiry > 0 { out.presence_expiry_unix = presence_expiry }
+        }
         if !new_refresh.is_empty() { out.refresh_token = new_refresh }
         .Some(move out)
     } catch {
@@ -304,6 +333,42 @@ priv struct WebviewConfig {
     non_persistent: i32
 }
 
+pub fn decode_session_json(text: str) -> Option<TeamsSession> {
+    let bytes = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(bytes)
+    try {
+        let pbase = c.str_or("presence_base", "")?
+        let sess = TeamsSession {
+            account_id: c.str_or("account_id", "")?
+            tenant_id: c.str_or("tenant_id", "")?
+            display_name: c.str_or("display_name", "")?
+            csa_base: c.str_or("csa_base", "")?
+            csa_token: c.str_or("csa_token", "")?
+            csa_expiry_unix: c.i64_or("csa_expiry_unix", 0i64)?
+            messaging_base: c.str_or("messaging_base", "")?
+            messaging_token: c.str_or("messaging_token", "")?
+            search_token: c.str_or("search_token", "")?
+            search_expiry_unix: c.i64_or("search_expiry_unix", 0i64)?
+            directory_token: c.str_or("directory_token", "")?
+            directory_expiry_unix: c.i64_or("directory_expiry_unix", 0i64)?
+            directory_base: c.str_or("directory_base", "")?
+            graph_token: c.str_or("graph_token", "")?
+            graph_expiry_unix: c.i64_or("graph_expiry_unix", 0i64)?
+            presence_base: if pbase.is_empty() { "https://presence.teams.microsoft.com" } else { pbase }
+            presence_token: c.str_or("presence_token", "")?
+            presence_expiry_unix: c.i64_or("presence_expiry_unix", 0i64)?
+            refresh_token: c.str_or("refresh_token", "")?
+            client_id: {
+                let cid = c.str_or("client_id", "")?
+                if cid.is_empty() { TEAMS_CLIENT_ID } else { cid }
+            }
+        }
+        .Some(move sess)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
 priv fn keychain_load_with(key: KeychainKey) -> Option<TeamsSession> needs { MacNative } {
     let buf = zero_buf(IO_BUF_CAP)
     let n = -1i64
@@ -319,7 +384,7 @@ priv fn keychain_load_with(key: KeychainKey) -> Option<TeamsSession> needs { Mac
     if n <= 0 { return .None }
     let .Some(text) = decode_buf_utf8(buf, n) else { return .None }
     if text.is_empty() { return .None }
-    let decoded = try { std.json.decode<TeamsSession>(text)? } catch { std.json.Bad { .. } => return .None }
+    let .Some(decoded) = decode_session_json(text) else { return .None }
     if is_signed_in(decoded) { .Some(move decoded) } else { .None }
 }
 
@@ -739,11 +804,12 @@ pub fn run_e2e_renew(mock_base_url: str, expect_fail: bool) -> u8 needs { MacNat
        updated.search_token.is_empty() ||
        updated.directory_token.is_empty() ||
        updated.graph_token.is_empty() ||
+       updated.presence_token.is_empty() ||
        updated.refresh_token == "rt-initial" {
         write_line("{\"ok\":false,\"error\":\"missing renewed tokens or unrotated refresh token\"}")
         return 1u8
     }
-    write_line("{\"ok\":true,\"mode\":\"renew\",\"tier\":\"${tier_name(after_tier)}\",\"csa\":\"${updated.csa_token}\",\"messaging\":\"${updated.messaging_token}\",\"search\":\"${updated.search_token}\",\"directory\":\"${updated.directory_token}\",\"graph\":\"${updated.graph_token}\",\"refresh\":\"${updated.refresh_token}\"}")
+    write_line("{\"ok\":true,\"mode\":\"renew\",\"tier\":\"${tier_name(after_tier)}\",\"csa\":\"${updated.csa_token}\",\"messaging\":\"${updated.messaging_token}\",\"search\":\"${updated.search_token}\",\"directory\":\"${updated.directory_token}\",\"graph\":\"${updated.graph_token}\",\"presence\":\"${updated.presence_token}\",\"refresh\":\"${updated.refresh_token}\"}")
     0u8
 }
 
@@ -991,7 +1057,8 @@ pub fn run_live_verify() -> u8 needs { MacNative, std.sys.Stdio } {
     let has_search = !curr.search_token.is_empty()
     let has_dir = !curr.directory_token.is_empty()
     let has_graph = !curr.graph_token.is_empty()
+    let has_presence = !curr.presence_token.is_empty()
     let has_rt = !curr.refresh_token.is_empty()
-    write_line("{\"ok\":true,\"tier\":\"${tier_name(final_tier)}\",\"source\":\"${source}\",\"csa_base\":\"${curr.csa_base}\",\"expires_in_secs\":${expires_in},\"has_csa\":${has_csa},\"has_ic3\":${has_ic3},\"has_search\":${has_search},\"has_dir\":${has_dir},\"has_graph\":${has_graph},\"has_rt\":${has_rt},\"renew_attempted\":${renew_attempted},\"renew_ok\":${renew_ok},\"renew_error\":\"${renew_err}\",\"keychain_saved\":${saved},\"keychain_reloaded\":${reloaded}}")
+    write_line("{\"ok\":true,\"tier\":\"${tier_name(final_tier)}\",\"source\":\"${source}\",\"csa_base\":\"${curr.csa_base}\",\"expires_in_secs\":${expires_in},\"has_csa\":${has_csa},\"has_ic3\":${has_ic3},\"has_search\":${has_search},\"has_dir\":${has_dir},\"has_graph\":${has_graph},\"has_presence\":${has_presence},\"has_rt\":${has_rt},\"renew_attempted\":${renew_attempted},\"renew_ok\":${renew_ok},\"renew_error\":\"${renew_err}\",\"keychain_saved\":${saved},\"keychain_reloaded\":${reloaded}}")
     0u8
 }

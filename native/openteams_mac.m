@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
+#import <UserNotifications/UserNotifications.h>
 #import <WebKit/WebKit.h>
 #include <stdint.h>
 #include <string.h>
@@ -50,6 +51,7 @@ static NSString *const OT_SESSION_SCRIPT =
     "        const aud = identity.aud.replace(/\\/$/, '');"
     "        if (aud === 'https://outlook.office.com' && !searchDir.search) searchDir.search = {accessToken: candidate.secret, expiresAt: Number(candidate.expiresOn)};"
     "        if (aud === 'https://api.spaces.skype.com' && !searchDir.directory) searchDir.directory = {accessToken: candidate.secret, expiresAt: Number(candidate.expiresOn)};"
+    "        if (aud.includes('presence.teams.microsoft.com') && !searchDir.presence) searchDir.presence = {accessToken: candidate.secret, expiresAt: Number(candidate.expiresOn)};"
     "      } catch (_) {}"
     "    }"
     "    let refreshToken;"
@@ -62,7 +64,7 @@ static NSString *const OT_SESSION_SCRIPT =
     "        }"
     "      } catch (_) {}"
     "    }"
-    "    return JSON.stringify({csaBaseURL: route.chatSvcAggAfd, accessToken: token.secret, expiresAt: Number(token.expiresOn), messaging, search: searchDir.search, directory: searchDir.directory, directoryBaseURL: route.middleTier, refreshToken, oid: claims.oid, tid: claims.tid, name: claims.name || ''});"
+    "    return JSON.stringify({csaBaseURL: route.chatSvcAggAfd, accessToken: token.secret, expiresAt: Number(token.expiresOn), messaging, search: searchDir.search, directory: searchDir.directory, presence: searchDir.presence, presenceBaseURL: route.presenceUPS || route.unifiedPresence || '', directoryBaseURL: route.middleTier, refreshToken, oid: claims.oid, tid: claims.tid, name: claims.name || ''});"
     "  } catch (_) {}"
     "}"
     "return '';"
@@ -190,7 +192,7 @@ int64_t ot_now_unix_ms(void) {
     return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
 }
 
-#define OT_HTTP_SLOTS 12
+#define OT_HTTP_SLOTS 16
 
 static NSObject *ot_http_lock(void) {
     static NSObject *lockObj = nil;
@@ -201,7 +203,7 @@ static NSObject *ot_http_lock(void) {
     return lockObj;
 }
 
-static int32_t g_http_state[OT_HTTP_SLOTS] = {-2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2};
+static int32_t g_http_state[OT_HTTP_SLOTS] = {-2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2};
 static int32_t g_http_status[OT_HTTP_SLOTS] = {0};
 static NSData *g_http_data[OT_HTTP_SLOTS] = {nil};
 static NSString *g_http_location[OT_HTTP_SLOTS] = {nil};
@@ -560,6 +562,21 @@ int32_t ot_renew_start(
                     }
                 }
 
+                NSString *presenceToken = @"";
+                int64_t presenceExpiry = 0;
+                NSDictionary *presence = ot_exchange_scope_sync(
+                    tokenURL, clientStr, currentRefresh,
+                    @"https://presence.teams.microsoft.com/.default",
+                    NULL, NULL
+                );
+                if (presence) {
+                    presenceToken = presence[@"access_token"];
+                    presenceExpiry = ot_expiry_from_dict(presence);
+                    if ([presence[@"refresh_token"] isKindOfClass:[NSString class]] && [(NSString *)presence[@"refresh_token"] length] > 0) {
+                        currentRefresh = presence[@"refresh_token"];
+                    }
+                }
+
                 NSDictionary *outDict = @{
                     @"csaToken": csaToken ? csaToken : @"",
                     @"csaExpiry": @(csaExpiry),
@@ -570,6 +587,8 @@ int32_t ot_renew_start(
                     @"directoryExpiry": @(directoryExpiry),
                     @"graphToken": graphToken ? graphToken : @"",
                     @"graphExpiry": @(graphExpiry),
+                    @"presenceToken": presenceToken ? presenceToken : @"",
+                    @"presenceExpiry": @(presenceExpiry),
                     @"refreshToken": currentRefresh ? currentRefresh : @"",
                 };
                 NSError *serErr = nil;
@@ -1154,5 +1173,75 @@ int64_t ot_ws_poll(uint8_t *out_buf, uint64_t out_cap) {
         }
         if (st == -1) return -1;
         return 0;
+    }
+}
+
+static BOOL ot_has_bundle_id(void) {
+    NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
+    return bid != nil && bid.length > 0;
+}
+
+void ot_notify_request_auth(void) {
+    @autoreleasepool {
+        if (!ot_has_bundle_id()) return;
+        @try {
+            UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+            [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
+                                  completionHandler:^(BOOL granted, NSError *error) {
+                                      (void)granted;
+                                      (void)error;
+                                  }];
+        } @catch (NSException *exception) {
+            (void)exception;
+        }
+    }
+}
+
+void ot_notify_post(const char *title, const char *body, const char *thread_id, const char *identifier, int32_t sound) {
+    @autoreleasepool {
+        if (!ot_has_bundle_id() || !identifier || identifier[0] == '\0') return;
+        @try {
+            UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
+            content.title = title ? [NSString stringWithUTF8String:title] : @"OpenTeams";
+            content.body = body ? [NSString stringWithUTF8String:body] : @"";
+            if (thread_id && thread_id[0] != '\0') {
+                content.threadIdentifier = [NSString stringWithUTF8String:thread_id];
+            }
+            content.sound = sound != 0 ? [UNNotificationSound defaultSound] : nil;
+            NSString *ident = [NSString stringWithUTF8String:identifier];
+            UNNotificationRequest *req = [UNNotificationRequest requestWithIdentifier:ident content:content trigger:nil];
+            [[UNUserNotificationCenter currentNotificationCenter] addNotificationRequest:req withCompletionHandler:nil];
+        } @catch (NSException *exception) {
+            (void)exception;
+        }
+    }
+}
+
+int32_t ot_open_url(const char *url_str) {
+    @autoreleasepool {
+        if (!url_str || url_str[0] == '\0') return -1;
+        NSString *raw = [NSString stringWithUTF8String:url_str];
+        if (!raw) return -1;
+        NSURL *url = [NSURL URLWithString:raw];
+        if (!url || !url.scheme) return -1;
+        NSString *scheme = url.scheme.lowercaseString;
+        if (!([scheme isEqualToString:@"https"] || [scheme isEqualToString:@"http"] || [scheme isEqualToString:@"msteams"])) {
+            return -1;
+        }
+        BOOL ok = [[NSWorkspace sharedWorkspace] openURL:url];
+        return ok ? 0 : -1;
+    }
+}
+
+int32_t ot_clipboard_copy(const char *text) {
+    @autoreleasepool {
+        if (!text) return -1;
+        NSString *str = [NSString stringWithUTF8String:text];
+        if (!str) return -1;
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        if (!pb) return -1;
+        [pb clearContents];
+        BOOL ok = [pb setString:str forType:NSPasteboardTypeString];
+        return ok ? 0 : -1;
     }
 }

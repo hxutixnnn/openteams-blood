@@ -62,6 +62,12 @@ pub struct Room {
     pub draft: str = ""
     pub pinned: bool = false
     pub muted: bool = false
+    pub peer_mri: str = ""
+    pub availability: str = ""
+    pub status_note: str = ""
+    pub typing_who: str = ""
+    pub typing_until_ms: i64 = 0
+    pub read_by_peer_ms: i64 = 0
     pub kind: RoomKind
     pub title: str
     pub initials: str
@@ -575,6 +581,8 @@ pub fn parse_chats_json(text: str, own_account_id: str) -> Vec<Room> {
             let title = item.str_or("title", "")?.trim()
             let member_names = ""
             let member_count: u64 = 0
+            let other_count: u64 = 0
+            let first_other_mri = ""
             if item.opt_field("members")? is .Some(marr_ref) {
                 let marr = marr_ref
                 loop {
@@ -587,6 +595,12 @@ pub fn parse_chats_json(text: str, own_account_id: str) -> Vec<Room> {
                     if dname.starts_with("Bot-") { dname = "Bot" }
                     member_count += 1
                     let is_self = !own_account_id.is_empty() && mid.contains(own_account_id)
+                    if !is_self {
+                        other_count += 1
+                        if first_other_mri.is_empty() && !mid.is_empty() {
+                            first_other_mri = mid.clone()
+                        }
+                    }
                     if !dname.is_empty() && !is_self {
                         if member_names.is_empty() {
                             member_names = dname
@@ -634,9 +648,11 @@ pub fn parse_chats_json(text: str, own_account_id: str) -> Vec<Room> {
             } else {
                 if !preview.is_empty() { preview.clone() } else { "Direct message" }
             }
+            let peer_mri = if kind == .Direct && other_count == 1 { first_other_mri } else { "" }
             rooms.push(Room {
                 id: next_id
                 remote_id: rid.clone()
+                peer_mri: peer_mri
                 kind: kind
                 title: title.clone()
                 initials: initials_for(title)

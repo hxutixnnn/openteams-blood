@@ -32,6 +32,8 @@ pub struct RealtimeClient {
     account: str = ""
     route: str = ""
     deadline: i64 = 0
+    next_ping_ms: i64 = 0
+    ping_seq: u64 = 0
     buffer: Vec<u8> = Vec.with_capacity<u8>(0)
 }
 
@@ -61,6 +63,8 @@ pub fn RealtimeClient.start(mut c: RealtimeClient, sess: openteams_blood.auth.Te
     c.account = sess.account_id.clone()
     c.buffer = openteams_blood.auth.zero_buf(FRAME_CAP)
     c.deadline = now + 20000i64
+    c.next_ping_ms = 0
+    c.ping_seq = 0
     c.needs_reauth = false
     c.phase = .Connecting
     true
@@ -71,6 +75,8 @@ pub fn RealtimeClient.stop(mut c: RealtimeClient) needs { openteams_blood.auth.M
     c.phase = .Idle
     c.token = ""
     c.route = ""
+    c.next_ping_ms = 0
+    c.ping_seq = 0
     c.buffer = Vec.with_capacity<u8>(0)
 }
 
@@ -255,17 +261,27 @@ priv fn handle_data(mut c: RealtimeClient, push: bool, data: str) -> Option<Real
 
 pub fn RealtimeClient.poll(mut c: RealtimeClient) -> Option<RealtimeEvent> needs { openteams_blood.auth.MacNative } {
     if c.phase == .Idle { return .None }
-    if openteams_blood.auth.MacNative.now_unix_ms() >= c.deadline { return disconnect(mut c) }
+    let now = openteams_blood.auth.MacNative.now_unix_ms()
+    if now >= c.deadline { return disconnect(mut c) }
     if c.phase == .Registering {
         let .Some(r) = openteams_blood.channels.poll_request(SLOT_REALTIME_REG) else { return .None }
         c.needs_reauth = r.status == 401i32
         if r.status < 200i32 || r.status >= 300i32 { return disconnect(mut c) }
         c.phase = .Connected
+        c.next_ping_ms = now + 40000i64
         return .Some(RealtimeEvent.Connected)
     }
     let n = openteams_blood.auth.MacNative.ws_poll(mut c.buffer, FRAME_CAP)
     if n < 0 { return disconnect(mut c) }
-    if n == 0 { return .None }
+    if n == 0 {
+        if c.phase == .Connected && c.next_ping_ms > 0 && now >= c.next_ping_ms {
+            c.ping_seq += 1u64
+            if !socket_write("5:${c.ping_seq}+::{\"name\":\"ping\"}", false) { return disconnect(mut c) }
+            c.next_ping_ms = now + 40000i64
+        }
+        return .None
+    }
+    if c.phase == .Connected { c.next_ping_ms = now + 40000i64 }
     let .Some(text) = openteams_blood.auth.decode_buf_utf8(c.buffer, n) else { return .None }
     if text.starts_with("1:") && c.phase == .Connecting {
         let token = openteams_blood.messaging.json_escape(c.token)

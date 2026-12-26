@@ -42,6 +42,12 @@ enum Msg {
     ChannelTick
     SearchTick
     ControlsTick
+    RealtimeTick
+    PresenceTick
+    ToggleStatusPanel
+    SetOwnAvailability(str)
+    StatusNoteChange(ui.FieldChange)
+    SaveOwnStatusNote
 }
 
 struct State {
@@ -65,6 +71,17 @@ struct State {
     chan_sync: channels.ChannelSync = channels.ChannelSync {}
     search_sync: search.SearchSync = search.SearchSync {}
     controls_sync: controls.ControlsSync = controls.ControlsSync {}
+    rt: realtime.RealtimeClient = realtime.RealtimeClient {}
+    rt_connected: bool = false
+    rt_retry_after_ms: i64 = 0
+    rt_backoff_ms: i64 = 2000
+    live_rt_started: bool = false
+    pres_sync: presence.PresenceSync = presence.PresenceSync {}
+    presence_last_fetch_secs: i64 = 0
+    own_availability: str = "Available"
+    own_status_note: str = ""
+    status_panel_open: bool = false
+    status_note_field: ui.TextField = ui.TextField {}
     chan_teams: Vec<channels.TeamEntry> = Vec.with_capacity<channels.TeamEntry>(0)
     chan_team_cursor: u64 = 0
     loaded_channels: Vec<channels.ChannelEntry> = Vec.with_capacity<channels.ChannelEntry>(0)
@@ -115,7 +132,7 @@ fn seed_state() -> State {
         from_me: true, likes: 2, liked_by_me: false, reactions: move r0_m1_reacts, replies: Vec.with_capacity<teams.Reply>(0)
     })
     rooms.push(teams.Room {
-        id: 0, pinned: true, kind: .Channel, title: "#openteams-blood", initials: "OB"
+        id: 0, pinned: true, read_by_peer_ms: 1766740800000i64, kind: .Channel, title: "#openteams-blood", initials: "OB"
         topic: "Thread-first Blood rebuild · 4 members"
         avatar_rgb: 0x5B5FC7, unread: 0, messages: move r0_msgs, messages_loaded: true
     })
@@ -155,7 +172,7 @@ fn seed_state() -> State {
         from_me: false, likes: 0, liked_by_me: false, replies: Vec.with_capacity<teams.Reply>(0)
     })
     rooms.push(teams.Room {
-        id: 3, kind: .Direct, title: "Minh Pham", initials: "MP"
+        id: 3, kind: .Direct, title: "Minh Pham", initials: "MP", availability: "Available"
         topic: "Available · Engineering"
         avatar_rgb: 0x2F855A, unread: 2, messages: move r3_msgs, messages_loaded: true
     })
@@ -169,7 +186,7 @@ fn seed_state() -> State {
         from_me: false, likes: 1, liked_by_me: false, reactions: move r4_m0_reacts, replies: Vec.with_capacity<teams.Reply>(0)
     })
     rooms.push(teams.Room {
-        id: 4, kind: .Direct, title: "Linh Tran", initials: "LT"
+        id: 4, kind: .Direct, title: "Linh Tran", initials: "LT", availability: "Busy"
         topic: "Active now · Product"
         avatar_rgb: 0x9B2C2C, unread: 0, messages: move r4_msgs, messages_loaded: true
     })
@@ -314,6 +331,77 @@ fn toggle_reaction_local(mut m: teams.Message, key: str) -> bool {
     added
 }
 
+struct NativeNotice {
+    title: str
+    body: str
+    thread_id: str
+    msg_id: str
+    sound: i32
+}
+
+fn post_native_notification(n: NativeNotice) needs { auth.MacNative } {
+    provide { std.mem.Arena } {
+        let applied = try {
+            let t = std.ffi.CStr.from_str(n.title)?
+            let b = std.ffi.CStr.from_str(n.body)?
+            let th = std.ffi.CStr.from_str(n.thread_id)?
+            let id = std.ffi.CStr.from_str(n.msg_id)?
+            auth.MacNative.notify_post(t, b, th, id, n.sound)
+            true
+        } catch {
+            std.Malformed { .. } => false
+        }
+        let _ = applied
+    }
+}
+
+fn draw_presence_dot(mut v: ui.View<Msg>, key: str, avail: str) {
+    let dot_st = v.style(ui.Style {
+        radius: 4.0
+        bg: .Some(ui.Color.from_rgb(presence.availability_rgb(avail), 1.0))
+    })
+    v.row(key, ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot_st }) { mut v =>
+        v.space()
+    }
+}
+
+fn same_mri(a: str, b: str) -> bool {
+    if a.is_empty() || b.is_empty() { return false }
+    a == b || a == "8:orgid:${b}" || b == "8:orgid:${a}"
+}
+
+fn effective_presence_base(sess: auth.TeamsSession) -> str {
+    let base = sess.presence_base.trim()
+    if base.is_empty() {
+        "https://presence.teams.microsoft.com"
+    } else if base.ends_with("/") && base.len() > 1 {
+        base[0..(base.len() - 1)].clone()
+    } else {
+        base
+    }
+}
+
+fn start_presence_batch(mut s: State, sess: auth.TeamsSession) -> bool needs { auth.MacNative } {
+    if s.pres_sync.pending { return false }
+    let ids = Vec.with_capacity<str>(s.rooms.len() + 1)
+    if !sess.account_id.is_empty() {
+        ids.push("8:orgid:${sess.account_id}")
+    }
+    for i in 0..s.rooms.len() {
+        if !s.rooms[i].peer_mri.is_empty() {
+            ids.push(s.rooms[i].peer_mri.clone())
+        }
+    }
+    if ids.is_empty() { return false }
+    s.pres_sync.presence_token = sess.presence_token.clone()
+    let base = effective_presence_base(sess)
+    let started = s.pres_sync.start_fetch_presence(sess, base, ids)
+    if started {
+        s.presence_last_fetch_secs = auth.MacNative.now_unix_secs()
+    }
+    started
+}
+
 fn draw_room_row(s: State, mut v: ui.View<Msg>, t: ui.Theme, i: u64, title_font: ui.StyleId, key_prefix: str) {
     let is_sel = i == s.selected_room
     let row_bg = if is_sel { ui.Color.from_rgb(0x2B2F4A, 1.0) } else { t.surface }
@@ -331,6 +419,9 @@ fn draw_room_row(s: State, mut v: ui.View<Msg>, t: ui.Theme, i: u64, title_font:
     v.row("${key_prefix}_${i}", ui.Box { align: .Center, gap: 6.0, style: row_st }) { mut v =>
         v.on_click(.SelectRoom(i))
         ui.kit.avatar_initials(mut v, "${key_prefix}_av_${i}", s.rooms[i].initials, 24.0, av_bg, fg, .Circle)
+        if !s.rooms[i].availability.is_empty() {
+            draw_presence_dot(mut v, "${key_prefix}_pd_${i}", s.rooms[i].availability)
+        }
         v.text("${key_prefix}_t_${i}", s.rooms[i].title, title_font)
         v.space()
         if s.rooms[i].muted {
@@ -411,9 +502,23 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
             v.row("sess_badge_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                 ui.kit.badge(mut v, "sess_badge", auth.tier_badge_label(s.auth_ctrl.tier), tier_badge_tone(s.auth_ctrl.tier), .Dark)
                 v.space()
+                if s.rt_connected {
+                    ui.kit.badge(mut v, "ws_live_badge", "WS Live", .Ok, .Dark)
+                }
             }
             v.text("sess_acct", s.auth_ctrl.account_label, acct_font)
             v.text("sess_detail", s.auth_ctrl.status_detail, sub_font)
+            v.row("sess_pres_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                draw_presence_dot(mut v, "own_pres_dot", s.own_availability)
+                v.text("own_pres_lbl", s.own_availability, sub_font)
+                v.space()
+                let st_btn = ui.kit.ButtonStyle {
+                    kind: if s.status_panel_open { .Primary } else { .Ghost }
+                    size: .Sm
+                    radius: 6.0
+                }
+                ui.kit.button(mut v, "own_status_btn", "Status", st_btn, .Dark, .ToggleStatusPanel)
+            }
             v.row("sess_actions", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                 if is_unauth {
                     let sign_btn = ui.kit.ButtonStyle { kind: .Primary, size: .Sm, radius: 6.0 }
@@ -537,6 +642,47 @@ fn draw_search_panel(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
     }
 }
 
+fn draw_status_panel(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+    let panel_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x1D2030, 1.0))
+        pad: ui.Insets.all(12.0)
+        border_w: 1.0
+        border: .Some(t.accent)
+    })
+    let label_font = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+    let sub_font = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.muted) })
+    v.col("status_panel", ui.Box { gap: 8.0, style: panel_st }) { mut v =>
+        v.row("stp_hdr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            draw_presence_dot(mut v, "stp_dot", s.own_availability)
+            v.text("stp_title", "Your Status", label_font)
+            if !s.own_status_note.is_empty() {
+                v.text("stp_cur_note", s.own_status_note, sub_font)
+            }
+            v.space()
+            let close_st = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }
+            ui.kit.button(mut v, "stp_close", "Close", close_st, .Dark, .ToggleStatusPanel)
+        }
+        v.row("stp_choices", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            let avail_list = ["Available", "Busy", "DoNotDisturb", "Away", "Offline"]
+            for k in 0..5u64 {
+                let opt = avail_list[k].clone()
+                let active = s.own_availability == opt
+                let b_st = ui.kit.ButtonStyle { kind: if active { .Primary } else { .Secondary }, size: .Sm, radius: 6.0 }
+                let lbl = if opt == "DoNotDisturb" { "DND" } else { opt.clone() }
+                ui.kit.button(mut v, "stp_av_${k}", lbl, b_st, .Dark, .SetOwnAvailability(move opt))
+            }
+        }
+        v.row("stp_note_row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.col("stp_note_w", ui.Box { w: .Fill }) { mut v =>
+                v.key(ui.KeyIn.Enter, ui.Mods {}, .SaveOwnStatusNote)
+                ui.kit.field(mut v, "stp_note_field", "Set a status note", s.status_note_field, .Dark) { move ch => .StatusNoteChange(move ch) }
+            }
+            let save_st = ui.kit.ButtonStyle { kind: .Primary, size: .Sm, radius: 6.0 }
+            ui.kit.button(mut v, "stp_save", "Save", save_st, .Dark, .SaveOwnStatusNote)
+        }
+    }
+}
+
 fn draw_saved_panel(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
     let panel_st = v.style(ui.Style {
         bg: .Some(ui.Color.from_rgb(0x1D2030, 1.0))
@@ -632,8 +778,15 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
     v.col("timeline_pane", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.row("room_header", ui.Box { align: .Center, gap: 6.0, style: header_st }) { mut v =>
             v.col("room_meta", ui.Box { gap: 2.0 }) { mut v =>
-                v.text("room_title", room.title, title_font)
-                v.text("room_topic", room.topic, sub_font)
+                v.row("room_title_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                    v.text("room_title", room.title, title_font)
+                    if room.kind == .Direct && !room.availability.is_empty() {
+                        draw_presence_dot(mut v, "hdr_pres_dot", room.availability)
+                        ui.kit.badge(mut v, "hdr_pres_b", room.availability, .Neutral, .Dark)
+                    }
+                }
+                let topic_txt = if !room.status_note.is_empty() { "${room.topic} · ${room.status_note}" } else { room.topic.clone() }
+                v.text("room_topic", topic_txt, sub_font)
             }
             v.space()
             if !s.status_banner.is_empty() && !show_undo {
@@ -660,6 +813,10 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
                 v.text("pin_b_txt", pinned_preview, sub_font)
                 v.space()
             }
+        }
+
+        if s.status_panel_open {
+            draw_status_panel(s, mut v, t)
         }
 
         if s.search_panel_open {
@@ -733,6 +890,8 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
                         } else if m.delivery_state == 2u8 {
                             let retry_btn = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
                             ui.kit.button(mut v, "retry_${m.id}", "Failed · Retry", retry_btn, .Dark, .RetryFailed(m.id))
+                        } else if m.from_me && !m.deleted && room.read_by_peer_ms > 0 && m.arrival_ms > 0 && m.arrival_ms <= room.read_by_peer_ms {
+                            v.text("mseen_${m.id}", "Seen", sub_font)
                         }
                         v.space()
                         if !m.deleted && !is_editing {
@@ -777,6 +936,12 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
                         }
                     }
                 }
+            }
+        }
+
+        if !room.typing_who.is_empty() {
+            v.row("typing_bar", ui.Box { align: .Center, gap: 6.0, style: v.style(ui.Style { pad: ui.Insets.all(6.0) }) }) { mut v =>
+                v.text("typing_lbl", "${room.typing_who} is typing...", sub_font)
             }
         }
 
@@ -939,6 +1104,20 @@ fn schedule_controls(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
     move cmds
 }
 
+fn schedule_realtime(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+    if ms > 0 {
+        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .RealtimeTick)
+    }
+    move cmds
+}
+
+fn schedule_presence(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+    if ms > 0 {
+        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .PresenceTick)
+    }
+    move cmds
+}
+
 fn merge_rooms(mut s: State, move incoming: Vec<teams.Room>) {
     let selected_remote = if s.selected_room < s.rooms.len() {
         s.rooms[s.selected_room].remote_id.clone()
@@ -955,6 +1134,16 @@ fn merge_rooms(mut s: State, move incoming: Vec<teams.Room>) {
         for j in 0..s.rooms.len() {
             if !incoming[i].remote_id.is_empty() && incoming[i].remote_id == s.rooms[j].remote_id {
                 incoming[i].draft = s.rooms[j].draft.clone()
+                incoming[i].pinned = s.rooms[j].pinned
+                incoming[i].muted = s.rooms[j].muted
+                if incoming[i].peer_mri.is_empty() {
+                    incoming[i].peer_mri = s.rooms[j].peer_mri.clone()
+                }
+                incoming[i].availability = s.rooms[j].availability.clone()
+                incoming[i].status_note = s.rooms[j].status_note.clone()
+                incoming[i].typing_who = s.rooms[j].typing_who.clone()
+                incoming[i].typing_until_ms = s.rooms[j].typing_until_ms
+                incoming[i].read_by_peer_ms = s.rooms[j].read_by_peer_ms
                 if s.rooms[j].messages_loaded {
                     incoming[i].messages = s.rooms[j].messages.clone()
                     incoming[i].messages_loaded = true
@@ -1044,6 +1233,18 @@ fn maybe_start_live_sync(mut s: State, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 if s.chan_sync.start_fetch_teams(sess) {
                     s.live_channels_requested = true
                     cmds = schedule_channel(move cmds, 150u64)
+                }
+            }
+            if !s.live_rt_started && !sess.messaging_token.is_empty() {
+                auth.MacNative.notify_request_auth()
+                if s.rt.start(sess) {
+                    s.live_rt_started = true
+                    cmds = schedule_realtime(move cmds, 100u64)
+                }
+            }
+            if s.presence_last_fetch_secs == 0 && !s.rooms.is_empty() && !sess.messaging_token.is_empty() {
+                if start_presence_batch(mut s, sess) {
+                    cmds = schedule_presence(move cmds, 400u64)
                 }
             }
         }
@@ -1640,10 +1841,208 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 return schedule_controls(move cmds, 150u64)
             }
         }
+        .ToggleStatusPanel => {
+            s.status_panel_open = !s.status_panel_open
+            if s.status_panel_open {
+                s.status_note_field.set(s.own_status_note.clone())
+            }
+        }
+        .SetOwnAvailability(avail) => {
+            s.own_availability = avail.clone()
+            if s.auth_ctrl.tier == .Live {
+                if s.auth_ctrl.session is .Some(sess) {
+                    s.pres_sync.presence_token = sess.presence_token.clone()
+                    let base = effective_presence_base(sess)
+                    if s.pres_sync.start_set_availability(sess, base, avail) {
+                        return schedule_presence(move cmds, 150u64)
+                    }
+                }
+            }
+        }
+        .StatusNoteChange(ch) => {
+            let _ = s.status_note_field.apply_change(ch)
+        }
+        .SaveOwnStatusNote => {
+            let note = s.status_note_field.value.trim()
+            s.own_status_note = note.clone()
+            s.status_panel_open = false
+            if s.auth_ctrl.tier == .Live {
+                if s.auth_ctrl.session is .Some(sess) {
+                    s.pres_sync.presence_token = sess.presence_token.clone()
+                    let base = effective_presence_base(sess)
+                    let expiry = "9999-12-31T00:00:00.000Z"
+                    if s.pres_sync.start_set_note(sess, base, note, expiry) {
+                        return schedule_presence(move cmds, 150u64)
+                    }
+                }
+            }
+        }
+        .PresenceTick => {
+            if s.pres_sync.poll() {
+                if s.pres_sync.needs_reauth {
+                    let ms = s.auth_ctrl.trigger_refresh()
+                    return schedule_tick(move cmds, ms)
+                }
+                if s.pres_sync.ok {
+                    let own_id = match s.auth_ctrl.session {
+                        .Some(sess) => sess.account_id.clone()
+                        .None => ""
+                    }
+                    for i in 0..s.pres_sync.entries.len() {
+                        let e = s.pres_sync.entries[i]
+                        if !own_id.is_empty() && same_mri(e.mri, own_id) {
+                            if !e.availability.is_empty() { s.own_availability = e.availability.clone() }
+                            s.own_status_note = e.note.clone()
+                        }
+                        for r in mut s.rooms {
+                            if same_mri(r.peer_mri, e.mri) {
+                                if !e.availability.is_empty() { r.availability = e.availability.clone() }
+                                r.status_note = if !e.out_of_office.is_empty() { e.out_of_office.clone() } else { e.note.clone() }
+                            }
+                        }
+                    }
+                }
+            }
+            if s.pres_sync.pending {
+                return schedule_presence(move cmds, 150u64)
+            }
+            if s.auth_ctrl.tier == .Live {
+                if s.auth_ctrl.session is .Some(sess) {
+                    let now = auth.MacNative.now_unix_secs()
+                    if now - s.presence_last_fetch_secs >= 60 {
+                        if start_presence_batch(mut s, sess) {
+                            return schedule_presence(move cmds, 150u64)
+                        }
+                    }
+                }
+                return schedule_presence(move cmds, 60000u64)
+            }
+        }
+        .RealtimeTick => {
+            let now_ms = auth.MacNative.now_unix_ms()
+            for r in mut s.rooms {
+                if !r.typing_who.is_empty() && r.typing_until_ms > 0 && now_ms >= r.typing_until_ms {
+                    r.typing_who = ""
+                    r.typing_until_ms = 0
+                }
+            }
+            if s.auth_ctrl.tier != .Live {
+                s.rt.stop()
+                s.rt_connected = false
+                s.live_rt_started = false
+                return move cmds
+            }
+            if s.rt.phase == .Idle && now_ms >= s.rt_retry_after_ms {
+                if s.auth_ctrl.session is .Some(sess) {
+                    let _ = s.rt.start(sess)
+                }
+            }
+            for _step in 0..8u64 {
+                let .Some(ev) = s.rt.poll() else { break }
+                match ev {
+                    realtime.RealtimeEvent.Connected => {
+                        s.rt_connected = true
+                        s.rt_backoff_ms = 2000
+                    }
+                    realtime.RealtimeEvent.Disconnected => {
+                        s.rt_connected = false
+                        if s.rt.needs_reauth {
+                            let ms = s.auth_ctrl.trigger_refresh()
+                            return schedule_tick(move cmds, ms)
+                        }
+                        s.rt_retry_after_ms = now_ms + s.rt_backoff_ms
+                        let doubled = s.rt_backoff_ms * 2
+                        s.rt_backoff_ms = if doubled > 30000 { 30000 } else { doubled }
+                    }
+                    realtime.RealtimeEvent.Incoming { chat_id, msg_id, sender, sender_id: _, preview, kind } => {
+                        let matched_ix: Option<u64> = .None
+                        for i in 0..s.rooms.len() {
+                            if s.rooms[i].remote_id == chat_id {
+                                matched_ix = .Some(i)
+                                break
+                            }
+                        }
+                        if matched_ix is .Some(ri) {
+                            let is_sel = ri == s.selected_room
+                            s.rooms[ri].typing_who = ""
+                            s.rooms[ri].typing_until_ms = 0
+                            s.rooms[ri].preview = preview.clone()
+                            if !is_sel {
+                                s.rooms[ri].unread += 1
+                                sync_dock_badge(s)
+                            }
+                            if !s.rooms[ri].muted && (!is_sel || kind == "mention") {
+                                post_native_notification(NativeNotice { title: sender, body: preview, thread_id: chat_id.clone(), msg_id: msg_id, sound: 1i32 })
+                            }
+                            if is_sel && s.rooms[ri].team_id.is_empty() {
+                                if s.auth_ctrl.session is .Some(sess) {
+                                    if s.sync.start_fetch_messages(sess, chat_id) {
+                                        cmds = schedule_sync(move cmds, 150u64)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    realtime.RealtimeEvent.Typing { chat_id, who } => {
+                        for r in mut s.rooms {
+                            if r.remote_id == chat_id {
+                                r.typing_who = who.clone()
+                                r.typing_until_ms = if who.is_empty() { 0 } else { now_ms + 6000 }
+                                break
+                            }
+                        }
+                    }
+                    realtime.RealtimeEvent.ReadReceipt { chat_id, by_me, through_ms } => {
+                        let badge_dirty = false
+                        for r in mut s.rooms {
+                            if r.remote_id == chat_id {
+                                if by_me && through_ms >= r.last_arrival_ms {
+                                    r.unread = 0
+                                    badge_dirty = true
+                                } else if !by_me && through_ms > r.read_by_peer_ms {
+                                    r.read_by_peer_ms = through_ms
+                                }
+                                break
+                            }
+                        }
+                        if badge_dirty { sync_dock_badge(s) }
+                    }
+                    realtime.RealtimeEvent.PresenceUpdate { person_id, availability } => {
+                        if s.auth_ctrl.session is .Some(sess) {
+                            if same_mri(person_id, sess.account_id) {
+                                s.own_availability = availability.clone()
+                            }
+                        }
+                        for r in mut s.rooms {
+                            if same_mri(r.peer_mri, person_id) {
+                                r.availability = availability.clone()
+                            }
+                        }
+                    }
+                    realtime.RealtimeEvent.Refresh { chat_id } => {
+                        if s.auth_ctrl.session is .Some(sess) {
+                            let is_sel = s.selected_room < s.rooms.len() && !chat_id.is_empty() && s.rooms[s.selected_room].remote_id == chat_id && s.rooms[s.selected_room].team_id.is_empty()
+                            if is_sel {
+                                if s.sync.start_fetch_messages(sess, chat_id) {
+                                    cmds = schedule_sync(move cmds, 150u64)
+                                }
+                            } else if !s.sync.chats_in_flight {
+                                if s.sync.start_fetch_chats(sess) {
+                                    cmds = schedule_sync(move cmds, 150u64)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return schedule_realtime(move cmds, 100u64)
+        }
         .EscapeKey => {
             if s.editing_msg_id.is_some() {
                 s.editing_msg_id = .None
                 s.edit_field.set("")
+            } else if s.status_panel_open {
+                s.status_panel_open = false
             } else if s.saved_panel_open {
                 s.saved_panel_open = false
             } else if s.search_panel_open {
@@ -1655,11 +2054,19 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         .SignIn => {
             s.live_chats_requested = false
             s.live_channels_requested = false
+            s.live_rt_started = false
+            s.rt_connected = false
+            s.presence_last_fetch_secs = 0
             let ms = s.auth_ctrl.begin_live()
             cmds = schedule_tick(move cmds, ms)
             return maybe_start_live_sync(mut s, move cmds)
         }
         .SignOut => {
+            s.rt.stop()
+            s.rt_connected = false
+            s.live_rt_started = false
+            s.presence_last_fetch_secs = 0
+            s.status_panel_open = false
             s.auth_ctrl.sign_out()
             s.live_chats_requested = false
             s.live_channels_requested = false
@@ -1693,6 +2100,13 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             if move out.rooms_updated is .Some(new_rooms) {
                 merge_rooms(mut s, move new_rooms)
                 sync_dock_badge(s)
+                if s.auth_ctrl.tier == .Live && !s.pres_sync.pending {
+                    if s.auth_ctrl.session is .Some(sess) {
+                        if start_presence_batch(mut s, sess) {
+                            cmds = schedule_presence(move cmds, 150u64)
+                        }
+                    }
+                }
                 if s.selected_room < s.rooms.len() && !s.rooms[s.selected_room].messages_loaded && !s.sync.msgs_in_flight && s.rooms[s.selected_room].team_id.is_empty() {
                     let rid = s.rooms[s.selected_room].remote_id.clone()
                     if !rid.is_empty() {
