@@ -40,6 +40,8 @@ pub struct Message {
     pub edited: bool = false
     pub deleted: bool = false
     pub delivery_state: u8 = 0
+    pub pinned: bool = false
+    pub saved: bool = false
     pub likes: u64
     pub liked_by_me: bool
     pub reactions: Vec<ReactionEntry> = Vec.with_capacity<ReactionEntry>(0)
@@ -58,6 +60,8 @@ pub struct Room {
     pub team_id: str = ""
     pub channel_id: str = ""
     pub draft: str = ""
+    pub pinned: bool = false
+    pub muted: bool = false
     pub kind: RoomKind
     pub title: str
     pub initials: str

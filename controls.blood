@@ -1,0 +1,488 @@
+namespace openteams_blood.controls
+
+const SLOT_CONTROLS: i32 = 10
+const SLOT_SAVED: i32 = 11
+const FOLDER_QUERY: str = "supportsAdditionalSystemGeneratedFolders=true&supportsSliceItems=true"
+const SAVED_STREAM: str = "48:saved"
+
+pub struct SavedEntry {
+    pub chat_id: str
+    pub message_id: str
+    pub root_id: str
+    pub sender: str
+    pub title: str
+    pub preview: str
+}
+
+@derive(Copy, Eq)
+pub enum ControlOp {
+    Idle
+    MuteChat
+    PinChatRead
+    PinChatWrite
+    PinMsgRead
+    PinMsgWrite
+    SaveMsg
+}
+
+pub struct ControlsPollOutcome {
+    pub done: bool = false
+    pub ok: bool = false
+    pub needs_reauth: bool = false
+    pub muted_chat_id: str = ""
+    pub muted_value: bool = false
+    pub pinned_chat_id: str = ""
+    pub pinned_chat_value: bool = false
+    pub pinned_msg_chat: str = ""
+    pub pinned_msg_id: str = ""
+    pub pinned_msg_value: bool = false
+    pub saved_msg_id: str = ""
+    pub saved_value: bool = false
+    pub saved_list_updated: Option<Vec<SavedEntry>> = .None
+    pub error: str = ""
+}
+
+pub struct ControlsSync {
+    pub op: ControlOp = .Idle
+    pub saved_in_flight: bool = false
+    pub target_chat_id: str = ""
+    pub target_msg_id: str = ""
+    pub target_bool: bool = false
+    pub active_csa_base: str = ""
+    pub active_msg_base: str = ""
+    pub active_csa_token: str = ""
+    pub active_msg_token: str = ""
+    pub last_status: i32 = 0
+}
+
+priv struct HttpCtrlCall {
+    slot: i32
+    method: str
+    url: str
+    bearer: str
+    extra_name: str
+    extra_val: str
+    body: str
+}
+
+priv fn trim_slash(s: str) -> str {
+    if s.ends_with("/") && s.len() > 1 {
+        s[0..(s.len() - 1)].clone()
+    } else {
+        s.clone()
+    }
+}
+
+priv fn start_ctrl_http(call: HttpCtrlCall) -> bool needs { openteams_blood.auth.MacNative } {
+    let bytes = std.bytes.of_str(call.body)
+    let rc = -1i32
+    provide { std.mem.Arena } {
+        rc = try {
+            let m = std.ffi.CStr.from_str(call.method)?
+            let u = std.ffi.CStr.from_str(call.url)?
+            let b = std.ffi.CStr.from_str(call.bearer)?
+            let ek = std.ffi.CStr.from_str(call.extra_name)?
+            let ev = std.ffi.CStr.from_str(call.extra_val)?
+            openteams_blood.auth.MacNative.http_async_start(call.slot, m, u, b, ek, ev, bytes, bytes.len())
+        } catch {
+            std.Malformed { .. } => -1i32
+        }
+    }
+    rc == 0i32
+}
+
+priv fn take_slot_resp(slot: i32) -> Option<openteams_blood.channels.Response> needs { openteams_blood.auth.MacNative } {
+    openteams_blood.channels.poll_request(slot)
+}
+
+priv fn effective_msg_base(sess: openteams_blood.auth.TeamsSession) -> str {
+    if !sess.messaging_base.is_empty() {
+        trim_slash(sess.messaging_base)
+    } else {
+        trim_slash(openteams_blood.auth.derive_messaging_base(sess.csa_base))
+    }
+}
+
+pub fn ControlsSync.start_set_muted(mut c: ControlsSync, sess: openteams_blood.auth.TeamsSession, chat_id: str, muted: bool) -> bool needs { openteams_blood.auth.MacNative } {
+    if c.op != .Idle || chat_id.is_empty() || sess.messaging_token.is_empty() { return false }
+    let base = effective_msg_base(sess)
+    if base.is_empty() { return false }
+    let url = "${base}/v1/users/ME/conversations/${openteams_blood.teams.url_encode(chat_id)}/properties?name=alerts"
+    let val = if muted { "false" } else { "true" }
+    let body = "{\"alerts\":\"${val}\"}"
+    if !start_ctrl_http(HttpCtrlCall {
+        slot: SLOT_CONTROLS
+        method: "PUT"
+        url: url
+        bearer: sess.messaging_token.clone()
+        extra_name: ""
+        extra_val: ""
+        body: body
+    }) { return false }
+    c.op = .MuteChat
+    c.target_chat_id = chat_id.clone()
+    c.target_bool = muted
+    true
+}
+
+pub fn ControlsSync.start_toggle_pin_chat(mut c: ControlsSync, sess: openteams_blood.auth.TeamsSession, chat_id: str, pin: bool) -> bool needs { openteams_blood.auth.MacNative } {
+    if c.op != .Idle || chat_id.is_empty() || sess.csa_token.is_empty() || sess.csa_base.is_empty() { return false }
+    let base = trim_slash(sess.csa_base)
+    let url = "${base}/api/v1/teams/users/me/conversationFolders?${FOLDER_QUERY}"
+    if !start_ctrl_http(HttpCtrlCall {
+        slot: SLOT_CONTROLS
+        method: "GET"
+        url: url
+        bearer: sess.csa_token.clone()
+        extra_name: ""
+        extra_val: ""
+        body: ""
+    }) { return false }
+    c.op = .PinChatRead
+    c.target_chat_id = chat_id.clone()
+    c.target_bool = pin
+    c.active_csa_base = base
+    c.active_csa_token = sess.csa_token.clone()
+    true
+}
+
+pub fn ControlsSync.start_toggle_pin_message(mut c: ControlsSync, sess: openteams_blood.auth.TeamsSession, chat_id: str, msg_id: str, pin: bool) -> bool needs { openteams_blood.auth.MacNative } {
+    if c.op != .Idle || chat_id.is_empty() || msg_id.is_empty() || sess.messaging_token.is_empty() { return false }
+    let base = effective_msg_base(sess)
+    if base.is_empty() { return false }
+    let url = "${base}/v1/threads/${openteams_blood.teams.url_encode(chat_id)}?view=msnp24Equivalent"
+    if !start_ctrl_http(HttpCtrlCall {
+        slot: SLOT_CONTROLS
+        method: "GET"
+        url: url
+        bearer: sess.messaging_token.clone()
+        extra_name: ""
+        extra_val: ""
+        body: ""
+    }) { return false }
+    c.op = .PinMsgRead
+    c.target_chat_id = chat_id.clone()
+    c.target_msg_id = msg_id.clone()
+    c.target_bool = pin
+    c.active_msg_base = base
+    c.active_msg_token = sess.messaging_token.clone()
+    true
+}
+
+pub struct SaveRequest {
+    pub chat_id: str
+    pub root_id: str
+    pub message_id: str
+    pub save: bool
+}
+
+pub fn ControlsSync.start_set_saved(mut c: ControlsSync, sess: openteams_blood.auth.TeamsSession, req: SaveRequest) -> bool needs { openteams_blood.auth.MacNative } {
+    if c.op != .Idle || req.chat_id.is_empty() || req.message_id.is_empty() || sess.messaging_token.is_empty() { return false }
+    let base = effective_msg_base(sess)
+    if base.is_empty() { return false }
+    let mid_num = try { std.num.parse_u64(req.message_id)? } catch { std.Malformed { .. } => return false, std.Overflow { .. } => return false }
+    let root = if req.root_id.is_empty() { req.message_id.clone() } else { req.root_id.clone() }
+    let url = "${base}/v1/users/ME/conversations/${openteams_blood.teams.url_encode(req.chat_id)}/rcmetadata/${openteams_blood.teams.url_encode(root)}"
+    let flag = if req.save { 1u64 } else { 0u64 }
+    let body = "{\"s\":${flag},\"mid\":${mid_num}}"
+    let cv = "${openteams_blood.auth.new_uuid()}.0"
+    if !start_ctrl_http(HttpCtrlCall {
+        slot: SLOT_CONTROLS
+        method: "PUT"
+        url: url
+        bearer: sess.messaging_token.clone()
+        extra_name: "x-ms-teams-migration"
+        extra_val: cv
+        body: body
+    }) { return false }
+    c.op = .SaveMsg
+    c.target_chat_id = req.chat_id.clone()
+    c.target_msg_id = req.message_id.clone()
+    c.target_bool = req.save
+    true
+}
+
+pub fn ControlsSync.start_fetch_saved(mut c: ControlsSync, sess: openteams_blood.auth.TeamsSession) -> bool needs { openteams_blood.auth.MacNative } {
+    if c.saved_in_flight || sess.messaging_token.is_empty() { return false }
+    let base = effective_msg_base(sess)
+    if base.is_empty() { return false }
+    let enc_stream = openteams_blood.teams.url_encode(SAVED_STREAM)
+    let url = "${base}/v1/users/ME/conversations/${enc_stream}/messages?view=msnp24Equivalent%7CsupportsMessageProperties&pageSize=200&startTime=1"
+    if !start_ctrl_http(HttpCtrlCall {
+        slot: SLOT_SAVED
+        method: "GET"
+        url: url
+        bearer: sess.messaging_token.clone()
+        extra_name: "x-ms-teams-migration"
+        extra_val: ""
+        body: ""
+    }) { return false }
+    c.saved_in_flight = true
+    true
+}
+
+priv fn build_pin_chat_body(text: str, chat_id: str, pin: bool) -> Option<str> {
+    let bytes = std.bytes.of_str(text)
+    let root = std.json.Cursor.new(bytes)
+    try {
+        let version = root.str_or("folderHierarchyVersion", "")?
+        if version.is_empty() { return .None }
+        let .Some(folders) = root.opt_field("conversationFolders")? else { return .None }
+        let fav_id = ""
+        loop {
+            let .Some(f) = folders.next_elem()? else { break }
+            let ftype = f.str_or("folderType", "")?
+            let del = f.opt_bool("isDeleted")? ?? false
+            if ftype == "Favorites" && !del {
+                fav_id = f.str_or("id", "")?
+                break
+            }
+        }
+        if fav_id.is_empty() { return .None }
+        let action_json = if pin {
+            "{\"action\":\"AddItem\",\"folderId\":${std.json.encode(fav_id)},\"itemId\":${std.json.encode(chat_id)},\"itemIndex\":0}"
+        } else {
+            "{\"action\":\"RemoveItem\",\"folderId\":${std.json.encode(fav_id)},\"itemId\":${std.json.encode(chat_id)}}"
+        }
+        .Some("{\"folderHierarchyVersion\":${std.json.encode(version)},\"supportsAdditionalSystemGeneratedFolders\":true,\"supportsSliceItems\":true,\"actions\":[${action_json}]}")
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+priv fn build_pinned_items_body(text: str, msg_id: str, pin: bool) -> Option<str> {
+    let bytes = std.bytes.of_str(text)
+    let root = std.json.Cursor.new(bytes)
+    try {
+        let ids = Vec.with_capacity<str>(10)
+        if root.opt_field("properties")? is .Some(props) {
+            if props.opt_field("pinnedItems")? is .Some(pfield) {
+                let pcur = match pfield.kind()? {
+                    .Str => std.json.Cursor.new(std.bytes.of_str(pfield.as_str()?))
+                    .Array => pfield
+                    _ => std.json.Cursor.new(std.bytes.of_str("[]"))
+                }
+                loop {
+                    let .Some(item) = pcur.next_elem()? else { break }
+                    let iid = item.str_or("itemId", "")?
+                    if !iid.is_empty() && iid != msg_id {
+                        ids.push(move iid)
+                    }
+                }
+            }
+        }
+        let inner = "["
+        let emitted = 0u64
+        if pin {
+            inner.push("{\"itemId\":${std.json.encode(msg_id)},\"itemType\":\"Message\"}")
+            emitted = 1u64
+        }
+        for i in 0..ids.len() {
+            if emitted >= 10u64 { break }
+            if emitted > 0 { inner.push(",") }
+            inner.push("{\"itemId\":${std.json.encode(ids[i])},\"itemType\":\"Message\"}")
+            emitted += 1
+        }
+        inner.push("]")
+        .Some("{\"pinnedItems\":${std.json.encode(inner)}}")
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+priv fn parse_saved_list(text: str) -> Vec<SavedEntry> {
+    let out = Vec.with_capacity<SavedEntry>(16)
+    let bytes = std.bytes.of_str(text)
+    let root = std.json.Cursor.new(bytes)
+    let parsed_ok = try {
+        let .Some(msgs) = root.opt_field("messages")? else { return out }
+        loop {
+            let .Some(m) = msgs.next_elem()? else { break }
+            let .Some(props) = m.opt_field("properties")? else { continue }
+            let .Some(afield) = props.opt_field("activity")? else { continue }
+            let act = match afield.kind()? {
+                .Str => std.json.Cursor.new(std.bytes.of_str(afield.as_str()?))
+                .Object => afield
+                _ => continue
+            }
+            let chat_id = act.str_or("sourceThreadId", "")?
+            if chat_id.is_empty() { continue }
+            let msg_id = ""
+            if act.opt_field("sourceMessageId")? is .Some(sm) {
+                msg_id = match sm.kind()? {
+                    .Str => sm.as_str()?
+                    _ => std.text.show(sm.as_u64()?)
+                }
+            }
+            if msg_id.is_empty() { continue }
+            let root_id = msg_id.clone()
+            if act.opt_field("sourceReplyChainId")? is .Some(rc) {
+                let cand = match rc.kind()? {
+                    .Str => rc.as_str()?
+                    _ => std.text.show(rc.as_u64()?)
+                }
+                if !cand.is_empty() { root_id = move cand }
+            }
+            let sender = act.str_or("sourceUserImDisplayName", "")?
+            if sender.is_empty() { sender = "Member" }
+            let title = act.str_or("sourceThreadTopic", "")?
+            if title.is_empty() { title = chat_id.clone() }
+            let preview = act.str_or("messagePreview", "")?
+            if preview.is_empty() { preview = "Saved message" }
+            out.push(SavedEntry {
+                chat_id: chat_id
+                message_id: msg_id
+                root_id: root_id
+                sender: sender
+                title: title
+                preview: preview
+            })
+        }
+        true
+    } catch {
+        std.json.Bad { .. } => false
+    }
+    let _ = parsed_ok
+    out
+}
+
+pub fn ControlsSync.poll(mut c: ControlsSync) -> ControlsPollOutcome needs { openteams_blood.auth.MacNative } {
+    let out = ControlsPollOutcome {}
+
+    if c.op != .Idle {
+        if take_slot_resp(SLOT_CONTROLS) is .Some(resp) {
+            c.last_status = resp.status
+            let prev = c.op
+            c.op = .Idle
+            if resp.status == 401i32 {
+                out.done = true
+                out.needs_reauth = true
+                out.error = "HTTP 401"
+                return out
+            }
+            let http_ok = resp.status >= 200i32 && resp.status < 300i32
+            if !http_ok {
+                out.done = true
+                out.error = "controls HTTP ${resp.status}"
+                return out
+            }
+            if prev == .MuteChat {
+                out.done = true
+                out.ok = true
+                out.muted_chat_id = c.target_chat_id.clone()
+                out.muted_value = c.target_bool
+            } else if prev == .PinChatRead {
+                if build_pin_chat_body(resp.body, c.target_chat_id, c.target_bool) is .Some(body) {
+                    let url = "${c.active_csa_base}/api/v1/teams/users/me/conversationFolders?${FOLDER_QUERY}"
+                    if start_ctrl_http(HttpCtrlCall {
+                        slot: SLOT_CONTROLS
+                        method: "POST"
+                        url: url
+                        bearer: c.active_csa_token.clone()
+                        extra_name: ""
+                        extra_val: ""
+                        body: body
+                    }) {
+                        c.op = .PinChatWrite
+                        return out
+                    }
+                }
+                out.done = true
+                out.error = "missing favorites folder"
+            } else if prev == .PinChatWrite {
+                out.done = true
+                out.ok = true
+                out.pinned_chat_id = c.target_chat_id.clone()
+                out.pinned_chat_value = c.target_bool
+            } else if prev == .PinMsgRead {
+                if build_pinned_items_body(resp.body, c.target_msg_id, c.target_bool) is .Some(body) {
+                    let url = "${c.active_msg_base}/v1/threads/${openteams_blood.teams.url_encode(c.target_chat_id)}/properties?name=pinnedItems"
+                    if start_ctrl_http(HttpCtrlCall {
+                        slot: SLOT_CONTROLS
+                        method: "PUT"
+                        url: url
+                        bearer: c.active_msg_token.clone()
+                        extra_name: ""
+                        extra_val: ""
+                        body: body
+                    }) {
+                        c.op = .PinMsgWrite
+                        return out
+                    }
+                }
+                out.done = true
+                out.error = "invalid pinnedItems payload"
+            } else if prev == .PinMsgWrite {
+                out.done = true
+                out.ok = true
+                out.pinned_msg_chat = c.target_chat_id.clone()
+                out.pinned_msg_id = c.target_msg_id.clone()
+                out.pinned_msg_value = c.target_bool
+            } else if prev == .SaveMsg {
+                out.done = true
+                out.ok = true
+                out.saved_msg_id = c.target_msg_id.clone()
+                out.saved_value = c.target_bool
+            }
+        }
+    }
+
+    if c.saved_in_flight {
+        if take_slot_resp(SLOT_SAVED) is .Some(resp) {
+            c.saved_in_flight = false
+            c.last_status = resp.status
+            if resp.status == 401i32 {
+                out.done = true
+                out.needs_reauth = true
+                return out
+            }
+            if resp.status >= 200i32 && resp.status < 300i32 {
+                out.done = true
+                out.ok = true
+                out.saved_list_updated = .Some(parse_saved_list(resp.body))
+            } else {
+                out.done = true
+                out.error = "saved HTTP ${resp.status}"
+            }
+        }
+    }
+
+    out
+}
+
+priv fn wait_done(mut c: ControlsSync) -> ControlsPollOutcome needs { openteams_blood.auth.MacNative } {
+    for _i in 0..400u64 {
+        let out = c.poll()
+        if out.done { return out }
+        openteams_blood.auth.MacNative.sleep_ms(20u32)
+    }
+    ControlsPollOutcome {}
+}
+
+pub fn run_e2e_controls(mock_base_url: str) -> u8 needs { openteams_blood.auth.MacNative, std.sys.Stdio } {
+    let sess = openteams_blood.auth.TeamsSession {
+        account_id: "me"
+        csa_base: mock_base_url.clone()
+        csa_token: "mock-csa"
+        messaging_base: mock_base_url.clone()
+        messaging_token: "mock-ic3"
+    }
+    let c = ControlsSync {}
+
+    if !c.start_set_muted(sess, "19:dm-1@unq.gbl.spaces", true) || !wait_done(mut c).ok { return 1u8 }
+    if !c.start_set_muted(sess, "19:dm-1@unq.gbl.spaces", false) || !wait_done(mut c).ok { return 2u8 }
+    if !c.start_toggle_pin_chat(sess, "19:dm-1@unq.gbl.spaces", true) || !wait_done(mut c).ok { return 3u8 }
+    if !c.start_toggle_pin_chat(sess, "19:dm-1@unq.gbl.spaces", false) || !wait_done(mut c).ok { return 4u8 }
+    if !c.start_toggle_pin_message(sess, "19:dm-1@unq.gbl.spaces", "1001", true) || !wait_done(mut c).ok { return 5u8 }
+    if !c.start_toggle_pin_message(sess, "19:dm-1@unq.gbl.spaces", "1001", false) || !wait_done(mut c).ok { return 6u8 }
+    if !c.start_set_saved(sess, SaveRequest { chat_id: "19:dm-1@unq.gbl.spaces", root_id: "1000", message_id: "1001", save: true }) || !wait_done(mut c).ok { return 7u8 }
+    if !c.start_set_saved(sess, SaveRequest { chat_id: "19:dm-1@unq.gbl.spaces", root_id: "1000", message_id: "1001", save: false }) || !wait_done(mut c).ok { return 8u8 }
+    if !c.start_fetch_saved(sess) { return 9u8 }
+    let s_out = wait_done(mut c)
+    let .Some(entries) = s_out.saved_list_updated else { return 10u8 }
+    if entries.len() != 1 || entries[0].message_id != "1001" || entries[0].sender != "Linh Tran" { return 11u8 }
+    if !c.start_set_muted(sess, "unauthorized", true) || !wait_done(mut c).needs_reauth { return 12u8 }
+
+    openteams_blood.auth.write_line("{\"ok\":true,\"mute\":true,\"pin_chat\":true,\"pin_msg\":true,\"save\":true,\"saved_count\":${entries.len()},\"auth_401\":true}")
+    0u8
+}

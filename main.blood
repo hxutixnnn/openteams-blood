@@ -21,6 +21,11 @@ enum Msg {
     RetryFailed(u64)
     MarkUnread
     MarkAllRead
+    TogglePinRoom
+    ToggleMuteRoom
+    TogglePinMessage(u64)
+    ToggleSaveMessage(u64)
+    ToggleSavedPanel
     ToggleSearchPanel
     OpenNewChat
     SetSearchTab(u64)
@@ -36,6 +41,7 @@ enum Msg {
     WriteTick
     ChannelTick
     SearchTick
+    ControlsTick
 }
 
 struct State {
@@ -58,12 +64,15 @@ struct State {
     outbox: messaging.WriteQueue = messaging.WriteQueue {}
     chan_sync: channels.ChannelSync = channels.ChannelSync {}
     search_sync: search.SearchSync = search.SearchSync {}
+    controls_sync: controls.ControlsSync = controls.ControlsSync {}
     chan_teams: Vec<channels.TeamEntry> = Vec.with_capacity<channels.TeamEntry>(0)
     chan_team_cursor: u64 = 0
     loaded_channels: Vec<channels.ChannelEntry> = Vec.with_capacity<channels.ChannelEntry>(0)
     live_chats_requested: bool = false
     live_channels_requested: bool = false
     search_panel_open: bool = false
+    saved_panel_open: bool = false
+    saved_entries: Vec<controls.SavedEntry> = Vec.with_capacity<controls.SavedEntry>(0)
     search_tab: u64 = 0
     search_hits: Vec<search.SearchHit> = Vec.with_capacity<search.SearchHit>(0)
     people_hits: Vec<search.PersonHit> = Vec.with_capacity<search.PersonHit>(0)
@@ -97,8 +106,8 @@ fn seed_state() -> State {
     let r0_msgs = Vec.with_capacity<teams.Message>(2)
     r0_msgs.push(teams.Message {
         id: 1, sender: "Linh Tran", initials: "LT", time: "09:12", arrival_ms: 1766740320000i64
-        body: "P0-5 live: Graph channels, threads, cross-Teams search, and New Chat."
-        from_me: false, likes: 3, liked_by_me: true, reactions: move r0_m0_reacts, replies: move r0_m0_replies
+        body: "P0-7 live: pinned chats, mute, pinned messages, and Saved list."
+        from_me: false, pinned: true, saved: true, likes: 3, liked_by_me: true, reactions: move r0_m0_reacts, replies: move r0_m0_replies
     })
     r0_msgs.push(teams.Message {
         id: 2, sender: "You", initials: "TN", time: "09:20", arrival_ms: 1766740800000i64
@@ -106,7 +115,7 @@ fn seed_state() -> State {
         from_me: true, likes: 2, liked_by_me: false, reactions: move r0_m1_reacts, replies: Vec.with_capacity<teams.Reply>(0)
     })
     rooms.push(teams.Room {
-        id: 0, kind: .Channel, title: "#openteams-blood", initials: "OB"
+        id: 0, pinned: true, kind: .Channel, title: "#openteams-blood", initials: "OB"
         topic: "Thread-first Blood rebuild · 4 members"
         avatar_rgb: 0x5B5FC7, unread: 0, messages: move r0_msgs, messages_loaded: true
     })
@@ -134,7 +143,7 @@ fn seed_state() -> State {
         from_me: false, likes: 1, liked_by_me: false, reactions: move r2_m0_reacts, replies: Vec.with_capacity<teams.Reply>(0)
     })
     rooms.push(teams.Room {
-        id: 2, kind: .Channel, title: "#general", initials: "GN"
+        id: 2, muted: true, kind: .Channel, title: "#general", initials: "GN"
         topic: "Company announcements · 18 members"
         avatar_rgb: 0x2B6CB0, unread: 0, messages: move r2_msgs, messages_loaded: true
     })
@@ -165,11 +174,22 @@ fn seed_state() -> State {
         avatar_rgb: 0x9B2C2C, unread: 0, messages: move r4_msgs, messages_loaded: true
     })
 
+    let saved = Vec.with_capacity<controls.SavedEntry>(1)
+    saved.push(controls.SavedEntry {
+        chat_id: "#openteams-blood"
+        message_id: "1"
+        root_id: "1"
+        sender: "Linh Tran"
+        title: "#openteams-blood"
+        preview: "P0-7 live: pinned chats, mute, pinned messages, and Saved list."
+    })
+
     State {
         rooms: move rooms
         selected_room: 0
         open_thread_msg_id: .Some(1)
         filter_tab: 0
+        saved_entries: move saved
     }
 }
 
@@ -294,37 +314,64 @@ fn toggle_reaction_local(mut m: teams.Message, key: str) -> bool {
     added
 }
 
+fn draw_room_row(s: State, mut v: ui.View<Msg>, t: ui.Theme, i: u64, title_font: ui.StyleId, key_prefix: str) {
+    let is_sel = i == s.selected_room
+    let row_bg = if is_sel { ui.Color.from_rgb(0x2B2F4A, 1.0) } else { t.surface }
+    let row_st = v.style(ui.Style {
+        radius: 8.0
+        corners: .Squircle
+        bg: .Some(row_bg)
+        hover_bg: .Some(ui.Color.from_rgb(0x23263B, 1.0))
+        pad: ui.Insets.all(8.0)
+        border_w: if is_sel { 1.0 } else { 0.0 }
+        border: .Some(t.accent)
+    })
+    let av_bg = ui.Color.from_rgb(s.rooms[i].avatar_rgb, 1.0)
+    let fg = ui.Color.from_rgb(0xFFFFFF, 1.0)
+    v.row("${key_prefix}_${i}", ui.Box { align: .Center, gap: 6.0, style: row_st }) { mut v =>
+        v.on_click(.SelectRoom(i))
+        ui.kit.avatar_initials(mut v, "${key_prefix}_av_${i}", s.rooms[i].initials, 24.0, av_bg, fg, .Circle)
+        v.text("${key_prefix}_t_${i}", s.rooms[i].title, title_font)
+        v.space()
+        if s.rooms[i].muted {
+            ui.kit.badge(mut v, "${key_prefix}_m_${i}", "Muted", .Neutral, .Dark)
+        }
+        if !s.rooms[i].draft.trim().is_empty() && !is_sel {
+            ui.kit.badge(mut v, "${key_prefix}_d_${i}", "Draft", .Warn, .Dark)
+        }
+        if s.rooms[i].unread > 0 {
+            ui.kit.badge(mut v, "${key_prefix}_u_${i}", "${s.rooms[i].unread}", .Accent, .Dark)
+        }
+    }
+}
+
+fn draw_pinned_group(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+    let any = for i in 0..s.rooms.len() {
+        if s.rooms[i].pinned && room_matches(s.rooms[i], s.filter_tab, s.search.value) {
+            break true
+        }
+    } else {
+        false
+    }
+    if !any { return }
+    let sec_font = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(t.muted) })
+    let title_font = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+    v.text("pin_hdr", "PINNED", sec_font)
+    for i in 0..s.rooms.len() {
+        if s.rooms[i].pinned && room_matches(s.rooms[i], s.filter_tab, s.search.value) {
+            draw_room_row(s, mut v, t, i, title_font, "pin")
+        }
+    }
+    ui.kit.divider_oriented(mut v, "pin_div", .Horizontal, .Dark)
+}
+
 fn draw_room_group(s: State, mut v: ui.View<Msg>, t: ui.Theme, kind: teams.RoomKind, section_title: str, key_prefix: str) {
     let sec_font = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(t.muted) })
     let title_font = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
     v.text("${key_prefix}_hdr", section_title, sec_font)
     for i in 0..s.rooms.len() {
-        if s.rooms[i].kind == kind && room_matches(s.rooms[i], s.filter_tab, s.search.value) {
-            let is_sel = i == s.selected_room
-            let row_bg = if is_sel { ui.Color.from_rgb(0x2B2F4A, 1.0) } else { t.surface }
-            let row_st = v.style(ui.Style {
-                radius: 8.0
-                corners: .Squircle
-                bg: .Some(row_bg)
-                hover_bg: .Some(ui.Color.from_rgb(0x23263B, 1.0))
-                pad: ui.Insets.all(8.0)
-                border_w: if is_sel { 1.0 } else { 0.0 }
-                border: .Some(t.accent)
-            })
-            let av_bg = ui.Color.from_rgb(s.rooms[i].avatar_rgb, 1.0)
-            let fg = ui.Color.from_rgb(0xFFFFFF, 1.0)
-            v.row("${key_prefix}_${i}", ui.Box { align: .Center, gap: 8.0, style: row_st }) { mut v =>
-                v.on_click(.SelectRoom(i))
-                ui.kit.avatar_initials(mut v, "${key_prefix}_av_${i}", s.rooms[i].initials, 24.0, av_bg, fg, .Circle)
-                v.text("${key_prefix}_t_${i}", s.rooms[i].title, title_font)
-                v.space()
-                if !s.rooms[i].draft.trim().is_empty() && !is_sel {
-                    ui.kit.badge(mut v, "${key_prefix}_d_${i}", "Draft", .Warn, .Dark)
-                }
-                if s.rooms[i].unread > 0 {
-                    ui.kit.badge(mut v, "${key_prefix}_u_${i}", "${s.rooms[i].unread}", .Accent, .Dark)
-                }
-            }
+        if !s.rooms[i].pinned && s.rooms[i].kind == kind && room_matches(s.rooms[i], s.filter_tab, s.search.value) {
+            draw_room_row(s, mut v, t, i, title_font, key_prefix)
         }
     }
 }
@@ -395,18 +442,27 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
                 radius: 6.0
             }
             ui.kit.button(mut v, "new_chat_btn", "+ Chat", nc_btn, .Dark, .OpenNewChat)
-            v.space()
+            let sv_btn = ui.kit.ButtonStyle {
+                kind: if s.saved_panel_open { .Primary } else { .Ghost }
+                size: .Sm
+                radius: 6.0
+            }
+            ui.kit.button(mut v, "saved_btn", "Saved", sv_btn, .Dark, .ToggleSavedPanel)
+        }
+
+        ui.kit.field(mut v, "search_field", "Filter rooms", s.search, .Dark) { move ch => .SearchChange(move ch) }
+        v.row("filter_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            let seg_w = if unread_total > 0 { 154.0 } else { 240.0 }
+            ui.kit.segments(mut v, "filter_seg", ["All", "Unread"], s.filter_tab, seg_w, .Dark) { ix => .SetFilter(ix) }
             if unread_total > 0 {
                 let mar_btn = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }
                 ui.kit.button(mut v, "mark_all_read", "Read all", mar_btn, .Dark, .MarkAllRead)
             }
         }
-
-        ui.kit.field(mut v, "search_field", "Filter rooms", s.search, .Dark) { move ch => .SearchChange(move ch) }
-        ui.kit.segments(mut v, "filter_seg", ["All", "Unread"], s.filter_tab, 240.0, .Dark) { ix => .SetFilter(ix) }
         ui.kit.divider_oriented(mut v, "side_div", .Horizontal, .Dark)
 
         v.scroll("room_list", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+            draw_pinned_group(s, mut v, t)
             draw_room_group(s, mut v, t, .Channel, "CHANNELS", "ch")
             ui.kit.divider_oriented(mut v, "dm_div", .Horizontal, .Dark)
             draw_room_group(s, mut v, t, .Direct, "DIRECT MESSAGES", "dm")
@@ -481,6 +537,47 @@ fn draw_search_panel(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
     }
 }
 
+fn draw_saved_panel(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+    let panel_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x1D2030, 1.0))
+        pad: ui.Insets.all(12.0)
+        border_w: 1.0
+        border: .Some(t.accent)
+    })
+    let row_st = v.style(ui.Style {
+        radius: 6.0
+        corners: .Squircle
+        bg: .Some(t.surface)
+        hover_bg: .Some(ui.Color.from_rgb(0x2B2F4A, 1.0))
+        pad: ui.Insets.all(8.0)
+    })
+    let label_font = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+    let sub_font = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.muted) })
+
+    v.col("saved_panel", ui.Box { gap: 8.0, style: panel_st }) { mut v =>
+        v.row("sv_hdr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.text("sv_title", "Saved Messages", label_font)
+            v.space()
+            let close_st = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }
+            ui.kit.button(mut v, "sv_close", "Close", close_st, .Dark, .ToggleSavedPanel)
+        }
+        if s.saved_entries.is_empty() {
+            v.text("sv_empty", "No saved messages yet.", sub_font)
+        }
+        for i in 0..s.saved_entries.len() {
+            let entry = s.saved_entries[i]
+            v.row("sv_hit_${i}", ui.Box { align: .Center, gap: 8.0, style: row_st }) { mut v =>
+                v.on_click(.JumpToHit(entry.chat_id.clone()))
+                v.col("sv_hc_${i}", ui.Box { gap: 2.0 }) { mut v =>
+                    v.text("sv_ht_${i}", "${entry.title} · ${entry.sender}", label_font)
+                    v.text("sv_hp_${i}", entry.preview, sub_font)
+                }
+                v.space()
+            }
+        }
+    }
+}
+
 fn draw_reaction_chip(mut v: ui.View<Msg>, m: teams.Message, key: str) {
     let count = reaction_count(m, key)
     let by_me = reaction_by_me(m, key)
@@ -533,7 +630,7 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
     let ref_now_ms = 1766743800000i64
 
     v.col("timeline_pane", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        v.row("room_header", ui.Box { align: .Center, gap: 10.0, style: header_st }) { mut v =>
+        v.row("room_header", ui.Box { align: .Center, gap: 6.0, style: header_st }) { mut v =>
             v.col("room_meta", ui.Box { gap: 2.0 }) { mut v =>
                 v.text("room_title", room.title, title_font)
                 v.text("room_topic", room.topic, sub_font)
@@ -542,12 +639,35 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
             if !s.status_banner.is_empty() && !show_undo {
                 v.text("hdr_status", s.status_banner, sub_font)
             }
-            let unread_btn = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 8.0 }
-            ui.kit.button(mut v, "mark_unread", "Mark unread", unread_btn, .Dark, .MarkUnread)
+            let pin_room_btn = ui.kit.ButtonStyle { kind: if room.pinned { .Primary } else { .Ghost }, size: .Sm, radius: 6.0 }
+            ui.kit.button(mut v, "pin_room_btn", if room.pinned { "Unpin" } else { "Pin" }, pin_room_btn, .Dark, .TogglePinRoom)
+            let mute_room_btn = ui.kit.ButtonStyle { kind: if room.muted { .Secondary } else { .Ghost }, size: .Sm, radius: 6.0 }
+            ui.kit.button(mut v, "mute_room_btn", if room.muted { "Unmute" } else { "Mute" }, mute_room_btn, .Dark, .ToggleMuteRoom)
+            let unread_btn = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
+            ui.kit.button(mut v, "mark_unread", "Unread", unread_btn, .Dark, .MarkUnread)
+        }
+
+        let pinned_preview = ""
+        for j in 0..room.messages.len() {
+            if room.messages[j].pinned && !room.messages[j].deleted {
+                pinned_preview = room.messages[j].body.clone()
+                break
+            }
+        }
+        if !pinned_preview.is_empty() {
+            v.row("pinned_banner", ui.Box { align: .Center, gap: 8.0, style: banner_st }) { mut v =>
+                ui.kit.badge(mut v, "pin_b_tag", "Pinned", .Accent, .Dark)
+                v.text("pin_b_txt", pinned_preview, sub_font)
+                v.space()
+            }
         }
 
         if s.search_panel_open {
             draw_search_panel(s, mut v, t)
+        }
+
+        if s.saved_panel_open {
+            draw_saved_panel(s, mut v, t)
         }
 
         if show_undo {
@@ -615,6 +735,12 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
                             ui.kit.button(mut v, "retry_${m.id}", "Failed · Retry", retry_btn, .Dark, .RetryFailed(m.id))
                         }
                         v.space()
+                        if !m.deleted && !is_editing {
+                            let pin_st = ui.kit.ButtonStyle { kind: if m.pinned { .Secondary } else { .Ghost }, size: .Sm, radius: 6.0 }
+                            ui.kit.button(mut v, "pin_m_${m.id}", if m.pinned { "Pinned" } else { "Pin" }, pin_st, .Dark, .TogglePinMessage(m.id))
+                            let save_st = ui.kit.ButtonStyle { kind: if m.saved { .Secondary } else { .Ghost }, size: .Sm, radius: 6.0 }
+                            ui.kit.button(mut v, "save_m_${m.id}", if m.saved { "Saved" } else { "Save" }, save_st, .Dark, .ToggleSaveMessage(m.id))
+                        }
                         if m.from_me && !m.deleted && !is_editing {
                             let act_st = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }
                             ui.kit.button(mut v, "edit_${m.id}", "Edit", act_st, .Dark, .StartEdit(m.id))
@@ -802,6 +928,13 @@ fn schedule_channel(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
 fn schedule_search(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
     if ms > 0 {
         cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .SearchTick)
+    }
+    move cmds
+}
+
+fn schedule_controls(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+    if ms > 0 {
+        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .ControlsTick)
     }
     move cmds
 }
@@ -1384,10 +1517,135 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             sync_dock_badge(s)
             s.status_banner = "All read"
         }
+        .TogglePinRoom => {
+            if s.selected_room < s.rooms.len() {
+                let next_pin = !s.rooms[s.selected_room].pinned
+                s.rooms[s.selected_room].pinned = next_pin
+                if s.auth_ctrl.tier == .Live && !s.rooms[s.selected_room].remote_id.is_empty() && s.rooms[s.selected_room].team_id.is_empty() {
+                    if s.auth_ctrl.session is .Some(sess) {
+                        if s.controls_sync.start_toggle_pin_chat(sess, s.rooms[s.selected_room].remote_id.clone(), next_pin) {
+                            return schedule_controls(move cmds, 150u64)
+                        }
+                    }
+                }
+            }
+        }
+        .ToggleMuteRoom => {
+            if s.selected_room < s.rooms.len() {
+                let next_mute = !s.rooms[s.selected_room].muted
+                s.rooms[s.selected_room].muted = next_mute
+                if s.auth_ctrl.tier == .Live && !s.rooms[s.selected_room].remote_id.is_empty() && s.rooms[s.selected_room].team_id.is_empty() {
+                    if s.auth_ctrl.session is .Some(sess) {
+                        if s.controls_sync.start_set_muted(sess, s.rooms[s.selected_room].remote_id.clone(), next_mute) {
+                            return schedule_controls(move cmds, 150u64)
+                        }
+                    }
+                }
+            }
+        }
+        .TogglePinMessage(msg_id) => {
+            if s.selected_room < s.rooms.len() {
+                let remote_msg_id = ""
+                let next_pin = false
+                for j in 0..s.rooms[s.selected_room].messages.len() {
+                    if s.rooms[s.selected_room].messages[j].id == msg_id {
+                        next_pin = !s.rooms[s.selected_room].messages[j].pinned
+                        s.rooms[s.selected_room].messages[j].pinned = next_pin
+                        remote_msg_id = s.rooms[s.selected_room].messages[j].remote_id.clone()
+                        break
+                    }
+                }
+                if s.auth_ctrl.tier == .Live && !remote_msg_id.is_empty() && s.rooms[s.selected_room].team_id.is_empty() {
+                    if s.auth_ctrl.session is .Some(sess) {
+                        if s.controls_sync.start_toggle_pin_message(sess, s.rooms[s.selected_room].remote_id.clone(), remote_msg_id, next_pin) {
+                            return schedule_controls(move cmds, 150u64)
+                        }
+                    }
+                }
+            }
+        }
+        .ToggleSaveMessage(msg_id) => {
+            if s.selected_room < s.rooms.len() {
+                let remote_msg_id = ""
+                let next_save = false
+                let preview = ""
+                let sender = ""
+                let room_title = s.rooms[s.selected_room].title.clone()
+                for j in 0..s.rooms[s.selected_room].messages.len() {
+                    if s.rooms[s.selected_room].messages[j].id == msg_id {
+                        next_save = !s.rooms[s.selected_room].messages[j].saved
+                        s.rooms[s.selected_room].messages[j].saved = next_save
+                        remote_msg_id = s.rooms[s.selected_room].messages[j].remote_id.clone()
+                        preview = s.rooms[s.selected_room].messages[j].body.clone()
+                        sender = s.rooms[s.selected_room].messages[j].sender.clone()
+                        break
+                    }
+                }
+                if next_save {
+                    s.saved_entries.push(controls.SavedEntry {
+                        chat_id: if s.rooms[s.selected_room].remote_id.is_empty() { room_title.clone() } else { s.rooms[s.selected_room].remote_id.clone() }
+                        message_id: "${msg_id}"
+                        root_id: "${msg_id}"
+                        sender: sender
+                        title: room_title
+                        preview: preview
+                    })
+                } else {
+                    let kept = Vec.with_capacity<controls.SavedEntry>(s.saved_entries.len())
+                    let id_str = "${msg_id}"
+                    for k in 0..s.saved_entries.len() {
+                        if s.saved_entries[k].message_id != id_str {
+                            kept.push(s.saved_entries[k].clone())
+                        }
+                    }
+                    s.saved_entries = move kept
+                }
+                if s.auth_ctrl.tier == .Live && !remote_msg_id.is_empty() && s.rooms[s.selected_room].team_id.is_empty() {
+                    if s.auth_ctrl.session is .Some(sess) {
+                        if s.controls_sync.start_set_saved(sess, controls.SaveRequest {
+                            chat_id: s.rooms[s.selected_room].remote_id.clone()
+                            root_id: remote_msg_id.clone()
+                            message_id: remote_msg_id
+                            save: next_save
+                        }) {
+                            return schedule_controls(move cmds, 150u64)
+                        }
+                    }
+                }
+            }
+        }
+        .ToggleSavedPanel => {
+            s.saved_panel_open = !s.saved_panel_open
+            if s.saved_panel_open && s.auth_ctrl.tier == .Live {
+                if s.auth_ctrl.session is .Some(sess) {
+                    if s.controls_sync.start_fetch_saved(sess) {
+                        return schedule_controls(move cmds, 150u64)
+                    }
+                }
+            }
+        }
+        .ControlsTick => {
+            let out = s.controls_sync.poll()
+            if out.needs_reauth {
+                let ms = s.auth_ctrl.trigger_refresh()
+                return schedule_tick(move cmds, ms)
+            }
+            if move out.saved_list_updated is .Some(entries) {
+                s.saved_entries = move entries
+            }
+            if !out.error.is_empty() {
+                s.status_banner = out.error
+            }
+            if s.controls_sync.op != .Idle || s.controls_sync.saved_in_flight {
+                return schedule_controls(move cmds, 150u64)
+            }
+        }
         .EscapeKey => {
             if s.editing_msg_id.is_some() {
                 s.editing_msg_id = .None
                 s.edit_field.set("")
+            } else if s.saved_panel_open {
+                s.saved_panel_open = false
             } else if s.search_panel_open {
                 s.search_panel_open = false
             } else if s.open_thread_msg_id.is_some() {
@@ -1629,6 +1887,9 @@ pub fn main() -> u8 {
         }
         if args.len() >= 2 && args[0] == "--e2e-channels" {
             return channels.run_e2e_channels(args[1])
+        }
+        if args.len() >= 2 && args[0] == "--e2e-controls" {
+            return controls.run_e2e_controls(args[1])
         }
         if args.len() >= 2 && args[0] == "--e2e-search" {
             return search.run_e2e_search(args[1])
