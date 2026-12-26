@@ -70,9 +70,8 @@ priv fn card(data: std.json.Cursor, url: str, modern: bool, enabled: bool) -> Op
     .Some(move result)
 }
 
-pub fn parse_received_preview(properties: str) -> Option<Preview> {
+pub fn parse_received_preview_cursor(root: std.json.Cursor) -> Option<Preview> {
     try {
-        let root = std.json.Cursor.new(std.bytes.of_str(properties))
         let previews = root.opt_field("urlpreviews")?
         let modern = previews.is_some()
         let raw = previews ?? root.field("links")?
@@ -100,6 +99,10 @@ pub fn parse_received_preview(properties: str) -> Option<Preview> {
             return .Some(Preview { url: move url, enabled: false })
         }
     } catch { std.json.Bad { .. } => .None }
+}
+
+pub fn parse_received_preview(properties: str) -> Option<Preview> {
+    parse_received_preview_cursor(std.json.Cursor.new(std.bytes.of_str(properties)))
 }
 
 pub fn build_preview_links_json(p: Preview) -> str {

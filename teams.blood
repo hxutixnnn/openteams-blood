@@ -28,6 +28,11 @@ pub struct Reply {
     pub delivery_state: u8 = 0
 }
 
+pub struct FileAttachment {
+    pub name: str
+    pub url: str = ""
+}
+
 pub struct Message {
     pub id: u64
     pub remote_id: str = ""
@@ -49,6 +54,8 @@ pub struct Message {
     pub translated_body: str = ""
     pub translated_lang: str = ""
     pub reminder_due_ms: i64 = 0
+    pub link_preview: Option<openteams_blood.preview.Preview> = .None
+    pub file_attachments: Vec<FileAttachment> = Vec.with_capacity<FileAttachment>(0)
     pub attachments: Vec<str> = Vec.with_capacity<str>(0)
     pub likes: u64
     pub liked_by_me: bool
@@ -71,6 +78,7 @@ pub struct Room {
     pub pinned: bool = false
     pub muted: bool = false
     pub peer_mri: str = ""
+    pub member_mris: Vec<str> = Vec.with_capacity<str>(0)
     pub availability: str = ""
     pub status_note: str = ""
     pub typing_who: str = ""
@@ -103,6 +111,8 @@ pub struct RawMessage {
     pub deleted: bool = false
     pub importance: u8 = 0
     pub urgent_acked: bool = false
+    pub link_preview: Option<openteams_blood.preview.Preview> = .None
+    pub file_attachments: Vec<FileAttachment> = Vec.with_capacity<FileAttachment>(0)
     pub attachments: Vec<str> = Vec.with_capacity<str>(0)
     pub likes: u64
     pub liked_by_me: bool
@@ -484,10 +494,6 @@ priv fn is_edited_props(props_opt: Option<std.json.Cursor>) -> bool {
     }
 }
 
-priv fn is_supported_reaction(key: str) -> bool {
-    key == "like" || key == "heart" || key == "laugh" || key == "surprised" || key == "sad" || key == "angry"
-}
-
 priv struct ReactionStats {
     likes: u64 = 0
     liked_by_me: bool = false
@@ -542,8 +548,44 @@ priv fn extract_attachments(props_opt: Option<std.json.Cursor>, has_image: bool)
     out
 }
 
+priv fn extract_file_attachments(props_opt: Option<std.json.Cursor>) -> Vec<FileAttachment> {
+    let out = Vec.with_capacity<FileAttachment>(2)
+    let .Some(props) = props_opt else { return out }
+    let parsed_ok = try {
+        let .Some(ffield) = props.opt_field("files")? else { return out }
+        let fcur = match ffield.kind()? {
+            .Str => std.json.Cursor.new(std.bytes.of_str(ffield.as_str()?))
+            .Array => ffield
+            _ => return out
+        }
+        loop {
+            let .Some(item) = fcur.next_elem()? else { break }
+            let name = item.str_or("fileName", "")?
+            if name.is_empty() {
+                name = item.str_or("title", "")?
+            }
+            if name.is_empty() { continue }
+            let url = item.str_or("objectUrl", "")?
+            if url.is_empty() {
+                if item.opt_field("fileInfo")? is .Some(info) {
+                    url = info.str_or("fileUrl", "")?
+                    if url.is_empty() {
+                        url = info.str_or("shareUrl", "")?
+                    }
+                }
+            }
+            out.push(FileAttachment { name: move name, url: move url })
+        }
+        true
+    } catch {
+        std.json.Bad { .. } => false
+    }
+    let _ = parsed_ok
+    out
+}
+
 priv fn add_reaction_entry(mut entries: Vec<ReactionEntry>, key: str, count: u64, by_me: bool) {
-    if !is_supported_reaction(key) || count == 0 { return }
+    if key.is_empty() || count == 0 { return }
     for i in 0..entries.len() {
         if entries[i].key == key {
             entries[i].count += count
@@ -659,11 +701,15 @@ pub fn parse_chats_json(text: str, own_account_id: str) -> Vec<Room> {
             let member_count: u64 = 0
             let other_count: u64 = 0
             let first_other_mri = ""
+            let member_mris = Vec.with_capacity<str>(4)
             if item.opt_field("members")? is .Some(marr_ref) {
                 let marr = marr_ref
                 loop {
                     let .Some(m) = marr.next_elem()? else { break }
                     let mid = m.str_or("mri", "")?
+                    if !mid.is_empty() {
+                        member_mris.push(mid.clone())
+                    }
                     let dname = m.str_or("displayName", "")?
                     if dname.is_empty() {
                         dname = m.str_or("friendlyName", "")?
@@ -729,6 +775,7 @@ pub fn parse_chats_json(text: str, own_account_id: str) -> Vec<Room> {
                 id: next_id
                 remote_id: rid.clone()
                 peer_mri: peer_mri
+                member_mris: move member_mris
                 kind: kind
                 title: title.clone()
                 initials: initials_for(title)
@@ -777,6 +824,14 @@ pub fn parse_messages_json(text: str, own_account_id: str) -> Vec<RawMessage> {
             let edited = !deleted && is_edited_props(props_opt)
             let importance = if deleted { 0u8 } else { extract_importance(props_opt) }
             let attachments = if deleted { Vec.with_capacity<str>(0) } else { extract_attachments(props_opt, parsed_html.has_image) }
+            let file_attachments = if deleted { Vec.with_capacity<FileAttachment>(0) } else { extract_file_attachments(props_opt) }
+            let link_preview: Option<openteams_blood.preview.Preview> = if deleted {
+                .None
+            } else if props_opt is .Some(props) {
+                openteams_blood.preview.parse_received_preview_cursor(props)
+            } else {
+                .None
+            }
             let body = if deleted {
                 "This message has been deleted"
             } else if parsed_html.text.is_empty() && !attachments.is_empty() {
@@ -811,6 +866,8 @@ pub fn parse_messages_json(text: str, own_account_id: str) -> Vec<RawMessage> {
                 deleted: deleted
                 importance: importance
                 urgent_acked: rstats.urgent_acked
+                link_preview: move link_preview
+                file_attachments: move file_attachments
                 attachments: move attachments
                 likes: rstats.likes
                 liked_by_me: rstats.liked_by_me
@@ -934,6 +991,8 @@ pub fn project_threads(raw: Vec<RawMessage>) -> Vec<Message> {
                 delivery_state: 0u8
                 importance: raw[idx].importance
                 urgent_acked: raw[idx].urgent_acked
+                link_preview: raw[idx].link_preview.clone()
+                file_attachments: raw[idx].file_attachments.clone()
                 attachments: raw[idx].attachments.clone()
                 likes: raw[idx].likes
                 liked_by_me: raw[idx].liked_by_me
@@ -995,6 +1054,8 @@ pub fn project_threads(raw: Vec<RawMessage>) -> Vec<Message> {
                     delivery_state: 0u8
                     importance: raw[idx].importance
                     urgent_acked: raw[idx].urgent_acked
+                    link_preview: raw[idx].link_preview.clone()
+                    file_attachments: raw[idx].file_attachments.clone()
                     attachments: raw[idx].attachments.clone()
                     likes: raw[idx].likes
                     liked_by_me: raw[idx].liked_by_me

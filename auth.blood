@@ -80,7 +80,6 @@ pub struct TeamsSession {
 
 @derive(Copy, Eq)
 pub enum AuthTier {
-    Synthetic
     Live
     ProactiveRenew
     SilentWebAuth
@@ -90,7 +89,6 @@ pub enum AuthTier {
 
 pub fn tier_name(tier: AuthTier) -> str {
     match tier {
-        .Synthetic => "Synthetic"
         .Live => "Live"
         .ProactiveRenew => "ProactiveRenew"
         .SilentWebAuth => "SilentWebAuth"
@@ -101,7 +99,6 @@ pub fn tier_name(tier: AuthTier) -> str {
 
 pub fn tier_badge_label(tier: AuthTier) -> str {
     match tier {
-        .Synthetic => "Synthetic · Keep-Alive"
         .Live => "Live · Keep-Alive"
         .ProactiveRenew => "Renewing token"
         .SilentWebAuth => "Silent re-auth"
@@ -478,11 +475,11 @@ priv fn read_renew_error() -> str needs { MacNative } {
 }
 
 pub struct AuthController {
-    pub tier: AuthTier = .Synthetic
+    pub tier: AuthTier = .SignedOut
     pub live_mode: bool = false
     pub session: Option<TeamsSession> = .None
-    pub account_label: str = "Synthetic Fixture"
-    pub status_detail: str = "Offline fixture · safe preview"
+    pub account_label: str = "Not signed in"
+    pub status_detail: str = "Ready to sign in"
     pub auth_failed: bool = false
     pub silent_tried: bool = false
     pub renewing: bool = false
@@ -490,7 +487,7 @@ pub struct AuthController {
     pub refresh_count: u64 = 0
 }
 
-pub fn AuthController.synthetic() -> AuthController {
+pub fn AuthController.signed_out() -> AuthController {
     AuthController {}
 }
 
@@ -660,10 +657,7 @@ pub fn AuthController.tick(mut c: AuthController) -> u64 needs { MacNative } {
 
 pub fn AuthController.trigger_refresh(mut c: AuthController) -> u64 needs { MacNative } {
     if !c.live_mode {
-        c.refresh_count += 1
-        c.account_label = "Synthetic Fixture"
-        c.status_detail = "Keep-alive simulated · ${c.refresh_count}x"
-        return 0u64
+        return c.begin_live()
     }
     if c.session is .Some(s) {
         if !s.refresh_token.is_empty() && !s.tenant_id.is_empty() {
