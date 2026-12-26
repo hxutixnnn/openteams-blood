@@ -58,6 +58,7 @@ APP_DIR="$ROOT/build/OpenTeams Blood.app"
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$ROOT/openteams-blood" "$APP_DIR/Contents/MacOS/openteams-blood"
+cp "$ROOT/native/Resources/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 chmod 755 "$APP_DIR/Contents/MacOS/openteams-blood"
 
 cat > "$APP_DIR/Contents/Info.plist" <<EOF
@@ -69,6 +70,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
     <string>en</string>
     <key>CFBundleExecutable</key>
     <string>openteams-blood</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon.icns</string>
     <key>CFBundleIdentifier</key>
     <string>$BUNDLE_ID</string>
     <key>CFBundleInfoDictionaryVersion</key>
