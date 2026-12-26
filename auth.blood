@@ -24,6 +24,9 @@ pub extern service MacNative {
     fn visible_signin_start() -> i32 = "ot_visible_signin_start"
     fn visible_signin_poll(@ptr mut out_buf: [u8], out_cap: u64) -> i64 = "ot_visible_signin_poll"
     fn visible_signin_stop() = "ot_visible_signin_stop"
+    fn webview_set_e2e_config(teams_url: std.ffi.CStr, allowed_origin: std.ffi.CStr, non_persistent: i32) = "ot_webview_set_e2e_config"
+    fn pump_runloop_ms(ms: u32) = "ot_pump_runloop_ms"
+    fn visible_signin_close_for_e2e() = "ot_visible_signin_close_for_e2e"
 }
 
 @derive(std.Json)
@@ -254,9 +257,29 @@ pub fn apply_renew_json(session: TeamsSession, text: str) -> Option<TeamsSession
     }
 }
 
-pub fn keychain_load() -> Option<TeamsSession> needs { MacNative } {
+priv struct KeychainKey {
+    service: str
+    account: str
+}
+
+priv struct WebviewConfig {
+    url: str
+    origin: str
+    non_persistent: i32
+}
+
+priv fn keychain_load_with(key: KeychainKey) -> Option<TeamsSession> needs { MacNative } {
     let buf = zero_buf(IO_BUF_CAP)
-    let n = MacNative.keychain_get(c"OpenTeamsBlood", c"session", mut buf, IO_BUF_CAP)
+    let n = -1i64
+    provide { std.mem.Arena } {
+        n = try {
+            let svc = std.ffi.CStr.from_str(key.service)?
+            let acct = std.ffi.CStr.from_str(key.account)?
+            MacNative.keychain_get(svc, acct, mut buf, IO_BUF_CAP)
+        } catch {
+            std.Malformed { .. } => -1i64
+        }
+    }
     if n <= 0 { return .None }
     let .Some(text) = decode_buf_utf8(buf, n) else { return .None }
     if text.is_empty() { return .None }
@@ -264,16 +287,62 @@ pub fn keychain_load() -> Option<TeamsSession> needs { MacNative } {
     if is_signed_in(decoded) { .Some(move decoded) } else { .None }
 }
 
-pub fn keychain_save(s: TeamsSession) -> bool needs { MacNative } {
+priv fn keychain_save_with(key: KeychainKey, s: TeamsSession) -> bool needs { MacNative } {
     let encoded = std.json.encode(s)
     let bytes = std.bytes.of_str(encoded)
-    let rc = MacNative.keychain_set(c"OpenTeamsBlood", c"session", bytes, bytes.len())
+    let rc = -1i32
+    provide { std.mem.Arena } {
+        rc = try {
+            let svc = std.ffi.CStr.from_str(key.service)?
+            let acct = std.ffi.CStr.from_str(key.account)?
+            MacNative.keychain_set(svc, acct, bytes, bytes.len())
+        } catch {
+            std.Malformed { .. } => -1i32
+        }
+    }
     rc == 0i32
 }
 
-pub fn keychain_clear() -> bool needs { MacNative } {
-    let rc = MacNative.keychain_delete(c"OpenTeamsBlood", c"session")
+priv fn keychain_clear_with(key: KeychainKey) -> bool needs { MacNative } {
+    let rc = -1i32
+    provide { std.mem.Arena } {
+        rc = try {
+            let svc = std.ffi.CStr.from_str(key.service)?
+            let acct = std.ffi.CStr.from_str(key.account)?
+            MacNative.keychain_delete(svc, acct)
+        } catch {
+            std.Malformed { .. } => -1i32
+        }
+    }
     rc == 0i32
+}
+
+priv fn apply_e2e_webview_config(cfg: WebviewConfig) needs { MacNative } {
+    provide { std.mem.Arena } {
+        let applied = try {
+            let u = std.ffi.CStr.from_str(cfg.url)?
+            let o = std.ffi.CStr.from_str(cfg.origin)?
+            MacNative.webview_set_e2e_config(u, o, cfg.non_persistent)
+            true
+        } catch {
+            std.Malformed { .. } => false
+        }
+        if !applied {
+            MacNative.webview_set_e2e_config(c"", c"", 0i32)
+        }
+    }
+}
+
+pub fn keychain_load() -> Option<TeamsSession> needs { MacNative } {
+    keychain_load_with(KeychainKey { service: KEYCHAIN_SERVICE, account: KEYCHAIN_ACCOUNT })
+}
+
+pub fn keychain_save(s: TeamsSession) -> bool needs { MacNative } {
+    keychain_save_with(KeychainKey { service: KEYCHAIN_SERVICE, account: KEYCHAIN_ACCOUNT }, s)
+}
+
+pub fn keychain_clear() -> bool needs { MacNative } {
+    keychain_clear_with(KeychainKey { service: KEYCHAIN_SERVICE, account: KEYCHAIN_ACCOUNT })
 }
 
 priv fn start_renew_native(req: RenewRequest) -> i32 needs { MacNative } {
@@ -614,5 +683,254 @@ pub fn run_e2e_renew(mock_base_url: str, expect_fail: bool) -> u8 needs { MacNat
         return 1u8
     }
     write_line("{\"ok\":true,\"mode\":\"renew\",\"tier\":\"${tier_name(after_tier)}\",\"csa\":\"${updated.csa_token}\",\"messaging\":\"${updated.messaging_token}\",\"search\":\"${updated.search_token}\",\"directory\":\"${updated.directory_token}\",\"graph\":\"${updated.graph_token}\",\"refresh\":\"${updated.refresh_token}\"}")
+    0u8
+}
+
+pub fn run_e2e_keychain(ephemeral_service: str) -> u8 needs { MacNative, std.sys.Stdio } {
+    if ephemeral_service.is_empty() || ephemeral_service == KEYCHAIN_SERVICE || ephemeral_service == "OpenTeamsRune" {
+        write_line("{\"ok\":false,\"error\":\"unsafe or empty keychain service\"}")
+        return 1u8
+    }
+    let key = KeychainKey { service: ephemeral_service.clone(), account: "e2e-session" }
+    defer { let _ = keychain_clear_with(key) }
+    let now = MacNative.now_unix_secs()
+    let sess = TeamsSession {
+        account_id: "kc-oid-1"
+        tenant_id: "kc-tid-1"
+        display_name: "Keychain E2E User"
+        csa_base: "https://teams.cloud.microsoft/api/csa/amer"
+        csa_token: "kc-csa-tok"
+        csa_expiry_unix: now + 3600
+        messaging_base: "https://amer.ng.msg.teams.microsoft.com"
+        messaging_token: "kc-ic3-tok"
+        search_token: "kc-search-tok"
+        search_expiry_unix: now + 3600
+        directory_token: "kc-dir-tok"
+        directory_expiry_unix: now + 3600
+        directory_base: "https://teams.cloud.microsoft/api/mt"
+        graph_token: "kc-graph-tok"
+        graph_expiry_unix: now + 3600
+        refresh_token: "kc-rt-tok"
+        client_id: TEAMS_CLIENT_ID
+    }
+    if !keychain_save_with(key, sess) {
+        write_line("{\"ok\":false,\"error\":\"keychain_save failed\"}")
+        return 1u8
+    }
+    let .Some(loaded) = keychain_load_with(key) else {
+        write_line("{\"ok\":false,\"error\":\"keychain_load returned None\"}")
+        return 1u8
+    }
+    if loaded.account_id != "kc-oid-1" ||
+       loaded.tenant_id != "kc-tid-1" ||
+       loaded.display_name != "Keychain E2E User" ||
+       loaded.csa_base != "https://teams.cloud.microsoft/api/csa/amer" ||
+       loaded.csa_token != "kc-csa-tok" ||
+       loaded.csa_expiry_unix != now + 3600 ||
+       loaded.messaging_base != "https://amer.ng.msg.teams.microsoft.com" ||
+       loaded.messaging_token != "kc-ic3-tok" ||
+       loaded.search_token != "kc-search-tok" ||
+       loaded.directory_token != "kc-dir-tok" ||
+       loaded.directory_base != "https://teams.cloud.microsoft/api/mt" ||
+       loaded.graph_token != "kc-graph-tok" ||
+       loaded.refresh_token != "kc-rt-tok" ||
+       loaded.client_id != TEAMS_CLIENT_ID {
+        write_line("{\"ok\":false,\"error\":\"keychain roundtrip field mismatch\"}")
+        return 1u8
+    }
+    if !keychain_clear_with(key) {
+        write_line("{\"ok\":false,\"error\":\"keychain_clear failed\"}")
+        return 1u8
+    }
+    if keychain_load_with(key).is_some() {
+        write_line("{\"ok\":false,\"error\":\"keychain entry persisted after delete\"}")
+        return 1u8
+    }
+    write_line("{\"ok\":true,\"mode\":\"keychain\",\"service\":\"${ephemeral_service}\",\"cleared\":true}")
+    0u8
+}
+
+priv fn validate_scraped_session(sess: TeamsSession, mode: str) -> u8 needs { std.sys.Stdio } {
+    if sess.account_id.is_empty() ||
+       sess.tenant_id.is_empty() ||
+       sess.display_name.is_empty() ||
+       sess.csa_base.is_empty() ||
+       sess.csa_token.is_empty() ||
+       sess.messaging_base.is_empty() ||
+       sess.messaging_token.is_empty() ||
+       sess.search_token.is_empty() ||
+       sess.directory_token.is_empty() ||
+       sess.directory_base.is_empty() ||
+       sess.refresh_token.is_empty() {
+        write_line("{\"ok\":false,\"mode\":\"${mode}\",\"error\":\"scraped session missing expected fields\"}")
+        return 1u8
+    }
+    write_line("{\"ok\":true,\"mode\":\"${mode}\",\"oid\":\"${sess.account_id}\",\"tid\":\"${sess.tenant_id}\",\"name\":\"${sess.display_name}\",\"csa_base\":\"${sess.csa_base}\",\"has_msg\":true,\"has_search\":true,\"has_dir\":true,\"has_rt\":true}")
+    0u8
+}
+
+pub fn run_e2e_webview(mock_url: str, allowed_origin: str, expect_redirect: bool) -> u8 needs { MacNative, std.sys.Stdio } {
+    apply_e2e_webview_config(WebviewConfig { url: mock_url.clone(), origin: allowed_origin.clone(), non_persistent: 1i32 })
+    defer {
+        MacNative.silent_web_stop()
+        MacNative.webview_set_e2e_config(c"", c"", 0i32)
+    }
+    let _ = MacNative.silent_web_start()
+    let buf = zero_buf(IO_BUF_CAP)
+    let res = 0i64
+    let iters = 0u64
+    for i in 0..100u64 {
+        iters = i + 1
+        MacNative.pump_runloop_ms(100u32)
+        res = MacNative.silent_web_poll(mut buf, IO_BUF_CAP)
+        if res != 0 { break }
+    }
+    if expect_redirect {
+        if res != -1 || iters >= 90 {
+            write_line("{\"ok\":false,\"mode\":\"webview-redirect\",\"result\":${res},\"iters\":${iters}}")
+            return 1u8
+        }
+        write_line("{\"ok\":true,\"mode\":\"webview-redirect\",\"result\":-1,\"iters\":${iters}}")
+        return 0u8
+    }
+    if res <= 0 {
+        write_line("{\"ok\":false,\"mode\":\"webview-scrape\",\"error\":\"poll failed\",\"result\":${res},\"iters\":${iters}}")
+        return 1u8
+    }
+    let .Some(text) = decode_buf_utf8(buf, res) else {
+        write_line("{\"ok\":false,\"mode\":\"webview-scrape\",\"error\":\"invalid utf8\"}")
+        return 1u8
+    }
+    let .Some(sess) = parse_webview_session_json(text) else {
+        write_line("{\"ok\":false,\"mode\":\"webview-scrape\",\"error\":\"parse_webview_session_json returned None\"}")
+        return 1u8
+    }
+    validate_scraped_session(sess, "webview-scrape")
+}
+
+pub fn run_e2e_visible_signin(mock_url: str, allowed_origin: str, test_user_close: bool) -> u8 needs { MacNative, std.sys.Stdio } {
+    apply_e2e_webview_config(WebviewConfig { url: mock_url.clone(), origin: allowed_origin.clone(), non_persistent: 1i32 })
+    defer {
+        MacNative.visible_signin_stop()
+        MacNative.webview_set_e2e_config(c"", c"", 0i32)
+    }
+    let _ = MacNative.visible_signin_start()
+    let buf = zero_buf(IO_BUF_CAP)
+    if test_user_close {
+        for _i in 0..3u64 {
+            MacNative.pump_runloop_ms(100u32)
+        }
+        MacNative.visible_signin_close_for_e2e()
+        MacNative.pump_runloop_ms(100u32)
+        let res = MacNative.visible_signin_poll(mut buf, IO_BUF_CAP)
+        if res != -1 {
+            write_line("{\"ok\":false,\"mode\":\"visible-close\",\"result\":${res}}")
+            return 1u8
+        }
+        write_line("{\"ok\":true,\"mode\":\"visible-close\",\"result\":-1}")
+        return 0u8
+    }
+    let res = 0i64
+    let iters = 0u64
+    for i in 0..100u64 {
+        iters = i + 1
+        MacNative.pump_runloop_ms(100u32)
+        res = MacNative.visible_signin_poll(mut buf, IO_BUF_CAP)
+        if res != 0 { break }
+    }
+    if res <= 0 {
+        write_line("{\"ok\":false,\"mode\":\"visible-signin\",\"error\":\"poll failed\",\"result\":${res},\"iters\":${iters}}")
+        return 1u8
+    }
+    let .Some(text) = decode_buf_utf8(buf, res) else {
+        write_line("{\"ok\":false,\"mode\":\"visible-signin\",\"error\":\"invalid utf8\"}")
+        return 1u8
+    }
+    let .Some(sess) = parse_webview_session_json(text) else {
+        write_line("{\"ok\":false,\"mode\":\"visible-signin\",\"error\":\"parse_webview_session_json returned None\"}")
+        return 1u8
+    }
+    validate_scraped_session(sess, "visible-signin")
+}
+
+pub fn run_live_verify() -> u8 needs { MacNative, std.sys.Stdio } {
+    MacNative.webview_set_e2e_config(c"", c"", 0i32)
+    let source = "keychain"
+    let loaded = keychain_load()
+    if loaded.is_none() {
+        source = "silent_web"
+        defer MacNative.silent_web_stop()
+        let _ = MacNative.silent_web_start()
+        let buf = zero_buf(IO_BUF_CAP)
+        let res = 0i64
+        for _i in 0..160u64 {
+            MacNative.pump_runloop_ms(100u32)
+            res = MacNative.silent_web_poll(mut buf, IO_BUF_CAP)
+            if res != 0 { break }
+        }
+        if res <= 0 {
+            write_line("{\"ok\":false,\"tier\":\"VisibleSignIn\",\"source\":\"silent_web\",\"needs_interactive_login\":true,\"result\":${res}}")
+            return 2u8
+        }
+        let .Some(text) = decode_buf_utf8(buf, res) else {
+            write_line("{\"ok\":false,\"tier\":\"VisibleSignIn\",\"source\":\"silent_web\",\"needs_interactive_login\":true,\"error\":\"invalid utf8\"}")
+            return 2u8
+        }
+        loaded = parse_webview_session_json(text)
+    }
+    let .Some(curr) = move loaded else {
+        write_line("{\"ok\":false,\"tier\":\"VisibleSignIn\",\"source\":\"${source}\",\"needs_interactive_login\":true}")
+        return 2u8
+    }
+
+    let renew_ok = false
+    let renew_attempted = false
+    let renew_err = ""
+    if !curr.refresh_token.is_empty() && !curr.tenant_id.is_empty() {
+        renew_attempted = true
+        let inc_msg = if curr.messaging_token.is_empty() { 0i32 } else { 1i32 }
+        let cid = if curr.client_id.is_empty() { TEAMS_CLIENT_ID } else { curr.client_id.clone() }
+        let rc = start_renew_native(RenewRequest {
+            base_url: LOGIN_BASE_URL
+            tenant_id: curr.tenant_id.clone()
+            client_id: cid
+            refresh_token: curr.refresh_token.clone()
+            include_messaging: inc_msg
+        })
+        if rc == 0i32 || rc == 1i32 {
+            let rbuf = zero_buf(IO_BUF_CAP)
+            let poll_res = 0i64
+            for _i in 0..150u64 {
+                MacNative.pump_runloop_ms(100u32)
+                poll_res = MacNative.renew_poll(mut rbuf, IO_BUF_CAP)
+                if poll_res != 0 { break }
+            }
+            if poll_res > 0 {
+                if decode_buf_utf8(rbuf, poll_res) is .Some(rtext) {
+                    if apply_renew_json(curr, rtext) is .Some(updated) {
+                        curr = move updated
+                        renew_ok = true
+                    }
+                }
+            } else {
+                renew_err = read_renew_error()
+            }
+        } else {
+            renew_err = "renew_start failed"
+        }
+    }
+
+    let saved = keychain_save(curr)
+    let reloaded = keychain_load().is_some()
+    let now = MacNative.now_unix_secs()
+    let expires_in = curr.csa_expiry_unix - now
+    let final_tier = decide_tier(.Some(curr.clone()), now, false, false)
+    let has_csa = !curr.csa_token.is_empty()
+    let has_ic3 = !curr.messaging_token.is_empty()
+    let has_search = !curr.search_token.is_empty()
+    let has_dir = !curr.directory_token.is_empty()
+    let has_graph = !curr.graph_token.is_empty()
+    let has_rt = !curr.refresh_token.is_empty()
+    write_line("{\"ok\":true,\"tier\":\"${tier_name(final_tier)}\",\"source\":\"${source}\",\"csa_base\":\"${curr.csa_base}\",\"expires_in_secs\":${expires_in},\"has_csa\":${has_csa},\"has_ic3\":${has_ic3},\"has_search\":${has_search},\"has_dir\":${has_dir},\"has_graph\":${has_graph},\"has_rt\":${has_rt},\"renew_attempted\":${renew_attempted},\"renew_ok\":${renew_ok},\"renew_error\":\"${renew_err}\",\"keychain_saved\":${saved},\"keychain_reloaded\":${reloaded}}")
     0u8
 }

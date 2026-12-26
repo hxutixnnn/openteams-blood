@@ -474,12 +474,62 @@ static BOOL ot_is_login_url(WKWebView *web) {
            [urlStr containsString:@"login.live.com"];
 }
 
+static NSString *g_e2e_teams_url = nil;
+static NSString *g_e2e_allowed_origin = nil;
+static BOOL g_e2e_non_persistent = NO;
+
+static NSString *ot_effective_teams_url(void) {
+    if (g_e2e_teams_url && g_e2e_teams_url.length > 0) {
+        return g_e2e_teams_url;
+    }
+    return OT_TEAMS_URL;
+}
+
+static NSString *ot_effective_session_script(void) {
+    if (g_e2e_allowed_origin && g_e2e_allowed_origin.length > 0) {
+        NSString *replacement = [NSString stringWithFormat:@"'%@'", g_e2e_allowed_origin];
+        return [OT_SESSION_SCRIPT stringByReplacingOccurrencesOfString:@"'https://teams.cloud.microsoft'" withString:replacement];
+    }
+    return OT_SESSION_SCRIPT;
+}
+
+void ot_webview_set_e2e_config(const char *teams_url, const char *allowed_origin, int32_t non_persistent) {
+    @autoreleasepool {
+        if (teams_url && teams_url[0] != '\0') {
+            g_e2e_teams_url = [NSString stringWithUTF8String:teams_url];
+        } else {
+            g_e2e_teams_url = nil;
+        }
+        if (allowed_origin && allowed_origin[0] != '\0') {
+            g_e2e_allowed_origin = [NSString stringWithUTF8String:allowed_origin];
+        } else {
+            g_e2e_allowed_origin = nil;
+        }
+        g_e2e_non_persistent = (non_persistent != 0) ? YES : NO;
+    }
+}
+
+void ot_pump_runloop_ms(uint32_t ms) {
+    @autoreleasepool {
+        if (!NSApp) {
+            [NSApplication sharedApplication];
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+        }
+        NSDate *until = [NSDate dateWithTimeIntervalSinceNow:(double)ms / 1000.0];
+        [[NSRunLoop currentRunLoop] runUntilDate:until];
+    }
+}
+
 static WKWebView *ot_make_teams_webview(NSRect frame) {
+    if (!NSApp) {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+    }
     WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
-    config.websiteDataStore = [WKWebsiteDataStore defaultDataStore];
+    config.websiteDataStore = g_e2e_non_persistent ? [WKWebsiteDataStore nonPersistentDataStore] : [WKWebsiteDataStore defaultDataStore];
     WKWebView *web = [[WKWebView alloc] initWithFrame:frame configuration:config];
     web.customUserAgent = OT_SAFARI_UA;
-    NSURL *url = [NSURL URLWithString:OT_TEAMS_URL];
+    NSURL *url = [NSURL URLWithString:ot_effective_teams_url()];
     if (url) {
         [web loadRequest:[NSURLRequest requestWithURL:url]];
     }
@@ -574,7 +624,7 @@ int64_t ot_silent_web_poll(uint8_t *out_buf, uint64_t out_cap) {
         }
         g_silent_last_poll_ms = nowMs;
         g_silent_awaiting = YES;
-        [g_silent_web evaluateJavaScript:OT_SESSION_SCRIPT completionHandler:^(id result, NSError *error) {
+        [g_silent_web evaluateJavaScript:ot_effective_session_script() completionHandler:^(id result, NSError *error) {
             (void)error;
             if ([result isKindOfClass:[NSString class]] && [(NSString *)result length] > 0) {
                 g_silent_pending = (NSString *)result;
@@ -642,7 +692,7 @@ int32_t ot_visible_signin_start(void) {
             rc = 0;
             return;
         }
-        NSRect frame = NSMakeRect(0.0, 0.0, 920.0, 700.0);
+        NSRect frame = g_e2e_non_persistent ? NSMakeRect(-2000.0, -2000.0, 920.0, 700.0) : NSMakeRect(0.0, 0.0, 920.0, 700.0);
         NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
         NSWindow *win = [[NSWindow alloc] initWithContentRect:frame styleMask:style backing:NSBackingStoreBuffered defer:NO];
         win.title = @"Sign in to Microsoft Teams";
@@ -653,9 +703,13 @@ int32_t ot_visible_signin_start(void) {
         WKWebView *web = ot_make_teams_webview(win.contentView.bounds);
         web.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         [win.contentView addSubview:web];
-        [win center];
-        [win makeKeyAndOrderFront:nil];
-        [NSApp activateIgnoringOtherApps:YES];
+        if (g_e2e_non_persistent) {
+            [win orderBack:nil];
+        } else {
+            [win center];
+            [win makeKeyAndOrderFront:nil];
+            [NSApp activateIgnoringOtherApps:YES];
+        }
 
         g_signin_win = win;
         g_signin_web = web;
@@ -718,7 +772,7 @@ int64_t ot_visible_signin_poll(uint8_t *out_buf, uint64_t out_cap) {
         }
         g_signin_last_poll_ms = nowMs;
         g_signin_awaiting = YES;
-        [g_signin_web evaluateJavaScript:OT_SESSION_SCRIPT completionHandler:^(id result, NSError *error) {
+        [g_signin_web evaluateJavaScript:ot_effective_session_script() completionHandler:^(id result, NSError *error) {
             (void)error;
             if ([result isKindOfClass:[NSString class]] && [(NSString *)result length] > 0) {
                 g_signin_pending = (NSString *)result;
@@ -733,4 +787,17 @@ int64_t ot_visible_signin_poll(uint8_t *out_buf, uint64_t out_cap) {
         dispatch_sync(dispatch_get_main_queue(), block);
     }
     return rc;
+}
+
+void ot_visible_signin_close_for_e2e(void) {
+    dispatch_block_t block = ^{
+        if (g_signin_win) {
+            [g_signin_win close];
+        }
+    };
+    if ([NSThread isMainThread]) {
+        block();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), block);
+    }
 }
