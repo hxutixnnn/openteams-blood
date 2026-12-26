@@ -192,7 +192,7 @@ int64_t ot_now_unix_ms(void) {
     return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
 }
 
-#define OT_HTTP_SLOTS 20
+#define OT_HTTP_SLOTS 24
 
 static NSObject *ot_http_lock(void) {
     static NSObject *lockObj = nil;
@@ -203,7 +203,7 @@ static NSObject *ot_http_lock(void) {
     return lockObj;
 }
 
-static int32_t g_http_state[OT_HTTP_SLOTS] = {-2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2};
+static int32_t g_http_state[OT_HTTP_SLOTS] = {-2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2};
 static int32_t g_http_status[OT_HTTP_SLOTS] = {0};
 static NSData *g_http_data[OT_HTTP_SLOTS] = {nil};
 static NSString *g_http_location[OT_HTTP_SLOTS] = {nil};
@@ -253,6 +253,32 @@ int32_t ot_http_async_start(
             if (extra_hdr_val && extra_hdr_val[0] != '\0') {
                 [req setValue:[NSString stringWithUTF8String:extra_hdr_val] forHTTPHeaderField:@"x-ms-request-id"];
             }
+        } else if (extra_hdr_name && strcmp(extra_hdr_name, "x-ms-teams-urlp") == 0) {
+            NSString *rid = (extra_hdr_val && extra_hdr_val[0] != '\0')
+                ? [NSString stringWithUTF8String:extra_hdr_val]
+                : [[[NSUUID UUID] UUIDString] lowercaseString];
+            [req setValue:@"True" forHTTPHeaderField:@"X-MS-Migration"];
+            [req setValue:@"False" forHTTPHeaderField:@"X-Ms-Test-User"];
+            [req setValue:@"desktop" forHTTPHeaderField:@"x-ms-client-type"];
+            [req setValue:rid forHTTPHeaderField:@"RequestId"];
+            [req setValue:rid forHTTPHeaderField:@"CorrelationId"];
+            [req setValue:rid forHTTPHeaderField:@"TransactionId"];
+        } else if (extra_hdr_name && strcmp(extra_hdr_name, "x-ms-teams-giphy") == 0) {
+            NSString *sid = (extra_hdr_val && extra_hdr_val[0] != '\0')
+                ? [NSString stringWithUTF8String:extra_hdr_val]
+                : [[[NSUUID UUID] UUIDString] lowercaseString];
+            [req setValue:@"web" forHTTPHeaderField:@"x-ms-client-type"];
+            [req setValue:@"1415/26040501319" forHTTPHeaderField:@"x-ms-client-version"];
+            [req setValue:sid forHTTPHeaderField:@"x-ms-session-id"];
+            [req setValue:@"True" forHTTPHeaderField:@"X-MS-Migration"];
+            [req setValue:@"False" forHTTPHeaderField:@"X-Ms-Test-User"];
+        } else if (extra_hdr_name && strcmp(extra_hdr_name, "x-ms-teams-file-upload") == 0) {
+            [req setValue:@"ShareUploadFile" forHTTPHeaderField:@"Scenario"];
+            [req setValue:@"AUO" forHTTPHeaderField:@"ScenarioType"];
+            [req setValue:@"manualRedirect,pacToken=N" forHTTPHeaderField:@"Prefer"];
+        } else if (extra_hdr_name && strcmp(extra_hdr_name, "x-ms-teams-file-invite") == 0) {
+            [req setValue:@"TeamsFiles" forHTTPHeaderField:@"Scenario"];
+            [req setValue:@"ReturnSpecificErrorCode,getDefaultLink" forHTTPHeaderField:@"Prefer"];
         } else if (extra_hdr_name && extra_hdr_name[0] != '\0' && extra_hdr_val && extra_hdr_val[0] != '\0') {
             NSString *k = [NSString stringWithUTF8String:extra_hdr_name];
             NSString *v = [NSString stringWithUTF8String:extra_hdr_val];
@@ -260,7 +286,7 @@ int32_t ot_http_async_start(
         }
         if (body && body_len > 0) {
             req.HTTPBody = [NSData dataWithBytes:body length:(NSUInteger)body_len];
-            NSString *ct = (extra_hdr_name && strcmp(extra_hdr_name, "x-ms-teams-ams-upload") == 0)
+            NSString *ct = (extra_hdr_name && (strcmp(extra_hdr_name, "x-ms-teams-ams-upload") == 0 || strcmp(extra_hdr_name, "x-ms-teams-file-upload") == 0))
                 ? @"application/octet-stream"
                 : @"application/json";
             [req setValue:ct forHTTPHeaderField:@"Content-Type"];
@@ -372,11 +398,16 @@ int32_t ot_keychain_set(const char *service, const char *account, const uint8_t 
             (__bridge id)kSecAttrService: svc,
             (__bridge id)kSecAttrAccount: acct,
         };
-        SecItemDelete((__bridge CFDictionaryRef)query);
-        NSMutableDictionary *add = [query mutableCopy];
-        add[(__bridge id)kSecValueData] = data;
-        add[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
-        OSStatus st = SecItemAdd((__bridge CFDictionaryRef)add, NULL);
+        NSDictionary *attrs = @{
+            (__bridge id)kSecValueData: data,
+        };
+        OSStatus st = SecItemUpdate((__bridge CFDictionaryRef)query, (__bridge CFDictionaryRef)attrs);
+        if (st == errSecItemNotFound) {
+            NSMutableDictionary *add = [query mutableCopy];
+            add[(__bridge id)kSecValueData] = data;
+            add[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
+            st = SecItemAdd((__bridge CFDictionaryRef)add, NULL);
+        }
         return (st == errSecSuccess) ? 0 : (int32_t)st;
     }
 }

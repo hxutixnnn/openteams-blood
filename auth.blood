@@ -389,7 +389,7 @@ priv fn keychain_load_with(key: KeychainKey) -> Option<TeamsSession> needs { Mac
     if is_signed_in(decoded) { .Some(move decoded) } else { .None }
 }
 
-priv fn keychain_save_with(key: KeychainKey, s: TeamsSession) -> bool needs { MacNative } {
+priv fn keychain_save_status_with(key: KeychainKey, s: TeamsSession) -> i32 needs { MacNative } {
     let encoded = std.json.encode(s)
     let bytes = std.bytes.of_str(encoded)
     let rc = -1i32
@@ -402,7 +402,11 @@ priv fn keychain_save_with(key: KeychainKey, s: TeamsSession) -> bool needs { Ma
             std.Malformed { .. } => -1i32
         }
     }
-    rc == 0i32
+    rc
+}
+
+priv fn keychain_save_with(key: KeychainKey, s: TeamsSession) -> bool needs { MacNative } {
+    keychain_save_status_with(key, s) == 0i32
 }
 
 priv fn keychain_clear_with(key: KeychainKey) -> bool needs { MacNative } {
@@ -439,8 +443,12 @@ pub fn keychain_load() -> Option<TeamsSession> needs { MacNative } {
     keychain_load_with(KeychainKey { service: KEYCHAIN_SERVICE, account: KEYCHAIN_ACCOUNT })
 }
 
+pub fn keychain_save_status(s: TeamsSession) -> i32 needs { MacNative } {
+    keychain_save_status_with(KeychainKey { service: KEYCHAIN_SERVICE, account: KEYCHAIN_ACCOUNT }, s)
+}
+
 pub fn keychain_save(s: TeamsSession) -> bool needs { MacNative } {
-    keychain_save_with(KeychainKey { service: KEYCHAIN_SERVICE, account: KEYCHAIN_ACCOUNT }, s)
+    keychain_save_status(s) == 0i32
 }
 
 pub fn keychain_clear() -> bool needs { MacNative } {
@@ -866,6 +874,20 @@ pub fn run_e2e_keychain(ephemeral_service: str) -> u8 needs { MacNative, std.sys
         write_line("{\"ok\":false,\"error\":\"keychain roundtrip field mismatch\"}")
         return 1u8
     }
+    sess.csa_token = "kc-csa-tok-v2"
+    sess.refresh_token = "kc-rt-tok-v2"
+    if !keychain_save_with(key, sess) {
+        write_line("{\"ok\":false,\"error\":\"keychain_save update failed\"}")
+        return 1u8
+    }
+    let .Some(updated) = keychain_load_with(key) else {
+        write_line("{\"ok\":false,\"error\":\"keychain_load after update returned None\"}")
+        return 1u8
+    }
+    if updated.csa_token != "kc-csa-tok-v2" || updated.refresh_token != "kc-rt-tok-v2" {
+        write_line("{\"ok\":false,\"error\":\"keychain update field mismatch\"}")
+        return 1u8
+    }
     if !keychain_clear_with(key) {
         write_line("{\"ok\":false,\"error\":\"keychain_clear failed\"}")
         return 1u8
@@ -1048,7 +1070,8 @@ pub fn run_live_verify() -> u8 needs { MacNative, std.sys.Stdio } {
         }
     }
 
-    let saved = keychain_save(curr)
+    let save_status = keychain_save_status(curr)
+    let saved = save_status == 0i32
     let reloaded = keychain_load().is_some()
     let now = MacNative.now_unix_secs()
     let expires_in = curr.csa_expiry_unix - now
@@ -1060,6 +1083,6 @@ pub fn run_live_verify() -> u8 needs { MacNative, std.sys.Stdio } {
     let has_graph = !curr.graph_token.is_empty()
     let has_presence = !curr.presence_token.is_empty()
     let has_rt = !curr.refresh_token.is_empty()
-    write_line("{\"ok\":true,\"tier\":\"${tier_name(final_tier)}\",\"source\":\"${source}\",\"csa_base\":\"${curr.csa_base}\",\"expires_in_secs\":${expires_in},\"has_csa\":${has_csa},\"has_ic3\":${has_ic3},\"has_search\":${has_search},\"has_dir\":${has_dir},\"has_graph\":${has_graph},\"has_presence\":${has_presence},\"has_rt\":${has_rt},\"renew_attempted\":${renew_attempted},\"renew_ok\":${renew_ok},\"renew_error\":\"${renew_err}\",\"keychain_saved\":${saved},\"keychain_reloaded\":${reloaded}}")
+    write_line("{\"ok\":true,\"tier\":\"${tier_name(final_tier)}\",\"source\":\"${source}\",\"csa_base\":\"${curr.csa_base}\",\"expires_in_secs\":${expires_in},\"has_csa\":${has_csa},\"has_ic3\":${has_ic3},\"has_search\":${has_search},\"has_dir\":${has_dir},\"has_graph\":${has_graph},\"has_presence\":${has_presence},\"has_rt\":${has_rt},\"renew_attempted\":${renew_attempted},\"renew_ok\":${renew_ok},\"renew_error\":\"${renew_err}\",\"keychain_saved\":${saved},\"keychain_save_status\":${save_status},\"keychain_reloaded\":${reloaded}}")
     0u8
 }
