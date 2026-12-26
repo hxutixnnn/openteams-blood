@@ -190,7 +190,7 @@ int64_t ot_now_unix_ms(void) {
     return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
 }
 
-#define OT_HTTP_SLOTS 8
+#define OT_HTTP_SLOTS 12
 
 static NSObject *ot_http_lock(void) {
     static NSObject *lockObj = nil;
@@ -201,7 +201,7 @@ static NSObject *ot_http_lock(void) {
     return lockObj;
 }
 
-static int32_t g_http_state[OT_HTTP_SLOTS] = {-2, -2, -2, -2, -2, -2, -2, -2};
+static int32_t g_http_state[OT_HTTP_SLOTS] = {-2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2};
 static int32_t g_http_status[OT_HTTP_SLOTS] = {0};
 static NSData *g_http_data[OT_HTTP_SLOTS] = {nil};
 static NSString *g_http_location[OT_HTTP_SLOTS] = {nil};
@@ -232,6 +232,12 @@ int32_t ot_http_async_start(
         if (extra_hdr_name && strcmp(extra_hdr_name, "x-ms-teams-write") == 0) {
             [req setValue:@"10" forHTTPHeaderField:@"x-ms-request-priority"];
             [req setValue:[[NSUUID UUID] UUIDString] forHTTPHeaderField:@"x-ms-client-request-id"];
+        } else if (extra_hdr_name && strcmp(extra_hdr_name, "x-ms-teams-migration") == 0) {
+            [req setValue:@"True" forHTTPHeaderField:@"X-MS-Migration"];
+            [req setValue:@"False" forHTTPHeaderField:@"X-Ms-Test-User"];
+            if (extra_hdr_val && extra_hdr_val[0] != '\0') {
+                [req setValue:[NSString stringWithUTF8String:extra_hdr_val] forHTTPHeaderField:@"ms-cv"];
+            }
         } else if (extra_hdr_name && extra_hdr_name[0] != '\0' && extra_hdr_val && extra_hdr_val[0] != '\0') {
             NSString *k = [NSString stringWithUTF8String:extra_hdr_name];
             NSString *v = [NSString stringWithUTF8String:extra_hdr_val];
@@ -948,5 +954,205 @@ void ot_visible_signin_close_for_e2e(void) {
         block();
     } else {
         dispatch_sync(dispatch_get_main_queue(), block);
+    }
+}
+
+int64_t ot_uuid_v4(uint8_t *out_buf, uint64_t out_cap) {
+    @autoreleasepool {
+        NSString *u = [[[NSUUID UUID] UUIDString] lowercaseString];
+        NSData *data = [u dataUsingEncoding:NSUTF8StringEncoding];
+        return ot_copy_data(data, out_buf, out_cap);
+    }
+}
+
+void ot_dock_badge_set(const char *label) {
+    @autoreleasepool {
+        NSString *lbl = (label && label[0] != '\0') ? [NSString stringWithUTF8String:label] : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (NSApp) {
+                NSApp.dockTile.badgeLabel = lbl;
+            }
+        });
+    }
+}
+
+static NSObject *ot_ws_lock(void) {
+    static NSObject *lockObj = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        lockObj = [[NSObject alloc] init];
+    });
+    return lockObj;
+}
+
+static NSURLSession *g_ws_session = nil;
+static NSURLSessionWebSocketTask *g_ws_task = nil;
+static id g_ws_delegate = nil;
+static int32_t g_ws_state = -2;
+static uint64_t g_ws_gen = 0;
+static NSMutableArray<NSString *> *g_ws_queue = nil;
+
+@interface OTWebSocketDelegate : NSObject <NSURLSessionWebSocketDelegate>
+@property (nonatomic, assign) uint64_t gen;
+@end
+
+@implementation OTWebSocketDelegate
+- (void)URLSession:(NSURLSession *)session webSocketTask:(NSURLSessionWebSocketTask *)webSocketTask didOpenWithProtocol:(NSString *)protocol {
+    (void)session;
+    (void)webSocketTask;
+    (void)protocol;
+    @synchronized (ot_ws_lock()) {
+        if (g_ws_gen == self.gen && g_ws_state == 0) {
+            g_ws_state = 1;
+        }
+    }
+}
+
+- (void)URLSession:(NSURLSession *)session webSocketTask:(NSURLSessionWebSocketTask *)webSocketTask didCloseWithCode:(NSURLSessionWebSocketCloseCode)closeCode reason:(NSData *)reason {
+    (void)session;
+    (void)webSocketTask;
+    (void)closeCode;
+    (void)reason;
+    @synchronized (ot_ws_lock()) {
+        if (g_ws_gen == self.gen) {
+            g_ws_state = -1;
+        }
+    }
+}
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    (void)session;
+    (void)task;
+    (void)error;
+    @synchronized (ot_ws_lock()) {
+        if (g_ws_gen == self.gen) {
+            g_ws_state = -1;
+        }
+    }
+}
+@end
+
+static void ot_ws_receive_next(NSURLSessionWebSocketTask *task, uint64_t gen) {
+    [task receiveMessageWithCompletionHandler:^(NSURLSessionWebSocketMessage *message, NSError *error) {
+        if (error) {
+            @synchronized (ot_ws_lock()) {
+                if (g_ws_gen == gen) {
+                    g_ws_state = -1;
+                }
+            }
+            return;
+        }
+        BOOL keepGoing = NO;
+        @synchronized (ot_ws_lock()) {
+            if (g_ws_gen == gen) {
+                keepGoing = YES;
+                if (message && message.type == NSURLSessionWebSocketMessageTypeString && message.string) {
+                    if (!g_ws_queue) {
+                        g_ws_queue = [NSMutableArray array];
+                    }
+                    if (g_ws_queue.count < 512) {
+                        [g_ws_queue addObject:message.string];
+                    }
+                }
+            }
+        }
+        if (keepGoing) {
+            ot_ws_receive_next(task, gen);
+        }
+    }];
+}
+
+void ot_ws_close(void) {
+    NSURLSessionWebSocketTask *task = nil;
+    NSURLSession *session = nil;
+    @synchronized (ot_ws_lock()) {
+        g_ws_gen += 1;
+        task = g_ws_task;
+        session = g_ws_session;
+        g_ws_task = nil;
+        g_ws_session = nil;
+        g_ws_delegate = nil;
+        g_ws_state = -2;
+        if (g_ws_queue) {
+            [g_ws_queue removeAllObjects];
+        }
+    }
+    if (task) {
+        [task cancelWithCloseCode:NSURLSessionWebSocketCloseCodeNormalClosure reason:nil];
+    }
+    if (session) {
+        [session invalidateAndCancel];
+    }
+}
+
+int32_t ot_ws_connect(const char *url_str) {
+    @autoreleasepool {
+        if (!url_str || url_str[0] == '\0') return -1;
+        NSURL *url = [NSURL URLWithString:[NSString stringWithUTF8String:url_str]];
+        if (!url) return -1;
+        ot_ws_close();
+        uint64_t myGen = 0;
+        NSURLSessionWebSocketTask *task = nil;
+        @synchronized (ot_ws_lock()) {
+            g_ws_gen += 1;
+            myGen = g_ws_gen;
+            OTWebSocketDelegate *del = [[OTWebSocketDelegate alloc] init];
+            del.gen = myGen;
+            NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+            NSURLSession *session = [NSURLSession sessionWithConfiguration:cfg delegate:del delegateQueue:nil];
+            task = [session webSocketTaskWithURL:url];
+            g_ws_delegate = del;
+            g_ws_session = session;
+            g_ws_task = task;
+            g_ws_state = 0;
+            g_ws_queue = [NSMutableArray array];
+        }
+        ot_ws_receive_next(task, myGen);
+        [task resume];
+        return 0;
+    }
+}
+
+int32_t ot_ws_state(void) {
+    @synchronized (ot_ws_lock()) {
+        return g_ws_state;
+    }
+}
+
+int32_t ot_ws_send(const char *text) {
+    @autoreleasepool {
+        if (!text) return -1;
+        NSString *str = [NSString stringWithUTF8String:text];
+        if (!str) return -1;
+        NSURLSessionWebSocketTask *task = nil;
+        @synchronized (ot_ws_lock()) {
+            task = g_ws_task;
+        }
+        if (!task) return -1;
+        NSURLSessionWebSocketMessage *msg = [[NSURLSessionWebSocketMessage alloc] initWithString:str];
+        [task sendMessage:msg completionHandler:^(NSError *error) {
+            (void)error;
+        }];
+        return 0;
+    }
+}
+
+int64_t ot_ws_poll(uint8_t *out_buf, uint64_t out_cap) {
+    @autoreleasepool {
+        NSString *item = nil;
+        int32_t st = -2;
+        @synchronized (ot_ws_lock()) {
+            if (g_ws_queue && g_ws_queue.count > 0) {
+                item = g_ws_queue[0];
+                [g_ws_queue removeObjectAtIndex:0];
+            }
+            st = g_ws_state;
+        }
+        if (item) {
+            NSData *data = [item dataUsingEncoding:NSUTF8StringEncoding];
+            return ot_copy_data(data, out_buf, out_cap);
+        }
+        if (st == -1) return -1;
+        return 0;
     }
 }

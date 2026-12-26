@@ -7,6 +7,7 @@ enum Msg {
     ComposerChange(ui.FieldChange)
     ThreadComposerChange(ui.FieldChange)
     EditFieldChange(ui.FieldChange)
+    ServerSearchChange(ui.FieldChange)
     SendMessage
     SendThreadReply
     OpenThread(u64)
@@ -20,6 +21,12 @@ enum Msg {
     RetryFailed(u64)
     MarkUnread
     MarkAllRead
+    ToggleSearchPanel
+    OpenNewChat
+    SetSearchTab(u64)
+    RunServerSearch
+    JumpToHit(str)
+    StartChatWith(str, str)
     EscapeKey
     SignIn
     SignOut
@@ -27,6 +34,8 @@ enum Msg {
     AuthTick
     SyncTick
     WriteTick
+    ChannelTick
+    SearchTick
 }
 
 struct State {
@@ -38,6 +47,7 @@ struct State {
     composer: ui.TextField = ui.TextField {}
     thread_composer: ui.TextField = ui.TextField {}
     edit_field: ui.TextField = ui.TextField {}
+    server_search: ui.TextField = ui.TextField {}
     editing_msg_id: Option<u64> = .None
     deleted_undo_room: Option<u64> = .None
     deleted_undo_msg_id: Option<u64> = .None
@@ -46,7 +56,18 @@ struct State {
     auth_ctrl: auth.AuthController = auth.AuthController.synthetic()
     sync: teams.TeamsSync = teams.TeamsSync {}
     outbox: messaging.WriteQueue = messaging.WriteQueue {}
+    chan_sync: channels.ChannelSync = channels.ChannelSync {}
+    search_sync: search.SearchSync = search.SearchSync {}
+    chan_teams: Vec<channels.TeamEntry> = Vec.with_capacity<channels.TeamEntry>(0)
+    chan_team_cursor: u64 = 0
+    loaded_channels: Vec<channels.ChannelEntry> = Vec.with_capacity<channels.ChannelEntry>(0)
     live_chats_requested: bool = false
+    live_channels_requested: bool = false
+    search_panel_open: bool = false
+    search_tab: u64 = 0
+    search_hits: Vec<search.SearchHit> = Vec.with_capacity<search.SearchHit>(0)
+    people_hits: Vec<search.PersonHit> = Vec.with_capacity<search.PersonHit>(0)
+    pending_new_chat_name: str = ""
     next_id: u64 = 200
     seq: u64 = 1
 }
@@ -76,12 +97,12 @@ fn seed_state() -> State {
     let r0_msgs = Vec.with_capacity<teams.Message>(2)
     r0_msgs.push(teams.Message {
         id: 1, sender: "Linh Tran", initials: "LT", time: "09:12", arrival_ms: 1766740320000i64
-        body: "P0-4 live: write outbox, quote-reply threads, reactions, edit/delete undo, and drafts."
+        body: "P0-5 live: Graph channels, threads, cross-Teams search, and New Chat."
         from_me: false, likes: 3, liked_by_me: true, reactions: move r0_m0_reacts, replies: move r0_m0_replies
     })
     r0_msgs.push(teams.Message {
         id: 2, sender: "You", initials: "TN", time: "09:20", arrival_ms: 1766740800000i64
-        body: "Every sidebar row is clickable, Enter sends, Escape closes, drafts persist per room."
+        body: "Cmd+K opens search and New Chat. Native WebSocket + Dock badge ready for Wave 2."
         from_me: true, likes: 2, liked_by_me: false, reactions: move r0_m1_reacts, replies: Vec.with_capacity<teams.Reply>(0)
     })
     rooms.push(teams.Room {
@@ -158,6 +179,25 @@ fn total_unread(s: State) -> u64 {
         sum += s.rooms[i].unread
     }
     sum
+}
+
+fn sync_dock_badge(s: State) needs { auth.MacNative } {
+    let total = total_unread(s)
+    if total == 0 {
+        auth.MacNative.dock_badge_set(c"")
+        return
+    }
+    let lbl = "${total}"
+    provide { std.mem.Arena } {
+        let applied = try {
+            let cs = std.ffi.CStr.from_str(lbl)?
+            auth.MacNative.dock_badge_set(cs)
+            true
+        } catch {
+            std.Malformed { .. } => false
+        }
+        let _ = applied
+    }
 }
 
 fn room_matches(r: teams.Room, filter_tab: u64, query: str) -> bool {
@@ -342,21 +382,101 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
             }
         }
 
-        ui.kit.field(mut v, "search_field", "Jump to channel or DM", s.search, .Dark) { move ch => .SearchChange(move ch) }
-        v.row("filter_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-            let seg_w = if unread_total > 0 { 154.0 } else { 240.0 }
-            ui.kit.segments(mut v, "filter_seg", ["All", "Unread"], s.filter_tab, seg_w, .Dark) { ix => .SetFilter(ix) }
+        v.row("side_tools", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            let s_btn = ui.kit.ButtonStyle {
+                kind: if s.search_panel_open && s.search_tab == 0 { .Primary } else { .Secondary }
+                size: .Sm
+                radius: 6.0
+            }
+            ui.kit.button(mut v, "open_search_btn", "Search", s_btn, .Dark, .ToggleSearchPanel)
+            let nc_btn = ui.kit.ButtonStyle {
+                kind: if s.search_panel_open && s.search_tab == 1 { .Primary } else { .Secondary }
+                size: .Sm
+                radius: 6.0
+            }
+            ui.kit.button(mut v, "new_chat_btn", "+ Chat", nc_btn, .Dark, .OpenNewChat)
+            v.space()
             if unread_total > 0 {
                 let mar_btn = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }
                 ui.kit.button(mut v, "mark_all_read", "Read all", mar_btn, .Dark, .MarkAllRead)
             }
         }
+
+        ui.kit.field(mut v, "search_field", "Filter rooms", s.search, .Dark) { move ch => .SearchChange(move ch) }
+        ui.kit.segments(mut v, "filter_seg", ["All", "Unread"], s.filter_tab, 240.0, .Dark) { ix => .SetFilter(ix) }
         ui.kit.divider_oriented(mut v, "side_div", .Horizontal, .Dark)
 
         v.scroll("room_list", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
             draw_room_group(s, mut v, t, .Channel, "CHANNELS", "ch")
             ui.kit.divider_oriented(mut v, "dm_div", .Horizontal, .Dark)
             draw_room_group(s, mut v, t, .Direct, "DIRECT MESSAGES", "dm")
+        }
+    }
+}
+
+fn draw_search_panel(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+    let panel_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x1D2030, 1.0))
+        pad: ui.Insets.all(12.0)
+        border_w: 1.0
+        border: .Some(t.accent)
+    })
+    let row_st = v.style(ui.Style {
+        radius: 6.0
+        corners: .Squircle
+        bg: .Some(t.surface)
+        hover_bg: .Some(ui.Color.from_rgb(0x2B2F4A, 1.0))
+        pad: ui.Insets.all(8.0)
+    })
+    let label_font = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+    let sub_font = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.muted) })
+
+    v.col("search_panel", ui.Box { gap: 8.0, style: panel_st }) { mut v =>
+        v.row("sp_hdr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            ui.kit.segments(mut v, "sp_tabs", ["Messages", "New Chat"], s.search_tab, 200.0, .Dark) { ix => .SetSearchTab(ix) }
+            v.space()
+            let close_st = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }
+            ui.kit.button(mut v, "sp_close", "Close", close_st, .Dark, .ToggleSearchPanel)
+        }
+        v.row("sp_bar", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.col("sp_field_w", ui.Box { w: .Fill }) { mut v =>
+                v.key(ui.KeyIn.Enter, ui.Mods {}, .RunServerSearch)
+                let ph = if s.search_tab == 0 { "Search across Teams messages" } else { "Search people to start a chat" }
+                ui.kit.field(mut v, "sp_field", ph, s.server_search, .Dark) { move ch => .ServerSearchChange(move ch) }
+            }
+            let go_st = ui.kit.ButtonStyle { kind: .Primary, size: .Sm, radius: 6.0 }
+            ui.kit.button(mut v, "sp_go", "Search", go_st, .Dark, .RunServerSearch)
+        }
+        if s.search_tab == 0 {
+            if s.search_hits.is_empty() {
+                v.text("sp_empty_m", "Type a query and press Enter to search messages.", sub_font)
+            }
+            for i in 0..s.search_hits.len() {
+                let hit = s.search_hits[i]
+                v.row("sp_hit_${i}", ui.Box { align: .Center, gap: 8.0, style: row_st }) { mut v =>
+                    v.on_click(.JumpToHit(hit.chat.clone()))
+                    v.col("sp_hc_${i}", ui.Box { gap: 2.0 }) { mut v =>
+                        v.text("sp_ht_${i}", "${hit.title} · ${hit.sender}", label_font)
+                        v.text("sp_hp_${i}", hit.preview, sub_font)
+                    }
+                    v.space()
+                }
+            }
+        } else {
+            if s.people_hits.is_empty() {
+                v.text("sp_empty_p", "Search directory to start a 1:1 chat.", sub_font)
+            }
+            for i in 0..s.people_hits.len() {
+                let p = s.people_hits[i]
+                v.row("sp_per_${i}", ui.Box { align: .Center, gap: 8.0, style: row_st }) { mut v =>
+                    v.on_click(.StartChatWith(p.id.clone(), p.name.clone()))
+                    v.col("sp_pc_${i}", ui.Box { gap: 2.0 }) { mut v =>
+                        v.text("sp_pn_${i}", p.name, label_font)
+                        v.text("sp_pe_${i}", p.email, sub_font)
+                    }
+                    v.space()
+                }
+            }
         }
     }
 }
@@ -424,6 +544,10 @@ fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
             }
             let unread_btn = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 8.0 }
             ui.kit.button(mut v, "mark_unread", "Mark unread", unread_btn, .Dark, .MarkUnread)
+        }
+
+        if s.search_panel_open {
+            draw_search_panel(s, mut v, t)
         }
 
         if show_undo {
@@ -638,6 +762,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let root = v.style(ui.Style { bg: .Some(t.bg) })
     v.row("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
         v.key(ui.KeyIn.Escape, ui.Mods {}, .EscapeKey)
+        v.key(ui.KeyIn.Char { ch: 107u32 }, ui.Mods { cmd: true }, .ToggleSearchPanel)
         draw_sidebar(s, mut v, t)
         draw_timeline(s, mut v, t)
         if s.open_thread_msg_id is .Some(mid) {
@@ -667,11 +792,31 @@ fn schedule_write(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
     move cmds
 }
 
+fn schedule_channel(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+    if ms > 0 {
+        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .ChannelTick)
+    }
+    move cmds
+}
+
+fn schedule_search(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+    if ms > 0 {
+        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .SearchTick)
+    }
+    move cmds
+}
+
 fn merge_rooms(mut s: State, move incoming: Vec<teams.Room>) {
     let selected_remote = if s.selected_room < s.rooms.len() {
         s.rooms[s.selected_room].remote_id.clone()
     } else {
         ""
+    }
+    let graph_channels = Vec.with_capacity<teams.Room>(0)
+    for j in 0..s.rooms.len() {
+        if !s.rooms[j].team_id.is_empty() && !s.rooms[j].channel_id.is_empty() {
+            graph_channels.push(s.rooms[j].clone())
+        }
     }
     for i in 0..incoming.len() {
         for j in 0..s.rooms.len() {
@@ -685,7 +830,14 @@ fn merge_rooms(mut s: State, move incoming: Vec<teams.Room>) {
             }
         }
     }
-    s.rooms = move incoming
+    let combined = Vec.with_capacity<teams.Room>(graph_channels.len() + incoming.len())
+    for i in 0..graph_channels.len() {
+        combined.push(graph_channels[i].clone())
+    }
+    for i in 0..incoming.len() {
+        combined.push(incoming[i].clone())
+    }
+    s.rooms = move combined
     if s.rooms.is_empty() {
         s.selected_room = 0
         s.open_thread_msg_id = .None
@@ -705,12 +857,61 @@ fn merge_rooms(mut s: State, move incoming: Vec<teams.Room>) {
     }
 }
 
-fn maybe_start_live_chats(mut s: State, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { auth.MacNative } {
-    if s.auth_ctrl.tier == .Live && !s.live_chats_requested {
+fn merge_channel_rooms(mut s: State, incoming: Vec<teams.Room>) {
+    let selected_remote = if s.selected_room < s.rooms.len() {
+        s.rooms[s.selected_room].remote_id.clone()
+    } else {
+        ""
+    }
+    let combined = Vec.with_capacity<teams.Room>(incoming.len() + s.rooms.len())
+    for i in 0..incoming.len() {
+        let r = incoming[i].clone()
+        for j in 0..s.rooms.len() {
+            if s.rooms[j].remote_id == r.remote_id {
+                r.draft = s.rooms[j].draft.clone()
+                if s.rooms[j].messages_loaded {
+                    r.messages = s.rooms[j].messages.clone()
+                    r.messages_loaded = true
+                }
+                break
+            }
+        }
+        combined.push(move r)
+    }
+    for j in 0..s.rooms.len() {
+        if s.rooms[j].team_id.is_empty() || s.rooms[j].channel_id.is_empty() {
+            combined.push(s.rooms[j].clone())
+        }
+    }
+    s.rooms = move combined
+    let found = for i in 0..s.rooms.len() {
+        if !selected_remote.is_empty() && s.rooms[i].remote_id == selected_remote {
+            s.selected_room = i
+            break true
+        }
+    } else {
+        false
+    }
+    if !found {
+        s.selected_room = 0
+        s.open_thread_msg_id = .None
+    }
+}
+
+fn maybe_start_live_sync(mut s: State, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { auth.MacNative } {
+    if s.auth_ctrl.tier == .Live {
         if s.auth_ctrl.session is .Some(sess) {
-            if s.sync.start_fetch_chats(sess) {
-                s.live_chats_requested = true
-                return schedule_sync(move cmds, 150u64)
+            if !s.live_chats_requested {
+                if s.sync.start_fetch_chats(sess) {
+                    s.live_chats_requested = true
+                    cmds = schedule_sync(move cmds, 150u64)
+                }
+            }
+            if !s.live_channels_requested && !sess.graph_token.is_empty() {
+                if s.chan_sync.start_fetch_teams(sess) {
+                    s.live_channels_requested = true
+                    cmds = schedule_channel(move cmds, 150u64)
+                }
             }
         }
     }
@@ -761,13 +962,23 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 s.editing_msg_id = .None
                 let was_unread = s.rooms[ix].unread > 0
                 s.rooms[ix].unread = 0
+                sync_dock_badge(s)
                 s.open_thread_msg_id = .None
                 if s.auth_ctrl.tier == .Live {
                     let rid = s.rooms[ix].remote_id.clone()
+                    let tid = s.rooms[ix].team_id.clone()
+                    let cid = s.rooms[ix].channel_id.clone()
+                    let tname = s.rooms[ix].topic.clone()
+                    let rtitle = s.rooms[ix].title.clone()
                     let lms = s.rooms[ix].last_arrival_ms
                     let cmid = s.rooms[ix].last_client_msg_id.clone()
-                    if !rid.is_empty() {
-                        if s.auth_ctrl.session is .Some(sess) {
+                    if s.auth_ctrl.session is .Some(sess) {
+                        if !tid.is_empty() && !cid.is_empty() {
+                            let entry = channels.ChannelEntry { team_id: tid, team_name: tname, id: cid, name: rtitle }
+                            if s.chan_sync.start_fetch_posts(sess, entry) {
+                                return schedule_channel(move cmds, 150u64)
+                            }
+                        } else if !rid.is_empty() {
                             let started = s.sync.start_fetch_messages(sess, rid)
                             if was_unread && lms > 0 && !cmid.is_empty() {
                                 let _ = s.sync.start_mark_read(sess, teams.MarkReadRequest {
@@ -802,6 +1013,93 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         .EditFieldChange(ch) => {
             let _ = s.edit_field.apply_change(ch)
         }
+        .ServerSearchChange(ch) => {
+            let _ = s.server_search.apply_change(ch)
+        }
+        .ToggleSearchPanel => {
+            s.search_panel_open = !s.search_panel_open
+        }
+        .OpenNewChat => {
+            s.search_panel_open = true
+            s.search_tab = 1
+        }
+        .SetSearchTab(tab) => {
+            s.search_tab = tab
+        }
+        .RunServerSearch => {
+            let q = s.server_search.value.trim()
+            if q.is_empty() { return move cmds }
+            if s.auth_ctrl.tier == .Live {
+                if s.auth_ctrl.session is .Some(sess) {
+                    let started = if s.search_tab == 0 {
+                        s.search_sync.start_messages(sess, q, search.Filters {})
+                    } else {
+                        s.search_sync.start_directory(sess, q)
+                    }
+                    if started {
+                        return schedule_search(move cmds, 150u64)
+                    }
+                }
+            } else if s.search_tab == 0 {
+                let hits = Vec.with_capacity<search.SearchHit>(4)
+                for i in 0..s.rooms.len() {
+                    for j in 0..s.rooms[i].messages.len() {
+                        let m = s.rooms[i].messages[j]
+                        if m.body.contains(q) || s.rooms[i].title.contains(q) {
+                            hits.push(search.SearchHit {
+                                chat: s.rooms[i].title.clone()
+                                id: "${m.id}"
+                                sender: m.sender.clone()
+                                title: s.rooms[i].title.clone()
+                                preview: m.body.clone()
+                            })
+                        }
+                    }
+                }
+                s.search_hits = move hits
+            } else {
+                let people = Vec.with_capacity<search.PersonHit>(2)
+                for i in 0..s.rooms.len() {
+                    if s.rooms[i].kind == .Direct && s.rooms[i].title.contains(q) {
+                        people.push(search.PersonHit {
+                            id: "8:orgid:synth-${s.rooms[i].id}"
+                            name: s.rooms[i].title.clone()
+                            email: "${s.rooms[i].initials}@example.local"
+                        })
+                    }
+                }
+                s.people_hits = move people
+            }
+        }
+        .JumpToHit(chat_ref) => {
+            for i in 0..s.rooms.len() {
+                if s.rooms[i].remote_id == chat_ref || s.rooms[i].title == chat_ref {
+                    s.selected_room = i
+                    s.search_panel_open = false
+                    break
+                }
+            }
+        }
+        .StartChatWith(person_id, person_name) => {
+            if s.auth_ctrl.tier == .Live {
+                if s.auth_ctrl.session is .Some(sess) {
+                    let recips = Vec.with_capacity<search.PersonHit>(1)
+                    recips.push(search.PersonHit { id: person_id, name: person_name.clone(), email: "" })
+                    s.pending_new_chat_name = person_name
+                    if s.search_sync.start_create_chat(sess, recips) {
+                        return schedule_search(move cmds, 150u64)
+                    }
+                }
+            } else {
+                for i in 0..s.rooms.len() {
+                    if s.rooms[i].kind == .Direct && s.rooms[i].title == person_name {
+                        s.selected_room = i
+                        s.search_panel_open = false
+                        break
+                    }
+                }
+            }
+        }
         .SendMessage => {
             let body = s.composer.value.trim()
             if !body.is_empty() && s.selected_room < s.rooms.len() {
@@ -810,6 +1108,9 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 let now_ms = auth.MacNative.now_unix_ms()
                 let cmid = messaging.new_client_message_id(now_ms, s.seq)
                 s.seq += 1
+                let tid = s.rooms[s.selected_room].team_id.clone()
+                let cid = s.rooms[s.selected_room].channel_id.clone()
+                let is_chan = !tid.is_empty() && !cid.is_empty()
                 let is_live = s.auth_ctrl.tier == .Live && !s.rooms[s.selected_room].remote_id.is_empty()
                 let del_state = if is_live { 1u8 } else { 0u8 }
                 let own_id = match s.auth_ctrl.session {
@@ -834,16 +1135,26 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 s.rooms[s.selected_room].draft = ""
                 s.composer.set("")
                 if is_live {
-                    let chat_id = s.rooms[s.selected_room].remote_id.clone()
-                    let _ = s.outbox.enqueue(messaging.WriteJob {
-                        job_id: 0
-                        kind: .SendRoot
-                        chat_id: chat_id
-                        local_msg_id: id
-                        client_msg_id: cmid
-                        text: body
-                    })
-                    return schedule_write(move cmds, 150u64)
+                    if is_chan {
+                        if s.auth_ctrl.session is .Some(sess) {
+                            let entry = channels.ChannelEntry { team_id: tid, team_name: "", id: cid, name: s.rooms[s.selected_room].title.clone() }
+                            let html = "<p>${messaging.escape_html(body)}</p>"
+                            if s.chan_sync.start_create_post(sess, entry, html, "") {
+                                return schedule_channel(move cmds, 150u64)
+                            }
+                        }
+                    } else {
+                        let chat_id = s.rooms[s.selected_room].remote_id.clone()
+                        let _ = s.outbox.enqueue(messaging.WriteJob {
+                            job_id: 0
+                            kind: .SendRoot
+                            chat_id: chat_id
+                            local_msg_id: id
+                            client_msg_id: cmid
+                            text: body
+                        })
+                        return schedule_write(move cmds, 150u64)
+                    }
                 }
             }
         }
@@ -854,6 +1165,9 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                     let now_ms = auth.MacNative.now_unix_ms()
                     let cmid = messaging.new_client_message_id(now_ms, s.seq)
                     s.seq += 1
+                    let tid = s.rooms[s.selected_room].team_id.clone()
+                    let cid = s.rooms[s.selected_room].channel_id.clone()
+                    let is_chan = !tid.is_empty() && !cid.is_empty()
                     let is_live = s.auth_ctrl.tier == .Live && !s.rooms[s.selected_room].remote_id.is_empty()
                     let del_state = if is_live { 1u8 } else { 0u8 }
                     let rep_id = s.next_id
@@ -887,22 +1201,32 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                     }
                     s.thread_composer.set("")
                     if matched && is_live && !parent_remote.is_empty() {
-                        let _ = s.outbox.enqueue(messaging.WriteJob {
-                            job_id: 0
-                            kind: .SendReply
-                            chat_id: s.rooms[s.selected_room].remote_id.clone()
-                            local_msg_id: rep_id
-                            is_reply: true
-                            parent_local_msg_id: mid
-                            client_msg_id: cmid
-                            text: body
-                            parent_remote_id: parent_remote
-                            parent_sender: parent_sender
-                            parent_sender_id: parent_sender_id
-                            parent_arrival_ms: parent_arr_ms
-                            parent_preview: parent_preview
-                        })
-                        return schedule_write(move cmds, 150u64)
+                        if is_chan {
+                            if s.auth_ctrl.session is .Some(sess) {
+                                let entry = channels.ChannelEntry { team_id: tid, team_name: "", id: cid, name: s.rooms[s.selected_room].title.clone() }
+                                let html = "<p>${messaging.escape_html(body)}</p>"
+                                if s.chan_sync.start_create_reply(sess, entry, parent_remote, html) {
+                                    return schedule_channel(move cmds, 150u64)
+                                }
+                            }
+                        } else {
+                            let _ = s.outbox.enqueue(messaging.WriteJob {
+                                job_id: 0
+                                kind: .SendReply
+                                chat_id: s.rooms[s.selected_room].remote_id.clone()
+                                local_msg_id: rep_id
+                                is_reply: true
+                                parent_local_msg_id: mid
+                                client_msg_id: cmid
+                                text: body
+                                parent_remote_id: parent_remote
+                                parent_sender: parent_sender
+                                parent_sender_id: parent_sender_id
+                                parent_arrival_ms: parent_arr_ms
+                                parent_preview: parent_preview
+                            })
+                            return schedule_write(move cmds, 150u64)
+                        }
                     }
                 }
             }
@@ -924,7 +1248,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                         break
                     }
                 }
-                if s.auth_ctrl.tier == .Live && !remote_msg_id.is_empty() && !s.rooms[s.selected_room].remote_id.is_empty() {
+                if s.auth_ctrl.tier == .Live && !remote_msg_id.is_empty() && s.rooms[s.selected_room].team_id.is_empty() {
                     let kind = if added { messaging.WriteKind.AddReaction } else { messaging.WriteKind.RemoveReaction }
                     let _ = s.outbox.enqueue(messaging.WriteJob {
                         job_id: 0
@@ -966,7 +1290,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                     }
                     s.editing_msg_id = .None
                     s.edit_field.set("")
-                    if s.auth_ctrl.tier == .Live && !remote_msg_id.is_empty() && !s.rooms[s.selected_room].remote_id.is_empty() {
+                    if s.auth_ctrl.tier == .Live && !remote_msg_id.is_empty() && s.rooms[s.selected_room].team_id.is_empty() {
                         let _ = s.outbox.enqueue(messaging.WriteJob {
                             job_id: 0
                             kind: .EditMsg
@@ -999,7 +1323,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                         break
                     }
                 }
-                if s.auth_ctrl.tier == .Live && !remote_msg_id.is_empty() && !s.rooms[s.selected_room].remote_id.is_empty() {
+                if s.auth_ctrl.tier == .Live && !remote_msg_id.is_empty() && s.rooms[s.selected_room].team_id.is_empty() {
                     let _ = s.outbox.enqueue(messaging.WriteJob {
                         job_id: 0
                         kind: .DeleteMsg
@@ -1027,7 +1351,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                         s.deleted_undo_room = .None
                         s.deleted_undo_msg_id = .None
                         s.deleted_undo_prev_body = ""
-                        if s.auth_ctrl.tier == .Live && !remote_msg_id.is_empty() && !s.rooms[ur].remote_id.is_empty() {
+                        if s.auth_ctrl.tier == .Live && !remote_msg_id.is_empty() && s.rooms[ur].team_id.is_empty() {
                             let _ = s.outbox.enqueue(messaging.WriteJob {
                                 job_id: 0
                                 kind: .UndoDelete
@@ -1050,37 +1374,44 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         .MarkUnread => {
             if s.selected_room < s.rooms.len() {
                 s.rooms[s.selected_room].unread = 1
+                sync_dock_badge(s)
             }
         }
         .MarkAllRead => {
             for r in mut s.rooms {
                 r.unread = 0
             }
+            sync_dock_badge(s)
             s.status_banner = "All read"
         }
         .EscapeKey => {
             if s.editing_msg_id.is_some() {
                 s.editing_msg_id = .None
                 s.edit_field.set("")
+            } else if s.search_panel_open {
+                s.search_panel_open = false
             } else if s.open_thread_msg_id.is_some() {
                 s.open_thread_msg_id = .None
             }
         }
         .SignIn => {
             s.live_chats_requested = false
+            s.live_channels_requested = false
             let ms = s.auth_ctrl.begin_live()
             cmds = schedule_tick(move cmds, ms)
-            return maybe_start_live_chats(mut s, move cmds)
+            return maybe_start_live_sync(mut s, move cmds)
         }
         .SignOut => {
             s.auth_ctrl.sign_out()
             s.live_chats_requested = false
+            s.live_channels_requested = false
             s.rooms = seed_state().rooms
             s.selected_room = 0
             s.open_thread_msg_id = .Some(1)
             s.editing_msg_id = .None
             s.deleted_undo_room = .None
             s.deleted_undo_msg_id = .None
+            sync_dock_badge(s)
         }
         .RefreshSession => {
             let ms = s.auth_ctrl.trigger_refresh()
@@ -1089,7 +1420,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         .AuthTick => {
             let ms = s.auth_ctrl.tick()
             cmds = schedule_tick(move cmds, ms)
-            return maybe_start_live_chats(mut s, move cmds)
+            return maybe_start_live_sync(mut s, move cmds)
         }
         .SyncTick => {
             let own_id = match s.auth_ctrl.session {
@@ -1103,7 +1434,8 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             }
             if move out.rooms_updated is .Some(new_rooms) {
                 merge_rooms(mut s, move new_rooms)
-                if s.selected_room < s.rooms.len() && !s.rooms[s.selected_room].messages_loaded && !s.sync.msgs_in_flight {
+                sync_dock_badge(s)
+                if s.selected_room < s.rooms.len() && !s.rooms[s.selected_room].messages_loaded && !s.sync.msgs_in_flight && s.rooms[s.selected_room].team_id.is_empty() {
                     let rid = s.rooms[s.selected_room].remote_id.clone()
                     if !rid.is_empty() {
                         if s.auth_ctrl.session is .Some(sess) {
@@ -1137,6 +1469,107 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                     }
                 }
                 return schedule_sync(move cmds, 15000u64)
+            }
+        }
+        .ChannelTick => {
+            let prev_op = s.chan_sync.pending
+            if !s.chan_sync.poll() {
+                if s.chan_sync.pending != .Idle {
+                    return schedule_channel(move cmds, 150u64)
+                }
+                return move cmds
+            }
+            if s.chan_sync.needs_reauth {
+                let ms = s.auth_ctrl.trigger_refresh()
+                return schedule_tick(move cmds, ms)
+            }
+            if s.chan_sync.ok {
+                if prev_op == .Teams {
+                    s.chan_teams = s.chan_sync.teams.clone()
+                    s.chan_team_cursor = 0
+                    s.loaded_channels = Vec.with_capacity<channels.ChannelEntry>(0)
+                    if s.chan_teams.len() > 0 {
+                        if s.auth_ctrl.session is .Some(sess) {
+                            let team0 = s.chan_teams[0].clone()
+                            if s.chan_sync.start_fetch_channels(sess, team0) {
+                                return schedule_channel(move cmds, 150u64)
+                            }
+                        }
+                    }
+                } else if prev_op == .Channels {
+                    for i in 0..s.chan_sync.channels.len() {
+                        s.loaded_channels.push(s.chan_sync.channels[i].clone())
+                    }
+                    s.chan_team_cursor += 1
+                    if s.chan_team_cursor < s.chan_teams.len() {
+                        if s.auth_ctrl.session is .Some(sess) {
+                            let nxt = s.chan_teams[s.chan_team_cursor].clone()
+                            if s.chan_sync.start_fetch_channels(sess, nxt) {
+                                return schedule_channel(move cmds, 150u64)
+                            }
+                        }
+                    } else {
+                        merge_channel_rooms(mut s, channels.channels_to_rooms(s.loaded_channels.clone()))
+                    }
+                } else if prev_op == .Posts {
+                    if s.selected_room < s.rooms.len() && !s.rooms[s.selected_room].channel_id.is_empty() {
+                        s.rooms[s.selected_room].messages = s.chan_sync.posts.clone()
+                        s.rooms[s.selected_room].messages_loaded = true
+                    }
+                } else if prev_op == .CreatePost || prev_op == .CreateReply {
+                    if s.selected_room < s.rooms.len() && !s.rooms[s.selected_room].channel_id.is_empty() {
+                        if s.auth_ctrl.session is .Some(sess) {
+                            let entry = channels.ChannelEntry {
+                                team_id: s.rooms[s.selected_room].team_id.clone()
+                                team_name: s.rooms[s.selected_room].topic.clone()
+                                id: s.rooms[s.selected_room].channel_id.clone()
+                                name: s.rooms[s.selected_room].title.clone()
+                            }
+                            if s.chan_sync.start_fetch_posts(sess, entry) {
+                                return schedule_channel(move cmds, 150u64)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .SearchTick => {
+            let prev_op = s.search_sync.pending
+            if !s.search_sync.poll() {
+                if s.search_sync.pending != .Idle {
+                    return schedule_search(move cmds, 150u64)
+                }
+                return move cmds
+            }
+            if s.search_sync.needs_reauth {
+                let ms = s.auth_ctrl.trigger_refresh()
+                return schedule_tick(move cmds, ms)
+            }
+            if s.search_sync.ok {
+                if prev_op == .Messages {
+                    s.search_hits = s.search_sync.messages.clone()
+                } else if prev_op == .Directory || prev_op == .People {
+                    s.people_hits = s.search_sync.people.clone()
+                } else if prev_op == .CreateChat && !s.search_sync.chat_id.is_empty() {
+                    let cid = s.search_sync.chat_id.clone()
+                    let title = if s.pending_new_chat_name.is_empty() { "New chat" } else { s.pending_new_chat_name.clone() }
+                    s.pending_new_chat_name = ""
+                    s.rooms.push(teams.Room {
+                        id: s.next_id
+                        remote_id: cid.clone()
+                        kind: .Direct
+                        title: title.clone()
+                        initials: teams.initials_for(title)
+                        topic: "Direct message"
+                        avatar_rgb: teams.avatar_rgb_for(cid)
+                        unread: 0
+                        messages: Vec.with_capacity<teams.Message>(0)
+                        messages_loaded: true
+                    })
+                    s.next_id += 1
+                    s.selected_room = s.rooms.len() - 1
+                    s.search_panel_open = false
+                }
             }
         }
         .WriteTick => {
@@ -1185,11 +1618,20 @@ pub fn main() -> u8 {
         if args.len() >= 1 && args[0] == "--verify-live-sync" {
             return teams.run_live_sync_verify()
         }
+        if args.len() >= 1 && args[0] == "--verify-live-channels" {
+            return channels.run_live_channels_verify()
+        }
         if args.len() >= 2 && args[0] == "--e2e-messaging" {
             return messaging.run_e2e_messaging(args[1])
         }
         if args.len() >= 2 && args[0] == "--e2e-sync" {
             return teams.run_e2e_sync(args[1])
+        }
+        if args.len() >= 2 && args[0] == "--e2e-channels" {
+            return channels.run_e2e_channels(args[1])
+        }
+        if args.len() >= 2 && args[0] == "--e2e-search" {
+            return search.run_e2e_search(args[1])
         }
         if args.len() >= 2 && args[0] == "--e2e-auth-renew" {
             return auth.run_e2e_renew(args[1], false)
@@ -1211,15 +1653,6 @@ pub fn main() -> u8 {
         }
         if args.len() >= 3 && args[0] == "--e2e-visible-close" {
             return auth.run_e2e_visible_signin(args[1], args[2], true)
-        }
-        if args.len() >= 1 && args[0] == "--verify-live-channels" {
-            return channels.run_live_channels_verify()
-        }
-        if args.len() >= 2 && args[0] == "--e2e-channels" {
-            return channels.run_e2e_channels(args[1])
-        }
-        if args.len() >= 2 && args[0] == "--e2e-search" {
-            return search.run_e2e_search(args[1])
         }
         let state = seed_state()
         let start_live = false

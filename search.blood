@@ -234,14 +234,49 @@ priv fn parse_search(mut s: SearchSync, op: SearchOp, text: str) -> bool fails {
     true
 }
 
+priv fn extract_thread_id_from_location(loc: str) -> str {
+    let end = loc.len()
+    for i in 0..loc.len() {
+        let b = loc.byte(i)
+        if b == 63u8 || b == 35u8 {
+            end = i
+            break
+        }
+    }
+    let trimmed = loc[0..end]
+    let start: u64 = 0
+    for i in 0..trimmed.len() {
+        if trimmed.byte(i) == 47u8 {
+            start = i + 1
+        }
+    }
+    let seg = trimmed[start..trimmed.len()].clone()
+    let decoded = seg.replace("%3A", ":").replace("%3a", ":").replace("%40", "@")
+    if decoded.is_empty() || decoded.contains("/") || decoded.contains("\\") { "" } else { decoded }
+}
+
+priv fn read_slot_location(slot: i32) -> str needs { openteams_blood.auth.MacNative } {
+    let buf = openteams_blood.auth.zero_buf(2048u64)
+    let n = openteams_blood.auth.MacNative.http_async_location(slot, mut buf, 2048u64)
+    openteams_blood.auth.decode_buf_utf8(buf, n) ?? ""
+}
+
 pub fn SearchSync.poll(mut s: SearchSync) -> bool needs { openteams_blood.auth.MacNative } {
     let op = s.pending
     if op == .Idle { return false }
+    let loc = if op == .CreateChat { read_slot_location(SLOT_SEARCH) } else { "" }
     let .Some(response) = openteams_blood.channels.poll_request(SLOT_SEARCH) else { return false }
     s.pending = .Idle
     s.status = response.status
     s.needs_reauth = response.status == 401i32
     let ok = try { !response.body.is_empty() && parse_search(mut s, op, response.body)? } catch { std.json.Bad { .. } => false }
+    if op == .CreateChat && !ok && response.status >= 200i32 && response.status < 300i32 {
+        let from_loc = extract_thread_id_from_location(loc)
+        if !from_loc.is_empty() {
+            s.chat_id = from_loc
+            ok = true
+        }
+    }
     s.ok = ok
     true
 }

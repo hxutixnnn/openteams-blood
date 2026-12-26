@@ -34,6 +34,19 @@ pub extern service MacNative {
     fn webview_set_e2e_config(teams_url: std.ffi.CStr, allowed_origin: std.ffi.CStr, non_persistent: i32) = "ot_webview_set_e2e_config"
     fn pump_runloop_ms(ms: u32) = "ot_pump_runloop_ms"
     fn visible_signin_close_for_e2e() = "ot_visible_signin_close_for_e2e"
+    fn uuid_v4(@ptr mut out_buf: [u8], out_cap: u64) -> i64 = "ot_uuid_v4"
+    fn dock_badge_set(label: std.ffi.CStr) = "ot_dock_badge_set"
+    fn ws_connect(url: std.ffi.CStr) -> i32 = "ot_ws_connect"
+    fn ws_state() -> i32 = "ot_ws_state"
+    fn ws_send(text: std.ffi.CStr) -> i32 = "ot_ws_send"
+    fn ws_poll(@ptr mut out_buf: [u8], out_cap: u64) -> i64 = "ot_ws_poll"
+    fn ws_close() = "ot_ws_close"
+}
+
+pub fn new_uuid() -> str needs { MacNative } {
+    let buf = zero_buf(64u64)
+    let n = MacNative.uuid_v4(mut buf, 64u64)
+    decode_buf_utf8(buf, n) ?? "00000000-0000-4000-8000-000000000000"
 }
 
 @derive(std.Json)

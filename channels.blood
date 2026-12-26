@@ -24,6 +24,8 @@ pub fn channels_to_rooms(chans: Vec<ChannelEntry>) -> Vec<openteams_blood.teams.
         rooms.push(openteams_blood.teams.Room {
             id: i + 1
             remote_id: key.clone()
+            team_id: c.team_id.clone()
+            channel_id: c.id.clone()
             kind: .Channel
             title: "#${c.name}"
             initials: openteams_blood.teams.initials_for(c.name)
@@ -177,6 +179,7 @@ priv fn read_entry(item: std.json.Cursor, id: u64, account: str) -> openteams_bl
         id: id
         remote_id: item.str_or("id", "")?
         sender: sender.clone()
+        sender_id: sender_id.clone()
         initials: openteams_blood.teams.initials_for(sender)
         time: openteams_blood.teams.format_time_label(ms)
         arrival_ms: ms
@@ -209,6 +212,7 @@ priv fn read_posts(items: std.json.Cursor, account: str) -> Vec<openteams_blood.
             id: p.id
             remote_id: p.remote_id.clone()
             sender: p.sender.clone()
+            sender_id: p.sender_id.clone()
             initials: p.initials.clone()
             time: p.time.clone()
             arrival_ms: p.arrival_ms
