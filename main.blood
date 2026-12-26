@@ -729,6 +729,7 @@ fn draw_top_bar(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
     let prof_avail = if is_unauth { "Offline" } else { s.own_availability }
 
     v.row("top_bar", ui.Box { w: .Fill, h: .Fixed(48.0), align: .Center, gap: 10.0, style: bar_st }) { mut v =>
+        v.col("mac_window_controls", ui.Box { w: .Fixed(60.0) }) { mut _v => () }
         ui_theme.icon_btn(mut v, t, "toggle_sb_top", "sidebar.left", !s.sidebar_visible, .ToggleSidebar)
         v.system_symbol("brand_ic", "bubble.left.and.bubble.right.fill", 18.0, 14.0, 1u8, ui.IconTint.Color { color: t.accent })
         v.text("brand_lbl", "OpenTeams", brand_st)
