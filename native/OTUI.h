@@ -1,19 +1,11 @@
 #import <AppKit/AppKit.h>
 
-static const CGFloat OTPaneInset = 10;
-static const CGFloat OTPaneRadius = 28;
+static const CGFloat OTChatMargin = 10;
 
-static inline void OTDrawPane(NSRect frame) {
-    if (NSIsEmptyRect(frame)) return;
-    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(frame,.5,.5)
-                                                       xRadius:OTPaneRadius-.5 yRadius:OTPaneRadius-.5];
-    [NSColor.textBackgroundColor setFill];
-    [path fill];
-    BOOL contrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
-    NSColor *edge = contrast ? NSColor.labelColor : NSColor.separatorColor;
-    path.lineWidth = contrast ? 1 : .5;
-    [edge setStroke];
-    [path stroke];
+static inline NSColor *OTAvatarColor(NSString *name) {
+    NSArray *colors = @[NSColor.systemIndigoColor,NSColor.systemTealColor,NSColor.systemPurpleColor,
+                        NSColor.systemPinkColor,NSColor.systemBlueColor,NSColor.systemOrangeColor,NSColor.systemGreenColor];
+    return colors[name.hash % colors.count];
 }
 
 static inline BOOL OTUseGlass(void) {
@@ -37,6 +29,7 @@ typedef void (^OTEmit)(NSString *action, unsigned long long number, NSString *va
 - (instancetype)initWithEmit:(OTEmit)emit;
 - (void)apply:(NSDictionary *)model;
 - (void)focusComposer;
+@property(nonatomic) BOOL sidebarHidden;
 @end
 
 @interface OTInspector : NSView

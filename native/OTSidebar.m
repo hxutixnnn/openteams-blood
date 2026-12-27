@@ -1,8 +1,21 @@
 #import "OTUI.h"
 
+@interface OTRoomRow : NSTableRowView
+@end
+@implementation OTRoomRow
+- (NSBackgroundStyle)interiorBackgroundStyle {
+    return self.selected ? NSBackgroundStyleEmphasized : NSBackgroundStyleNormal;
+}
+- (void)drawSelectionInRect:(NSRect)dirtyRect {
+    [NSColor.systemBlueColor setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,0,1) xRadius:12 yRadius:12] fill];
+}
+@end
+
 @interface OTRoomCell : NSTableCellView
 @property NSView *disc;
-@property NSTextField *avatar, *name, *detail, *badge;
+@property NSTextField *avatar, *name, *detail, *badge, *time;
+@property BOOL unread, draft;
 @end
 
 static NSTextField *line(CGFloat size, NSFontWeight weight) {
@@ -16,43 +29,58 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 @implementation OTRoomCell
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
-        _avatar = line(12, NSFontWeightSemibold);
+        _avatar = line(16, NSFontWeightSemibold);
         _avatar.alignment = NSTextAlignmentCenter;
         _avatar.textColor = NSColor.whiteColor;
         _disc = [NSView new];
         _disc.wantsLayer = YES;
         [_disc addSubview:_avatar];
-        _disc.layer.cornerRadius = 16;
+        _disc.layer.cornerRadius = 23;
         _disc.layer.masksToBounds = YES;
-        _name = line(13, NSFontWeightMedium);
-        _detail = line(11, NSFontWeightRegular);
+        _name = line(14, NSFontWeightSemibold);
+        _detail = line(13, NSFontWeightRegular);
         _badge = line(11, NSFontWeightSemibold);
-        _badge.alignment = NSTextAlignmentRight;
-        for (NSView *field in @[_disc,_name,_detail,_badge]) [self addSubview:field];
+        _badge.alignment = NSTextAlignmentCenter;
+        _badge.wantsLayer = YES;
+        _badge.layer.cornerRadius = 9;
+        _badge.layer.masksToBounds = YES;
+        _time = line(11,NSFontWeightRegular);
+        _time.alignment = NSTextAlignmentRight;
+        for (NSView *field in @[_disc,_name,_detail,_badge,_time]) [self addSubview:field];
     }
     return self;
 }
 - (void)setBackgroundStyle:(NSBackgroundStyle)style {
     [super setBackgroundStyle:style];
     BOOL selected = style == NSBackgroundStyleEmphasized;
-    _name.textColor = selected ? NSColor.alternateSelectedControlTextColor : NSColor.labelColor;
-    _detail.textColor = selected ? NSColor.alternateSelectedControlTextColor : NSColor.secondaryLabelColor;
-    _badge.textColor = selected ? NSColor.alternateSelectedControlTextColor : NSColor.controlAccentColor;
+    _name.textColor = selected ? NSColor.whiteColor : NSColor.labelColor;
+    _time.textColor = selected ? NSColor.whiteColor : NSColor.secondaryLabelColor;
+    _detail.textColor = selected ? NSColor.whiteColor : _draft ? NSColor.systemRedColor : NSColor.secondaryLabelColor;
+    _badge.textColor = selected && _unread ? NSColor.systemBlueColor : selected || _unread ? NSColor.whiteColor : NSColor.secondaryLabelColor;
+    _badge.layer.backgroundColor = _unread ? (selected ? NSColor.whiteColor : NSColor.systemBlueColor).CGColor : nil;
 }
 - (void)configure:(NSDictionary *)room {
-    NSArray *palette = @[NSColor.systemIndigoColor,NSColor.systemTealColor,NSColor.systemPinkColor,
-                         NSColor.systemBlueColor,NSColor.systemPurpleColor,NSColor.systemGreenColor];
     NSString *title = room[@"title"];
-    _disc.layer.backgroundColor = [palette[title.hash % palette.count] CGColor];
+    _disc.layer.backgroundColor = OTAvatarColor(title).CGColor;
     _avatar.stringValue = [room[@"channel"] boolValue] ? @"#" : room[@"initials"];
-    _disc.layer.cornerRadius = [room[@"channel"] boolValue] ? 8 : 16;
+    _disc.layer.cornerRadius = [room[@"channel"] boolValue] ? 14 : 23;
     _name.stringValue = title;
-    BOOL draft = [room[@"draft"] boolValue];
+    _draft = [room[@"draft"] boolValue];
+    NSTimeInterval seconds = [room[@"last_arrival_ms"] doubleValue]/1000.;
+    _time.stringValue = @"";
+    if (seconds > 0) {
+        NSDate *date = [NSDate dateWithTimeIntervalSince1970:seconds];
+        BOOL today = [NSCalendar.currentCalendar isDateInToday:date];
+        _time.stringValue = [NSDateFormatter localizedStringFromDate:date
+            dateStyle:today ? NSDateFormatterNoStyle : NSDateFormatterShortStyle
+            timeStyle:today ? NSDateFormatterShortStyle : NSDateFormatterNoStyle];
+    }
     NSString *preview = [room[@"preview"] length] ? room[@"preview"] : room[@"topic"];
-    _detail.stringValue = draft ? @"Draft" : [preview stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+    _detail.stringValue = _draft ? @"Draft" : [preview stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
     NSInteger count = [room[@"unread"] integerValue];
+    _unread = count > 0;
     _badge.stringValue = count ? [room[@"unread"] stringValue] : ([room[@"muted"] boolValue] ? @"Muted" : @"");
-    _name.font = [NSFont systemFontOfSize:13 weight:count ? NSFontWeightBold : NSFontWeightMedium];
+    [self setBackgroundStyle:self.backgroundStyle];
     self.toolTip = [NSString stringWithFormat:@"%@  %@",title,room[@"availability"]];
     self.accessibilityLabel = [NSString stringWithFormat:@"%@, %@, %ld unread",title,_detail.stringValue,(long)count];
     self.needsLayout = YES;
@@ -60,12 +88,14 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 - (void)layout {
     [super layout];
     CGFloat width = NSWidth(self.bounds);
-    CGFloat badge = _badge.stringValue.length ? _badge.intrinsicContentSize.width + 7 : 0;
-    _disc.frame = NSMakeRect(3,8,32,32);
-    _avatar.frame = NSMakeRect(0,8,32,16);
-    _name.frame = NSMakeRect(43,6,MAX(1,width-47-badge),18);
-    _badge.frame = NSMakeRect(width-4-badge,7,badge,17);
-    _detail.frame = NSMakeRect(43,25,MAX(1,width-47),17);
+    CGFloat badge = _badge.stringValue.length ? MAX(19,_badge.intrinsicContentSize.width+8) : 0;
+    CGFloat time = _time.stringValue.length ? MIN(width*.36,ceil([_time.stringValue sizeWithAttributes:@{NSFontAttributeName:_time.font}].width)+9) : 0;
+    _disc.frame = NSMakeRect(6,9,46,46);
+    _avatar.frame = NSMakeRect(0,13,46,20);
+    _name.frame = NSMakeRect(60,10,MAX(1,width-73-time),19);
+    _time.frame = NSMakeRect(width-9-time,12,time,16);
+    _badge.frame = NSMakeRect(width-9-badge,34,badge,18);
+    _detail.frame = NSMakeRect(60,33,MAX(1,width-74-badge),19);
 }
 - (BOOL)isFlipped { return YES; }
 @end
@@ -73,7 +103,10 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 @interface OTSidebar () <NSTableViewDataSource,NSTableViewDelegate,NSSearchFieldDelegate>
 @property (copy) OTEmit emit;
 @property NSSearchField *search;
-@property OTSegmentBar *filter;
+@property OTSegmentBar *filter, *navigation;
+@property NSInteger destination;
+@property NSTextField *heading;
+@property NSButton *compose;
 @property NSScrollView *scroll;
 @property NSTableView *list;
 @property NSTextField *empty;
@@ -86,8 +119,27 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 - (instancetype)initWithEmit:(OTEmit)emit {
     if ((self = [super initWithFrame:NSMakeRect(0,0,280,700)])) {
         _emit = [emit copy];
+        _heading = line(16,NSFontWeightSemibold);
+        _heading.stringValue = @"Chats";
+        _heading.alignment = NSTextAlignmentCenter;
+        _compose = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"square.and.pencil" accessibilityDescription:@"New Chat"]
+                                     target:self action:@selector(newChat:)];
+        _compose.bordered = NO;
+        _compose.contentTintColor = NSColor.systemBlueColor;
+        _compose.toolTip = _compose.accessibilityLabel = @"New Chat";
+        _compose.image = [_compose.image imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:17 weight:NSFontWeightMedium]];
+        _navigation = [[OTSegmentBar alloc] initWithLabels:@[@"",@"",@""] target:self action:@selector(navigate:)];
+        _navigation.control.accessibilityLabel = @"Navigation";
+        NSArray *names = @[@"People",@"Chats",@"Account"];
+        NSArray *icons = @[@"person.crop.circle.fill",@"bubble.left.and.bubble.right.fill",@"gearshape.fill"];
+        for (NSInteger i=0; i<3; i++) {
+            NSImage *image = [NSImage imageWithSystemSymbolName:icons[i] accessibilityDescription:names[i]];
+            image = [image imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:18 weight:NSFontWeightMedium]];
+            [_navigation.control setImage:image forSegment:i];
+            [_navigation.control setToolTip:names[i] forSegment:i];
+        }
         _search = [NSSearchField new];
-        _search.placeholderString = @"Filter conversations";
+        _search.placeholderString = @"Search";
         _search.accessibilityLabel = @"Filter conversations";
         _search.delegate = self;
         _search.target = self;
@@ -115,7 +167,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
         _empty.alignment = NSTextAlignmentCenter;
         _empty.textColor = NSColor.secondaryLabelColor;
         _clear = [NSButton buttonWithTitle:@"Clear filters" target:self action:@selector(clearFilter:)];
-        for (NSView *v in @[_search,_filter,_scroll,_empty,_clear]) [self addSubview:v];
+        for (NSView *v in @[_heading,_compose,_search,_filter,_scroll,_empty,_clear,_navigation]) [self addSubview:v];
     }
     return self;
 }
@@ -123,13 +175,27 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 - (void)layout {
     [super layout];
     CGFloat width = self.bounds.size.width;
-    CGFloat top = self.safeAreaInsets.top + 14;
+    _heading.frame = NSMakeRect((width-100)/2,11,100,22);
+    _compose.frame = NSMakeRect(width-44,5,36,34);
+    CGFloat top = 46;
     _search.frame = NSMakeRect(12,top,width-24,28);
     _filter.frame = NSMakeRect(10,NSMaxY(_search.frame)+8,width-20,32);
     CGFloat listTop = NSMaxY(_filter.frame)+8;
-    _scroll.frame = NSMakeRect(0,listTop,width,MAX(1,NSHeight(self.bounds)-listTop-14));
+    CGFloat bar = MIN(250,width-28);
+    _navigation.frame = NSMakeRect(floor((width-bar)/2),NSHeight(self.bounds)-53,bar,36);
+    _scroll.frame = NSMakeRect(0,listTop,width,MAX(1,NSMinY(_navigation.frame)-listTop-6));
     _empty.frame = NSMakeRect(5,top+106,width-10,22);
     _clear.frame = NSMakeRect((width-126)/2,top+136,126,30);
+}
+- (void)drawRect:(NSRect)dirty {
+    [NSColor.textBackgroundColor setFill];
+    NSRectFill(self.bounds);
+}
+- (void)newChat:(id)sender { _emit(@"OpenNewChat",0,@"",@""); }
+- (void)navigate:(id)sender {
+    NSInteger index = _navigation.control.selectedSegment;
+    if (index < 0 || (index == _destination && index != 1)) return;
+    _emit(@[@"TogglePeoplePanel",@"ShowConversation",@"ToggleStatusPanel"][index],0,@"",@"");
 }
 - (void)focusSearch { [self.window makeFirstResponder:_search]; }
 - (void)controlTextDidChange:(NSNotification *)note { [self searchChanged:_search]; }
@@ -145,8 +211,16 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 }
 - (void)section:(NSButton *)sender { _emit(@"ToggleSection",sender.tag,@"",@""); }
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)tableView { return _rows.count; }
-- (CGFloat)tableView:(NSTableView *)tableView heightOfRow:(NSInteger)row { return _rows[row][@"section"] ? 27 : 48; }
+- (CGFloat)tableView:(NSTableView *)tableView heightOfRow:(NSInteger)row { return _rows[row][@"section"] ? 25 : 64; }
 - (BOOL)tableView:(NSTableView *)tableView shouldSelectRow:(NSInteger)row { return !_rows[row][@"section"]; }
+- (NSTableRowView *)tableView:(NSTableView *)tableView rowViewForRow:(NSInteger)row {
+    OTRoomRow *view = [tableView makeViewWithIdentifier:@"chatRow" owner:self];
+    if (!view) {
+        view = [OTRoomRow new];
+        view.identifier = @"chatRow";
+    }
+    return view;
+}
 - (NSView *)tableView:(NSTableView *)tableView viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
     NSDictionary *item = _rows[row];
     if (item[@"section"]) {
@@ -175,6 +249,8 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 }
 - (void)apply:(NSDictionary *)model {
     _applying = YES;
+    _destination = [model[@"panel"] isEqual:@"people"] ? 0 : [model[@"panel"] isEqual:@"status"] ? 2 : 1;
+    _navigation.control.selectedSegment = _destination;
     NSString *query = model[@"search"];
     if (![_search.stringValue isEqual:query] && !_search.currentEditor) _search.stringValue = query;
     NSInteger tab = [model[@"filter_tab"] integerValue];

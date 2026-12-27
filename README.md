@@ -12,11 +12,11 @@ scripts/build_app_bundle.sh --skip-build --sign-identity -
 "build/OpenTeams Blood.app/Contents/MacOS/openteams-blood" --signed-out
 ```
 
-On macOS 26 or later, builds made with the macOS 26 SDK or later use Liquid Glass for sign-in, the sidebar, all 11 inspectors, conversation actions and editors. AppKit groups the toolbar buttons. Message bubbles stay solid. Reduce Transparency and Increase Contrast switch the custom surfaces to solid backgrounds without restarting the app. Older systems and SDKs use the solid layout.
+The sidebar groups pinned conversations, chats and channels. Use the bottom bar for People, Chats and Account. The sidebar search filters local conversations. The magnifying glass in the conversation header searches Teams. More includes meetings, saved messages, chat management and appearance.
 
-The chat and thread sit in separate solid panes. Each composer follows the curve of its pane. Below 680 points of available conversation width, an open thread takes the chat’s place. Close the thread to return to the chat.
+The paperclip opens attachments, GIFs, scheduling and message importance. Each message menu includes thread replies and reactions. Below 671 points of conversation width, an open thread replaces the chat. When an inspector would leave less than 360 points for the chat, the sidebar hides temporarily. Use the back arrow to return to the list.
 
-If an inspector would leave less than 600 points for the conversation alongside the sidebar, the window temporarily hides the sidebar. Close the inspector to restore it. Narrow conversations put extra actions in the More menu.
+On macOS 26 or later with a matching or newer SDK, sign-in, segmented controls, conversation actions and editors use Liquid Glass. The chat background and bubbles are solid and follow the selected appearance. Reduce Transparency and Increase Contrast switch the custom controls to solid surfaces. Older systems and SDKs use the solid layout.
 
 A normal launch attempts to resume your saved session. Use `--signed-out` to skip automatic login. Use `--headless-render /tmp/openteams.png --theme light` to capture the signed-out content without opening a visible window. Both modes leave the saved session in place.
 
@@ -42,7 +42,7 @@ The [Microsoft Graph custom emoji catalog](https://learn.microsoft.com/en-us/gra
 - `desktop.blood` runs the main thread and schedules work. While idle, AppKit waits for an event or the next Blood deadline.
 - `events.blood` maps native actions to the messages handled by `main.blood`. A new action needs an explicit mapping here.
 - `view_model.blood` selects display fields. Keep session objects and service credentials out of this boundary. Edits in the message, reply and edit fields send a small update back to AppKit unless another visible change needs a full refresh.
-- `native/OTApp.m` owns the window, toolbar and menu. `OTSidebar.m`, `OTConversation.m` and `OTInspector.m` render the three panes. `native/openteams_mac.m` provides platform services.
+- `native/OTApp.m` owns the window, split view and menu. `OTSidebar.m`, `OTConversation.m` and `OTInspector.m` render the three panes. `native/openteams_mac.m` provides platform services.
 
 ## Check
 

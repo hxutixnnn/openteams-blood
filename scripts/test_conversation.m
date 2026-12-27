@@ -87,22 +87,24 @@ int main(void) {
         assert(find(table,NSTextField.class,@"Final"));
 
         render(view,model(2,@[message(200,@"First")]));
-        NSButton *reply = find(table,NSButton.class,@"Reply in thread");
-        assert(reply);
-        render(view,model(3,@[message(300,@"Other")]));
-        assert(reply==find(table,NSButton.class,@"Reply in thread"));
-        [reply performClick:nil];
-        assert([action isEqual:@"OpenThread"] && target==300);
         NSButton *more = find(table,NSButton.class,@"Message actions");
         assert(more.menu.delegate);
+        NSMutableDictionary *other = [model(3,@[message(300,@"Other")]) mutableCopy];
+        other[@"reaction_keys"] = @[@{@"key":@"like",@"glyph":@"👍",@"label":@"Like"}];
+        render(view,other);
+        assert(more==find(table,NSButton.class,@"Message actions"));
         [more.menu.delegate menuNeedsUpdate:more.menu];
+        NSMenuItem *reply = [more.menu itemWithTitle:@"Reply in thread"];
+        [NSApp sendAction:reply.action to:reply.target from:reply];
+        assert([action isEqual:@"OpenThread"] && target==300);
         NSMenuItem *pin = [more.menu itemWithTitle:@"Pin"];
         assert(pin);
         [NSApp sendAction:pin.action to:pin.target from:pin];
         assert([action isEqual:@"TogglePinMessage"] && target==300);
 
-        NSButton *react = find(table,NSButton.class,@"Add reaction");
-        assert([react.cell.representedObject isEqual:@300]);
+        NSMenuItem *react = [more.menu itemWithTitle:@"Add reaction"].submenu.itemArray.firstObject;
+        [NSApp sendAction:react.action to:react.target from:react];
+        assert([action isEqual:@"React"] && target==300);
         CGFloat shortHeight = NSHeight([table rectOfRow:1]);
         NSString *longBody = [@"More text " stringByPaddingToLength:850 withString:@"wrap here " startingAtIndex:0];
         render(view,model(3,@[message(300,longBody)]));
@@ -125,17 +127,17 @@ int main(void) {
         assert(find(view,NSTextField.class,@"Thread response"));
         NSScrollView *replies = [find(view,NSTextField.class,@"Thread response") enclosingScrollView];
         NSRect chat = table.enclosingScrollView.frame;
-        assert(NSMinX(replies.frame)-NSMaxX(chat)==OTPaneInset);
+        assert(NSMinX(replies.frame)-NSMaxX(chat)==1);
         assert(NSMaxX(replies.frame)==NSWidth(view.bounds));
-        assert(NSMinY(replies.frame)==NSMinY(chat));
+        assert(NSMinY(replies.frame)<=NSMinY(chat));
         for (NSString *title in @[@"Send message", @"Send reply"]) {
             NSButton *sendButton = find(view,NSButton.class,title);
             NSView *surface = glassGroup(sendButton) ?: sendButton.superview;
             NSRect frame = [surface convertRect:surface.bounds toView:view];
             NSRect pane = [title isEqual:@"Send reply"] ? replies.frame : chat;
-            assert(NSMinX(frame)-NSMinX(pane)==OTPaneInset && NSMaxX(pane)-NSMaxX(frame)==OTPaneInset);
-            assert(NSHeight(view.bounds)-NSMaxY(frame)==OTPaneInset);
-            assert([[surface valueForKey:glassGroup(sendButton) ? @"cornerRadius" : @"radius"] doubleValue]+OTPaneInset==OTPaneRadius);
+            assert(NSMaxX(pane)-NSMaxX(frame)==OTChatMargin && NSWidth(frame)==44);
+            assert(NSHeight(view.bounds)-NSMaxY(frame)==OTChatMargin);
+            assert([[surface valueForKey:glassGroup(sendButton) ? @"cornerRadius" : @"radius"] doubleValue]==22);
         }
         assert(find(table,NSButton.class,@"Draft.pdf"));
         NSButton *quote = find(view,NSButton.class,@"Quote reply");
@@ -170,8 +172,8 @@ int main(void) {
         assert([editor isKindOfClass:NSTextView.class] && [editor.string isEqual:draft[@"composer"]]);
         editor.selectedRange = NSMakeRange(3,4);
         NSButton *send = find(view,NSButton.class,@"Send message");
-        assert(send.enabled && find(view,NSButton.class,@"Meetings"));
-        NSView *group = glassGroup(find(view,NSButton.class,@"Meetings"));
+        assert(send.enabled && find(view,NSButton.class,@"Search Teams"));
+        NSView *group = glassGroup(find(view,NSButton.class,@"Search Teams"));
         NSView *tray = glassGroup(send);
         if ([view useGlass]) assert(group && tray && group!=tray && !glassGroup(table));
         [window setContentSize:NSMakeSize(410,640)];
@@ -195,7 +197,11 @@ int main(void) {
             assert((glassGroup(find(view,NSButton.class,@"Conversation options"))!=nil)==[view useGlass]);
             assert(window.firstResponder==editor && NSEqualRanges(editor.selectedRange,NSMakeRange(3,4)));
             assert([editor.string isEqual:draft[@"composer"]]);
-            assert(find(view,NSButton.class,@"Attach file"));
+            NSButton *attach = find(view,NSButton.class,@"Attachments and options");
+            NSMenuItem *file = [attach.menu itemWithTitle:@"Attach file"];
+            assert(file && [attach.menu itemWithTitle:@"Attach image"] && [attach.menu itemWithTitle:@"Schedule a message"]);
+            [NSApp sendAction:file.action to:file.target from:file];
+            assert([action isEqual:@"PickFile"]);
             action = nil;
             [currentSend performClick:nil];
             assert([action isEqual:@"SendMessage"]);
@@ -218,7 +224,11 @@ int main(void) {
         picker[@"reaction_keys"] = @[@{@"glyph":@"👍",@"label":@"Like",@"key":@"like"}];
         picker[@"recent_emojis"] = @[@"party_cat",@"🔥"];
         picker[@"custom_emoji_notice"] = @"Custom emoji unavailable for this account";
-        render(view,picker);
+        picker[@"messages"] = @[message(42,@"Hello")];
+        render(view,[picker copy]);
+        NSButton *actions = find(view,NSButton.class,@"Message actions");
+        [actions.menu.delegate menuNeedsUpdate:actions.menu];
+        assert([[actions.menu itemWithTitle:@"Add reaction"].submenu itemWithTitle:picker[@"custom_emoji_notice"]]);
         NSMenu *menu = [view emojiMenuForMessage:nil];
         assert(![menu itemWithTitle:@"party_cat"] && [menu itemWithTitle:@"🔥"]);
         NSMenuItem *notice = [menu itemWithTitle:picker[@"custom_emoji_notice"]];
@@ -232,7 +242,11 @@ int main(void) {
         picker[@"custom_emojis"] = @[@{@"display_name":@"party_cat"}];
         picker[@"custom_emoji_notice"] = @"";
         render(view,[picker copy]);
-        NSMenuItem *cat = [[view emojiMenuForMessage:@42] itemWithTitle:@":party_cat:"];
+        actions = find(view,NSButton.class,@"Message actions");
+        [actions.menu.delegate menuNeedsUpdate:actions.menu];
+        NSMenu *updated = [actions.menu itemWithTitle:@"Add reaction"].submenu;
+        NSMenuItem *cat = [updated itemWithTitle:@":party_cat:"];
+        assert(cat && ![updated itemWithTitle:@"Custom emoji unavailable for this account"]);
         [NSApp sendAction:cat.action to:cat.target from:cat];
         assert([action isEqual:@"ReactCustom"] && target==42);
         puts("PASS restricted picker, standard emoji and reactions, restored custom emoji");

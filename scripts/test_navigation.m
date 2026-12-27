@@ -12,7 +12,7 @@ static id control(NSView *root, Class type, NSString *name) {
 }
 
 static NSDictionary *room(int index, NSString *name, NSString *initials, NSString *preview) {
-    return @{@"index":@(index), @"id":@(index+1), @"title":name, @"initials":initials, @"preview":preview,
+    return @{@"index":@(index), @"id":@(index+1), @"title":name, @"initials":initials, @"preview":preview, @"last_arrival_ms":@1798340400000,
              @"pinned":@(index==0), @"channel":@(index>=4), @"unread":@(index==1 ? 3 : 0)};
 }
 
@@ -93,10 +93,10 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
         state[@"panel"] = panels[i];
         state[@"dark_mode"] = @(i%2);
         present(app,state);
-        assert(app.rail.superview && !app.panel.hidden);
+        assert(app.sidebar.superview && !app.inspector.hidden);
         if (i==0) checkConversationTitle(app);
         assert(NSWidth(app.inspector.frame)==340 && NSWidth(app.conversation.frame)>=600);
-        assert(!NSIntersectsRect(app.panel.frame,app.conversation.frame));
+        assert(!NSIntersectsRect(app.inspector.frame,app.conversation.frame));
         NSButton *close = control(app.inspector,NSButton.class,@"Close inspector");
         assert(close && !NSIsEmptyRect(close.visibleRect));
         [app.events removeAllObjects];
@@ -107,29 +107,48 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
     puts("PASS 11 inspectors, bounds and close actions");
     state[@"panel"] = @"search";
     present(app,state);
-    checkSegments(app,state,control(app.rail,OTSegmentBar.class,nil),@"filter_tab",@"SetFilter",4);
-    checkSegments(app,state,control(app.panel,OTSegmentBar.class,nil),@"search_tab",@"SetSearchTab",2);
+    checkSegments(app,state,control(app.sidebar,OTSegmentBar.class,nil),@"filter_tab",@"SetFilter",4);
+    checkSegments(app,state,control(app.inspector,OTSegmentBar.class,nil),@"search_tab",@"SetSearchTab",2);
     puts("PASS all six segment actions and selection after refresh");
-    NSSearchField *search = control(app.panel,NSSearchField.class,@"Search messages");
+    NSSegmentedControl *nav = control(app.sidebar,NSSegmentedControl.class,@"Navigation");
+    assert(nav && nav.selectedSegment==1);
+    NSArray *events = @[@"TogglePeoplePanel",@"ShowConversation",@"ToggleStatusPanel"];
+    NSArray *destinations = @[@"people",@"",@"status"];
+    for (NSNumber *destination in @[@0,@1,@2,@1]) {
+        NSInteger index = destination.integerValue;
+        [app.events removeAllObjects];
+        nav.selectedSegment = index;
+        [NSApp sendAction:nav.action to:nav.target from:nav];
+        NSDictionary *event = [NSJSONSerialization JSONObjectWithData:app.events.lastObject options:0 error:nil];
+        assert([event[@"action"] isEqual:events[index]]);
+        state[@"panel"] = destinations[index];
+        present(app,state);
+        assert(nav.selectedSegment==index && [nav imageForSegment:index]);
+    }
+    NSButton *compose = control(app.sidebar,NSButton.class,@"New Chat");
+    [compose performClick:nil];
+    NSDictionary *newChat = [NSJSONSerialization JSONObjectWithData:app.events.lastObject options:0 error:nil];
+    assert([newChat[@"action"] isEqual:@"OpenNewChat"]);
+    state[@"panel"] = @"search";
+    present(app,state);
+    puts("PASS People, Chats, Account and New Chat");
+    NSSearchField *search = control(app.inspector,NSSearchField.class,@"Search messages");
     assert(search && [app.window makeFirstResponder:search]);
     NSTextView *editor = (NSTextView *)search.currentEditor;
     editor.selectedRange = NSMakeRange(1,3);
-    for (OTNavigationPane *pane in @[app.rail,app.panel]) {
-        OTSegmentBar *bar = control(pane,OTSegmentBar.class,nil);
+    for (OTSegmentBar *bar in @[control(app.sidebar,OTSegmentBar.class,nil),
+                                control(app.inspector,OTSegmentBar.class,nil),nav.superview]) {
         assert(bar);
         [bar useGlass:NO];
-        [pane useGlass:NO];
         [app.split layoutSubtreeIfNeeded];
-        assert(!control(pane,NSClassFromString(@"NSGlassEffectView"),nil));
-        [pane useGlass:OTUseGlass()];
+        assert(!control(bar,NSClassFromString(@"NSGlassEffectView"),nil));
         [bar useGlass:OTUseGlass()];
         [app.split layoutSubtreeIfNeeded];
         if (OTUseGlass()) {
             Class glass = NSClassFromString(@"NSGlassEffectView");
-            assert([pane.subviews.firstObject isKindOfClass:glass]);
             assert([bar.subviews.firstObject isKindOfClass:glass]);
         }
-        assert(bar.control.selectedSegment==0);
+        assert(bar.control.selectedSegment==(bar.control==nav ? 1 : 0));
         assert(editor && editor==search.currentEditor && NSEqualRanges(editor.selectedRange,NSMakeRange(1,3)));
         assert([search.stringValue isEqual:@"review"]);
     }
@@ -153,32 +172,41 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
     present(app,state);
     assert(search.stringValue.length==0);
     CGFloat threshold = OTMinimumSidebar+OTInspectorWidth+OTMinimumConversation+app.split.dividerThickness;
-    for (NSNumber *width in @[@960,@(threshold-1),@(threshold),@1260,@1440,@960]) {
+    for (NSNumber *width in @[@700,@748,@960,@(threshold-1),@(threshold),@1260,@1440,@960]) {
         [app.window setContentSize:NSMakeSize(width.doubleValue,640)];
         [app arrange];
         [app.split layoutSubtreeIfNeeded];
-        assert((app.rail.superview!=nil)==(width.doubleValue>=threshold));
+        assert((app.sidebar.superview!=nil)==(width.doubleValue>=threshold));
         NSRect chat = [app.conversation convertRect:app.conversation.bounds toView:app.split];
         NSRect panel = [app.inspector convertRect:app.inspector.bounds toView:app.split];
-        CGFloat left = app.rail.superview ? NSMaxX(app.rail.frame)+app.split.dividerThickness : OTPaneInset;
-        assert(NSMinX(chat)==left && NSMinX(panel)-NSMaxX(chat)==OTPaneInset);
-        assert(NSWidth(chat)>=OTMinimumConversation-(app.rail.superview ? 0 : OTPaneInset));
-        assert(NSMinY(chat)==OTPaneInset && NSMaxY(chat)==NSHeight(app.split.bounds)-OTPaneInset);
+        CGFloat left = app.sidebar.superview ? NSMaxX(app.sidebar.frame)+app.split.dividerThickness : 0;
+        assert(NSMinX(chat)==left && NSMinX(panel)-NSMaxX(chat)==0);
+        assert(NSWidth(chat)>=OTMinimumConversation);
+        assert(NSMinY(chat)==0 && NSMaxY(chat)==NSHeight(app.split.bounds));
         assert(NSMinY(panel)==NSMinY(chat) && NSMaxY(panel)==NSMaxY(chat));
-        if (app.rail.superview) assert(NSWidth(app.sidebar.frame)>=250);
+        if (app.sidebar.superview) assert(NSWidth(app.sidebar.frame)>=OTMinimumSidebar);
     }
+    state[@"status_banner"] = @"Offline";
+    present(app,state);
+    NSButton *back = control(app.conversation,NSButton.class,@"Show chats");
+    assert(back && app.conversation.sidebarHidden);
+    [app.events removeAllObjects];
+    [back performClick:nil];
+    NSDictionary *backEvent = [NSJSONSerialization JSONObjectWithData:app.events.lastObject options:0 error:nil];
+    assert(app.events.count==1 && [backEvent[@"action"] isEqual:@"ShowConversation"]);
     state[@"panel"] = @"";
+    state[@"status_banner"] = @"";
     state[@"sidebar_visible"] = @NO;
     present(app,state);
-    assert(NSEqualRects(app.conversation.frame,NSInsetRect(app.detail.bounds,OTPaneInset,OTPaneInset)));
+    assert(NSEqualRects(app.conversation.frame,app.detail.bounds));
     state[@"sidebar_visible"] = @YES;
     state[@"search"] = @"missing";
     present(app,state);
-    assert(app.rail.superview && app.panel.hidden);
+    assert(app.sidebar.superview && app.inspector.hidden);
     assert(control(app.sidebar,NSButton.class,@"Clear filters"));
     puts("PASS compact layout, search, solid fallback, selection and focus");
     present(app,@{@"signed_out":@YES,@"search":@"",@"status_banner":@""});
-    assert(!app.rail.superview && app.panel.hidden && !app.welcome.hidden && app.signIn.enabled);
+    assert(!app.sidebar.superview && app.inspector.hidden && !app.welcome.hidden && app.signIn.enabled);
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
     if (@available(macOS 26.0, *)) {
         if (OTUseGlass()) assert(app.signIn.bezelStyle==NSBezelStyleGlass);
