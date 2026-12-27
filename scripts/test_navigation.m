@@ -373,6 +373,22 @@ static NSDictionary *takeEvent(OTApp *app, NSString *action) {
     return event;
 }
 
+static void finishSearchRestore(OTApp *app, NSMutableDictionary *state) {
+    assert(app.detail.superview && !app.sidebar.superview);
+    takeEvent(app,@"OpenSearch");
+    state[@"panel"] = @"search";
+    state[@"search_tab"] = @2;
+    present(app,state);
+    assert(app.detail.superview && !app.sidebar.superview);
+    state[@"server_search"] = takeEvent(app,@"ServerSearchChange")[@"value"];
+    present(app,state);
+    assert(app.detail.superview && !app.sidebar.superview);
+    state[@"search_tab"] = takeEvent(app,@"SetSearchTab")[@"number"];
+    present(app,state);
+    assert(app.sidebar.superview && !app.detail.superview && !app.sidebar.page.hidden);
+    assert(!app.events.count);
+}
+
 static void checkPendingRooms(OTApp *app) {
     [app.window setContentSize:NSMakeSize(390,520)];
     NSMutableDictionary *state = sample();
@@ -467,18 +483,7 @@ static void checkPendingRooms(OTApp *app) {
     [app enqueue:@"Back" number:0 value:nil extra:nil];
     takeEvent(app,@"ShowConversation");
     present(app,state);
-    assert(app.detail.superview && !app.sidebar.superview);
-    takeEvent(app,@"OpenSearch");
-    state[@"panel"] = @"search";
-    state[@"search_tab"] = @2;
-    present(app,state);
-    assert(app.detail.superview && !app.sidebar.superview);
-    state[@"server_search"] = takeEvent(app,@"ServerSearchChange")[@"value"];
-    present(app,state);
-    assert(app.detail.superview && !app.sidebar.superview);
-    state[@"search_tab"] = takeEvent(app,@"SetSearchTab")[@"number"];
-    present(app,state);
-    assert(!app.detail.superview && app.sidebar.superview && !app.sidebar.page.hidden);
+    finishSearchRestore(app,state);
     assert([app.model[@"server_search"] isEqual:@"review"] && [app.model[@"search_tab"] isEqual:@0]);
     // The forward entry is the same room. No change of model is required to show it.
     [app enqueue:@"EscapeKey" number:0 value:nil extra:nil];
@@ -520,6 +525,54 @@ static void checkPendingRooms(OTApp *app) {
     assert(!app.welcome.hidden && app.conversation.hidden && !app.events.count);
     assert(!app.backStack.count && !app.forwardStack.count);
     puts("PASS account reset cancels an unfinished search restoration");
+}
+
+static void checkSearchAfterFailedLookup(OTApp *app) {
+    [app.window setContentSize:NSMakeSize(390,520)];
+    for (NSString *lookup in @[@"StartChatWith",@"JumpToHit"]) {
+        BOOL people = [lookup isEqual:@"StartChatWith"];
+        NSMutableDictionary *state = sample();
+        state[@"search_tab"] = people ? @1 : @0;
+        state[@"server_search"] = people ? @"Jordan" : @"review";
+        present(app,state);
+        [app enqueue:lookup number:0 value:@"unavailable" extra:@"target"];
+        takeEvent(app,lookup);
+        state[@"status_banner"] = people ? @"Sign in to start a chat" : @"Conversation unavailable in this account.";
+        present(app,state);
+        assert(app.sidebar.superview && !app.detail.superview);
+
+        // Either a tab change or a new query alone starts a different search.
+        if (people) {
+            [app enqueue:@"SetSearchTab" number:2 value:nil extra:nil];
+            state[@"search_tab"] = takeEvent(app,@"SetSearchTab")[@"number"];
+        } else {
+            [app enqueue:@"ServerSearchChange" number:0 value:@"Jordan" extra:nil];
+            state[@"server_search"] = takeEvent(app,@"ServerSearchChange")[@"value"];
+        }
+        present(app,state);
+        if (people) {
+            NSTableView *matches = control(app.sidebar.page,NSTableView.class,@"Matching chats");
+            assert(matches && matches.numberOfRows==1);
+            [matches selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+            assert([takeEvent(app,@"SelectRoom")[@"number"] isEqual:@2]);
+        } else {
+            [app enqueue:@"JumpToHit" number:0 value:@"available" extra:@"target"];
+            takeEvent(app,@"JumpToHit");
+        }
+        selectRoom(state,2);
+        present(app,state);
+        assert(app.detail.superview && !app.sidebar.superview);
+
+        [app enqueue:@"Back" number:0 value:nil extra:nil];
+        assert([takeEvent(app,@"SelectRoom")[@"number"] isEqual:@1]);
+        selectRoom(state,1);
+        present(app,state);
+        finishSearchRestore(app,state);
+        NSString *fieldName = people ? @"Search chats" : @"Search messages";
+        NSSearchField *field = control(app.sidebar.page,NSSearchField.class,fieldName);
+        assert([field.stringValue isEqual:@"Jordan"]);
+    }
+    puts("PASS Back remembers the latest search tab and query after a failed lookup");
 }
 
 static void checkThreadJumps(OTApp *app) {
@@ -711,17 +764,8 @@ static void checkRoutes(OTApp *app, NSMutableDictionary *state) {
     selectRoom(state,1);
     present(app,state);
     assert(!app.sidebar.superview && app.detail.superview && [app.model[@"room_id"] isEqual:@4]);
-    takeEvent(app,@"OpenSearch");
-    state[@"panel"] = @"search";
-    present(app,state);
-    assert(!app.sidebar.superview && app.detail.superview);
-    state[@"server_search"] = takeEvent(app,@"ServerSearchChange")[@"value"];
-    present(app,state);
-    assert(!app.sidebar.superview && app.detail.superview);
-    state[@"search_tab"] = takeEvent(app,@"SetSearchTab")[@"number"];
-    present(app,state);
+    finishSearchRestore(app,state);
     assert([app.model[@"server_search"] isEqual:@"Plan"] && [app.model[@"search_tab"] isEqual:@2]);
-    assert(app.sidebar.superview && !app.detail.superview && !app.sidebar.page.hidden);
     puts("PASS Back restores the room, search field and tab without showing interim pages");
     state[@"search_tab"] = @0;
     state[@"search_hits"] = @[@{@"id":@"remote-hit",@"chat":@"chat-ref",@"preview":@"Plan"}];
@@ -852,6 +896,7 @@ int main(void) {
         checkReferences();
         checkRoutes(app,sample());
         checkPendingRooms(app);
+        checkSearchAfterFailedLookup(app);
         checkThreadJumps(app);
         checkRecovery(app,sample());
         return 0;

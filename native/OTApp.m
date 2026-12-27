@@ -188,6 +188,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
 - (void)enqueue:(NSString *)action number:(uint64_t)number value:(NSString *)value extra:(NSString *)extra {
     if (_applying || _closing) return;
     if (_roomRequest && ([action hasSuffix:@"Panel"] || [@[@"OpenSearch",@"OpenNewChat",@"ShowConversation",
+        @"SetSearchTab",@"ServerSearchChange",@"RunServerSearch",
         @"ToggleSidebar",@"Back",@"EscapeKey",@"OpenThread",@"CloseThread",@"RevealMessage",@"LookupPerson",
         @"OpenFilePreview",@"CloseFilePreview",@"Find",@"Latest"] containsObject:action]))
         [self cancelRoomRequest];
