@@ -260,6 +260,19 @@ struct State {
     seq: u64 = 1
 }
 
+fn quote_index(replies: Vec<teams.Reply>, target: Option<u64>) -> Option<u64> {
+    let latest: Option<u64> = .None
+    for i in 0..replies.len() {
+        if replies[i].remote_id.is_empty() { continue }
+        if target is .Some(id) {
+            if replies[i].id == id { return .Some(i) }
+        } else {
+            latest = .Some(i)
+        }
+    }
+    latest
+}
+
 fn empty_state() -> State {
     State {
         rooms: Vec.with_capacity<teams.Room>(0)
@@ -1589,40 +1602,17 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                             parent_arr_ms = s.rooms[s.selected_room].messages[j].arrival_ms
                             parent_preview = s.rooms[s.selected_room].messages[j].body.clone()
                             if !is_chan {
-                                let picked = false
-                                if s.thread_reply_target_id is .Some(tid) {
-                                    for k in 0..s.rooms[s.selected_room].messages[j].replies.len() {
-                                        let rep = s.rooms[s.selected_room].messages[j].replies[k]
-                                        if rep.id == tid && !rep.remote_id.is_empty() {
-                                            parent_remote = rep.remote_id.clone()
-                                            parent_sender = rep.sender.clone()
-                                            parent_sender_id = rep.sender_id.clone()
-                                            parent_arr_ms = rep.arrival_ms
-                                            parent_preview = rep.body.clone()
-                                            picked = true
-                                            break
-                                        }
-                                    }
-                                }
-                                if !picked && s.thread_reply_target_id.is_some() {
+                                let replies = s.rooms[s.selected_room].messages[j].replies
+                                if quote_index(replies, s.thread_reply_target_id) is .Some(k) {
+                                    let rep = replies[k]
+                                    parent_remote = rep.remote_id.clone()
+                                    parent_sender = rep.sender.clone()
+                                    parent_sender_id = rep.sender_id.clone()
+                                    parent_arr_ms = rep.arrival_ms
+                                    parent_preview = rep.body.clone()
+                                } else if s.thread_reply_target_id.is_some() {
                                     s.status_banner = "Reply target unavailable. Wait or choose another message."
                                     return move cmds
-                                }
-                                if !picked {
-                                    let rlen = s.rooms[s.selected_room].messages[j].replies.len()
-                                    let idx_back = rlen
-                                    while idx_back > 0u64 {
-                                        idx_back -= 1u64
-                                        let rep = s.rooms[s.selected_room].messages[j].replies[idx_back]
-                                        if !rep.remote_id.is_empty() {
-                                            parent_remote = rep.remote_id.clone()
-                                            parent_sender = rep.sender.clone()
-                                            parent_sender_id = rep.sender_id.clone()
-                                            parent_arr_ms = rep.arrival_ms
-                                            parent_preview = rep.body.clone()
-                                            break
-                                        }
-                                    }
                                 }
                             }
                             if is_chan {
