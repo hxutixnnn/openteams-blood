@@ -245,6 +245,12 @@ static void checkImmediateBackTarget(OTApp *app) {
     [app.window setContentSize:NSMakeSize(390,520)];
     present(app,state);
     NSRect original = buttonRect(control(app.conversation,NSButton.class,@"Show chats"));
+    for (NSNumber *thread in @[@1,@0]) {
+        state[@"open_thread_msg_id"] = thread;
+        [app apply:[state copy]];
+        NSString *label = thread.boolValue ? @"Close thread" : @"Show chats";
+        assert(NSEqualRects(buttonRect(control(app.conversation,NSButton.class,label)),original));
+    }
     // An input event can already be queued. Don't let present() force layout before hit-testing.
     for (NSString *panel in @[@"info",@""]) {
         state[@"panel"] = panel;
@@ -269,7 +275,7 @@ static void checkImmediateBackTarget(OTApp *app) {
     present(app,state);
     [app enqueue:@"SelectRoom" number:1 value:nil extra:nil];
     assert(NSEqualRects(buttonRect(control(app.conversation,NSButton.class,@"Show chats")),original));
-    puts("PASS Back receives the next click immediately after opening Info or clearing a warning");
+    puts("PASS Back receives the next click in a thread, in Info and after clearing a warning");
 }
 
 static void checkTitlebarNavigation(OTApp *app) {

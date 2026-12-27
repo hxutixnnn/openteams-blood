@@ -642,7 +642,8 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     _returning = NO;
     NSString *previousPanel = _model[@"panel"] ?: @"";
     NSString *newPanel = model[@"panel"] ?: @"";
-    if (![previousPanel isEqual:newPanel]) {
+    BOOL panelChanged = ![previousPanel isEqual:newPanel];
+    if (panelChanged) {
         if (!newPanel.length) [_parentPanels removeAllObjects];
         else if ([previousPanel isEqual:@"info"] && [@[@"file",@"manage",@"tabs",@"schedule"] containsObject:newPanel])
             [_parentPanels addObject:@"ToggleInfoPanel"];
@@ -706,14 +707,20 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     BOOL hadSidebar = _sidebar.superview != nil;
     _inspector.hidden = welcome || left || !newPanel.length;
     _sidebar.page.showsChild = left && _parentPanels.count;
+    NSScrollView *previousScroll = _conversation.activeScroll;
+    CGFloat previousHeight = _detail.statusHeight;
     [_sidebar apply:model];
     [_conversation apply:model];
     [_inspector apply:left ? @{} : model];
-    [self arrange];
+    [self arrangePanes];
+    // Keep background refreshes coalesced when the same controls occupy the header.
+    if (panelChanged || moved || welcome != wasWelcome || hadSidebar != (_sidebar.superview != nil) ||
+        previousHeight != _detail.statusHeight || previousScroll != _conversation.activeScroll)
+        [_split layoutSubtreeIfNeeded];
     if (previous) {
         if (welcome != wasWelcome) {
             OTTransition(welcome ? _welcome : _conversation.activeScroll,12,NO);
-        } else if (![previousPanel isEqual:newPanel]) {
+        } else if (panelChanged) {
             if (newPanel.length && !left) OTTransition(_inspector.transitionView,returning ? -24 : 24,NO);
             else if (hadSidebar && _sidebar.superview && (left || OTInSidebar(previousPanel)))
                 OTTransition(_sidebar.currentContent,0,NO);
