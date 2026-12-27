@@ -21,7 +21,21 @@ test "audit media state cross chat preview" {
         t = on(mut s, .PreviewTick, move t)
         t = on(mut s, .SendMessage, move t)
         assert s.outbox.jobs[0].chat_id == "B" && s.outbox.jobs[0].text == "Hello"
-        assert s.outbox.jobs[0].links_json.contains("example.org/a")
+        assert s.outbox.jobs[0].links_json.is_empty() && s.composer_preview.is_none()
+        t = on(mut s, .ComposerChange("https://example.org/b"), move t)
+        t = on(mut s, .FetchComposerPreview("https://example.org/b"), move t)
+        t = on(mut s, .PreviewTick, move t)
+        t = on(mut s, .SendMessage, move t)
+        assert s.outbox.jobs[1].links_json.contains("example.org/b")
+        t = on(mut s, .ComposerChange("https://example.org/a"), move t)
+        t = on(mut s, .FetchComposerPreview("https://example.org/a"), move t)
+        t = on(mut s, .ClearComposerPreview, move t)
+        t = on(mut s, .PreviewTick, move t)
+        assert s.composer_preview.is_none()
+        t = on(mut s, .FetchComposerPreview("https://example.org/a"), move t)
+        t = on(mut s, .ComposerChange("https://example.org/ab"), move t)
+        t = on(mut s, .PreviewTick, move t)
+        assert s.composer_preview.is_none()
     }
 }
 
@@ -31,9 +45,9 @@ test "audit media state wrong file preview" {
         let t = on(mut s, .OpenFilePreview("A.txt", "https://example.sharepoint.com/A.txt"), Timers {})
         assert s.file_sync.phase == .Preview
         t = on(mut s, .OpenFilePreview("B.txt", "https://example.sharepoint.com/B.txt"), move t)
-        assert !s.preview_file_error.is_empty()
+        assert s.status_banner.contains("in progress") && s.preview_file_name == "A.txt"
         t = on(mut s, .FileTick, move t)
-        assert s.preview_file_name == "B.txt" && s.preview_file_text == "contents of A" && s.preview_file_error.is_empty()
+        assert s.preview_file_name == "A.txt" && s.preview_file_text == "contents of A" && s.preview_file_error.is_empty()
     }
 }
 
@@ -43,6 +57,15 @@ test "audit media state custom emoji" {
         s.custom_emojis.push(custom_emoji.CustomEmoji { id: "one", display_name: "rocket", content_type: "image/png" })
         let t = on(mut s, .InsertCustomEmoji("rocket"), Timers {})
         t = on(mut s, .SendMessage, move t)
-        assert s.outbox.jobs[0].text == "🚀" && s.outbox.jobs[0].html_content.is_empty()
+        assert s.outbox.jobs[0].text == ":rocket:"
+        t = on(mut s, .ComposerChange(":rocket: :smile:"), move t)
+        t = on(mut s, .SendMessage, move t)
+        assert s.outbox.jobs[1].text == ":rocket: 🙂"
+        let thread = probe_state("A","B")
+        thread.custom_emojis = s.custom_emojis.clone()
+        probe_event(mut thread,.OpenThread(1))
+        probe_event(mut thread,.ThreadComposerChange(":rocket: :smile:"))
+        probe_event(mut thread,.SendThreadReply)
+        assert thread.outbox.jobs[0].text == ":rocket: 🙂"
     }
 }

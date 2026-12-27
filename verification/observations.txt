@@ -1,40 +1,40 @@
-Realtime step 0: unread 1 arrival 100 preview New message
-Realtime step 1: unread 2 arrival 100 preview New message
-Realtime step 2: unread 0 arrival 100 preview New message
-MarkRead HTTP 500: unread 0, error '', banner ''
-Set away HTTP 204: actual Busy
-Set note New HTTP 204: actual Old
-Set Remote from Office: People request failed (500), still shows Remote
-Double delete pending id ''
-Delete HTTP 204: Tab removed, tabs left 2
-Create Ada, competing Bea: room 19:ada title Bea
-Chats HTTP 200 {}: rooms 0 error ''
-Channels refresh: pin + mute both lost
-Hydrated then channels first: 2 rows ch|t|c/1 and ch|t|c/1
-Hydrated then chats first: channel draft ''
-Edit target, refresh [old,target] to [target,new]: queued edit for new
-Delete A/target, reorder, undo queued for B/different. B body now Target
-Messages HTTP 200 {}: A marked loaded with 0 messages
-Send while fetching channel: composer '', messages 1, queued 0
-Fetch complete, channel idle: composer '', messages 0, banner ''
-undo visible in B=true
-delete=A undo=B B now=body-A
-image intended A selected=A queued=B
-text file: SharePoint drive access required for file upload
-busy schedule list still pending=true field length=0 drafts remaining=0
-scheduled text after switching to B: draft for A
-pending edit react reply delete jobs=1 text=original deleted=true reactions=1 reply state=1
-pending after original acknowledged: root remote=777 deleted=true reply state=1 jobs=0
+Realtime step 0: unread 1 arrival 200000 preview New message
+Realtime step 1: unread 1 arrival 200000 preview New message
+Realtime step 2: unread 1 arrival 200000 preview New message
+MarkRead HTTP 500: unread 3, error 'mark read HTTP 500', banner 'Could not mark as read. Try again.'
+Set away HTTP 204: actual Away
+Set note New HTTP 204: actual New
+Set Remote from Office: People request failed (500), still shows Office
+Double delete pending id 'one'
+Delete HTTP 204: Tab removed, tabs left 1
+Create Ada, competing Bea: room 19:ada title Ada
+Chats HTTP 200 {}: rooms 3 error 'Invalid chat list'
+Channel refresh retained pin and mute
+Hydrated then channels first: one row ch|t|c/1
+Hydrated then chats first: channel draft 'important'
+Edit followed target to its new row and left new message unchanged.
+Undo after reorder canceled the unsent Delete in A. B unchanged.
+Messages HTTP 200 {}: A retained 2 messages
+Send while fetching channel: composer 'My post', messages 0, queued 0
+Fetch complete, channel idle: composer 'My post', messages 0, banner 'Channel unavailable or busy. Draft kept. Try again.'
+undo visible in B=false
+Wrong-chat undo stopped, B now=body-B
+image intended A selected=A queued=A
+text file: File uploaded
+busy schedule list still pending=true field length=9 drafts remaining=1
+Scheduled text stays with A
+Pending edit, reaction, reply and deletion refused. Reply draft kept.
+Resubmitted reply targets accepted root 777.
 reaction failures A=true B=true
-retry B failures A=false B=false A card=2
-503 delete then successful undo: remaining delete=true attempts=1 visible deleted=false
-delete retried successfully jobs=0 visible deleted=false
+Retry B left A failed.
+Undo replaced delayed Delete and completed.
+After backoff no stale Delete remained.
 switch during send: selected=B A new ID=777 B count=1
-history replaced on return: job failed=true count=1 only row state=0
-start failure: job failed=true pending=false visible state=1
-edit opened A-101 after history change targets A-103
-Rename then busy delete, after rename left 1 first B
-Leave A then reorder, after success left 1 first A
-Accepted parent 777 stored local-200 restored length 0
-Translation on B reads translation of A
-Simulated removal failed, status Session cleared from Keychain
+Failed send survived history replacement beside refreshed row.
+HTTP startup failure marked row failed and showed error.
+Edit A-101 stopped when missing. Draft kept and A-103 unchanged.
+Rename then busy delete, after rename left 2 first A
+Leave A then reorder, after success left 1 first B
+Accepted parent 777 restored local draft once.
+Translation follows A, B unchanged
+Simulated removal failed, status Signed out locally. Could not remove the saved session from Keychain.

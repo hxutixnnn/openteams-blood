@@ -29,8 +29,8 @@ int main(void) {
         [matches selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
         NSDictionary *click = lastEvent(app);
         assert([key[@"action"] isEqual:@"SelectRoom"] && [click[@"action"] isEqual:@"SelectRoom"]);
-        assert([key[@"number"] isEqual:@1] && [click[@"number"] isEqual:@4]);
-        puts("N1 Plan only, shortcut=1 click=4");
+        assert([key[@"number"] isEqual:@4] && [click[@"number"] isEqual:@4]);
+        puts("N1 Plan only, shortcut=4 click=4");
         state[@"panel"] = @"";
         state[@"room_id"] = @4;
         state[@"selected_room"] = @3;
@@ -48,11 +48,13 @@ int main(void) {
         for (int i=0;i<2;i++) {
             [app.events removeAllObjects];
             [app travel:NO];
-            assert(app.events.count == 3);
-            NSArray *expected = @[@"SelectRoom",@"OpenSearch",@"SetSearchTab"];
-            for (int j=0;j<3;j++) {
+            assert(app.events.count == 4);
+            NSArray *expected = @[@"SelectRoom",@"OpenSearch",@"ServerSearchChange",@"SetSearchTab"];
+            for (int j=0;j<4;j++) {
                 NSDictionary *ev = [NSJSONSerialization JSONObjectWithData:app.events[j] options:0 error:nil];
-                assert([ev[@"action"] isEqual:expected[j]] && ![ev[@"value"] length]);
+                assert([ev[@"action"] isEqual:expected[j]]);
+                if (j==2) assert([ev[@"value"] isEqual:i ? @"Plan" : @"Jordan"]);
+                else assert(![ev[@"value"] length]);
                 if (j==0) assert([ev[@"number"] isEqual:i ? @1 : @4]);
             }
             state[@"room_id"] = @4;
@@ -60,7 +62,7 @@ int main(void) {
             state[@"panel"] = @"search";
             present(app,state);
         }
-        puts("N2 two histories, neither return restores query");
+        puts("N2 two histories, both returns restore their own query");
         client = app;
         [app.events removeAllObjects];
         NSString *large = [@"a" stringByPaddingToLength:8192 withString:@"b" startingAtIndex:0];

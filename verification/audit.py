@@ -11,6 +11,10 @@ import tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+import proof_delivery
+import proof_media
+import proof_routes
+import proof_sync
 from domains import check_sources, event_cases
 from frames import frames
 from proofs import prove_all
@@ -98,10 +102,10 @@ def witness(path):
     drafts = [
         (m["innerThreadId"], m["message"]["content"]) for k, m in posts if k == 13
     ]
-    if (images, messages, drafts) != ([{"A": ["read"]}], ["B"], [("B", "draft for A")]):
+    if (images, messages, drafts) != ([{"A": ["read"]}], ["A"], [("A", "draft for A")]):
         raise SystemExit(f"Unexpected fake POSTs {images} {messages} {drafts}")
     print(
-        "Mock POSTs confirmed image for A referenced in B and draft for A scheduled in B."
+        "Mock POSTs confirmed both the image reference and scheduled text stayed in A."
     )
     print(out, flush=True)
     expected = (HERE / "observations.txt").read_text()
@@ -179,8 +183,8 @@ MUTANTS = [
     ),
     (
         "main",
-        "if rix < s.rooms.len() {\n                                let id = s.next_id",
-        "if rix < s.rooms.len() {\n                                let rix = s.selected_room\n                                let id = s.next_id",
+        "s.pending_image_room is .Some(key) {\n                            if unique_chat(s, key) is .Some(rix) {",
+        "s.pending_image_room is .Some(key) {\n                            if unique_chat(s, key) is .Some(rix) {\n                                let rix = 0u64",
         "image permutations",
     ),
 ]
@@ -218,12 +222,16 @@ def audit():
     parser.add_argument(
         "--strict",
         action="store_true",
-        help="exit 2 when the documented violations reproduce",
+        help="require the scratch mutation checks in addition to the full suite",
     )
     args = parser.parse_args()
     check_sources(ROOT)
     prove_all()
-    if args.self_test:
+    proof_routes.prove_all()
+    proof_delivery.prove_all()
+    proof_sync.prove_all()
+    proof_media.prove_all()
+    if args.self_test or args.strict:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             prepare(path)
@@ -234,13 +242,11 @@ def audit():
         out, err = run(path, "blood", "test", "--engine", "native", "-k", "audit")
         if "executed=21 passed=21 failed=0 skipped=0 refused=0" not in out + err:
             raise SystemExit(out + err)
-        print("21 checks matched, including historical violations. Replaying events.")
+        print("21 native Blood checks passed. Replaying the original counterexamples.")
         witness(path)
         native(path)
-    print(
-        "VIOLATIONS REPRODUCED. See verification/REPORT.md. A match means the evidence is current."
-    )
-    return 2 if args.strict else 0
+    print("PASS: the bounded proofs, regression traces and AppKit checks agree.")
+    return 0
 
 
 if __name__ == "__main__":

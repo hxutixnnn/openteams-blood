@@ -102,12 +102,21 @@ test "audit image permutations" {
                 for i in 0..4u64 { assert room_index(s,order[i]+1) == .Some(i) }
                 for _i in 0..3u64 { t = on(mut s,.MediaTick,move t) }
                 assert s.outbox.jobs.len() == 1
-                assert s.outbox.jobs[0].chat_id == names[order[origin]]
+                assert s.outbox.jobs[0].chat_id == names[origin]
                 if s.outbox.jobs[0].chat_id != names[origin] { wrong += 1 }
                 checked += 1
             }
         }
-        assert checked == 96 && wrong == 72
+        assert checked == 96 && wrong == 0
+        let missing = probe_state("A","B")
+        let t = on(mut missing,.PickImage,Timers {})
+        let remaining = Vec.new<teams.Room>()
+        remaining.push(probe_room(2,"B"))
+        merge_rooms(mut missing,move remaining)
+        for _i in 0..3u64 { t = on(mut missing,.MediaTick,move t) }
+        assert missing.outbox.jobs.is_empty() && missing.status_banner.contains("unavailable")
+        let ambiguous = probe_state("A","A")
+        assert unique_chat(ambiguous,"A").is_none()
     }
 }
 
@@ -115,12 +124,15 @@ test "audit saved list scope" {
     provide { std.sys.Host, auth.MacNative } {
         let s = probe_state("A","B")
         probe_event(mut s,.ToggleSaveMessage(1))
-        assert s.saved_entries[0].message_id == "1" && s.rooms[0].messages[0].remote_id == "101"
+        assert s.saved_entries[0].message_id == "101" && s.saved_entries[0].root_id == "101"
+        probe_event(mut s,.ControlsTick)
+        s.rooms[1].messages[0].remote_id = "101"
         probe_event(mut s,.SelectRoom(2))
         probe_event(mut s,.ToggleSaveMessage(1))
         assert s.saved_entries.len() == 2
+        probe_event(mut s,.ControlsTick)
         probe_event(mut s,.ToggleSaveMessage(1))
-        assert s.saved_entries.is_empty() && s.rooms[0].messages[0].saved
+        assert s.saved_entries.len() == 1 && s.saved_entries[0].chat_id == "A" && s.rooms[0].messages[0].saved
     }
 }
 
@@ -130,9 +142,9 @@ test "audit busy controls" {
         probe_event(mut s,.ToggleMuteRoom(1))
         assert s.controls_sync.op == .MuteChat
         probe_event(mut s,.TogglePinRoom(2))
-        assert s.rooms[1].pinned && s.controls_sync.op == .MuteChat
+        assert !s.rooms[1].pinned && !s.status_banner.is_empty() && s.controls_sync.op == .MuteChat
         probe_event(mut s,.ControlsTick)
-        assert s.rooms[1].pinned && s.controls_sync.op == .Idle
+        assert !s.rooms[1].pinned && !s.status_banner.is_empty() && s.controls_sync.op == .Idle
     }
 }
 

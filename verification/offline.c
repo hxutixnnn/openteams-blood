@@ -67,7 +67,19 @@ int ot_http_async_start(int slot, const char *method, const char *url, const cha
             break;
         case 15: payload[slot] = "[{\"id\":\"101\",\"resultCode\":\"Success\",\"translatedContent\":\"translation of A\"}]"; break;
         case 18: payload[slot] = "{\"urlInfo\":{\"title\":\"First\",\"description\":\"from A\"}}"; break;
-        case 21: payload[slot] = "contents of A"; break;
+        case 21:
+            if (!strcmp(method,"PUT")) {
+                if (strcmp(key,"x-ms-graph-file-upload") || !strstr(url,"/me/drive/root:/sample.txt:/content?@microsoft.graph.conflictBehavior=rename") ||
+                    len != 9 || memcmp(body,"synthetic",9)) abort();
+                code[slot] = 201;
+                payload[slot] = "{\"id\":\"item1\",\"name\":\"sample.txt\",\"webUrl\":\"https://demo.sharepoint.com/personal/account/Documents/sample.txt\",\"sharepointIds\":{\"listItemUniqueId\":\"cccccccc-cccc-cccc-cccc-cccccccccccc\"}}";
+            } else if (!strcmp(method,"POST")) {
+                const char *expected = "{\"recipients\":[{\"objectId\":\"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\"}],\"requireSignIn\":true,\"sendInvitation\":false,\"roles\":[\"read\"]}";
+                if (*key || strcmp(url,"https://graph.microsoft.com/v1.0/me/drive/items/item1/invite") ||
+                    strlen(expected)!=len || memcmp(body,expected,len)) abort();
+                payload[slot] = "{\"value\":[{\"id\":\"grant\",\"roles\":[\"read\"],\"grantedToV2\":{\"user\":{\"id\":\"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\"}}}]}";
+            } else payload[slot] = "contents of A";
+            break;
     }
     return 0;
 }
