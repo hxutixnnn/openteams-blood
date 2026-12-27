@@ -99,7 +99,7 @@ build/render_workspace build/previews
 
 Check both appearances and include the window width in your report. The previews show an inactive window with gray window buttons. Round buttons such as Back use a solid background in offline renders. Check the colors, hover symbols, click targets and glass effects in a running window.
 
-Hide the sidebar before entering full screen. Back should use the left margin as soon as the window expands and stay there through a theme change. When you leave full screen, Back should clear the green window button. Repeat with the sidebar visible and hide it after entering full screen.
+Hide the sidebar before entering full screen. Back should use the left margin as soon as the window expands and stay there through a theme change. When you leave full screen, Back should clear the green button as soon as it appears. Repeat with the sidebar visible and hide it after entering full screen. Also try starting with a window that already fills the screen.
 
 Open Saved Messages with a 270-point sidebar. Enter and leave full screen without changing the sidebar width. The heading should recenter when the window buttons hide and clear the green button when they return. Try the same transition with an offline banner. In a split thread, check that Close lines up with Find with the sidebar both shown and hidden.
 

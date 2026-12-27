@@ -544,8 +544,15 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     [self layoutDetail];
 }
 - (void)windowDidResize:(NSNotification *)notification { [self arrange]; }
-- (void)windowDidEnterFullScreen:(NSNotification *)notification { [self arrange]; }
-- (void)windowDidExitFullScreen:(NSNotification *)notification { [self arrange]; }
+- (void)syncTitlebar {
+    // At screen size AppKit can move the buttons without a resize notification.
+    // Update hit targets before the next click, even during the animation.
+    [self arrange];
+    [_split layoutSubtreeIfNeeded];
+}
+- (void)windowDidEndLiveResize:(NSNotification *)notification { [self syncTitlebar]; }
+- (void)windowDidEnterFullScreen:(NSNotification *)notification { [self syncTitlebar]; }
+- (void)windowDidExitFullScreen:(NSNotification *)notification { [self syncTitlebar]; }
 - (NSApplicationPresentationOptions)window:(NSWindow *)window willUseFullScreenPresentationOptions:(NSApplicationPresentationOptions)options {
     return options | NSApplicationPresentationAutoHideToolbar;
 }
@@ -572,7 +579,6 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     _inspector.frame = NSMakeRect(width-panel,0,panel,paneHeight);
 }
 - (void)arrange {
-    // The title bar can move between windows without changing any pane's bounds.
     _sidebar.page.needsLayout = YES;
     _conversation.needsLayout = YES;
     _inspector.needsLayout = YES;

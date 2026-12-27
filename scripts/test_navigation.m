@@ -131,12 +131,10 @@ static void checkTransitionInset(void) {
     puts("PASS full-screen style and detached zoom release the inset before any resize");
 }
 
-static void setWindowControls(OTApp *app, BOOL visible) {
+static void setWindowControls(OTApp *app, BOOL visible, NSNotificationName name) {
     for (NSNumber *type in @[@(NSWindowCloseButton),@(NSWindowMiniaturizeButton),@(NSWindowZoomButton)])
         [app.window standardWindowButton:type.integerValue].hidden = !visible;
-    NSNotificationName name = visible ? NSWindowDidExitFullScreenNotification : NSWindowDidEnterFullScreenNotification;
     [NSNotificationCenter.defaultCenter postNotificationName:name object:app.window];
-    [app.split layoutSubtreeIfNeeded];
 }
 
 static void checkFixedPaneInsets(OTApp *app) {
@@ -153,14 +151,19 @@ static void checkFixedPaneInsets(OTApp *app) {
         NSRect original = buttonRect(back);
         NSRect green = buttonRect([window standardWindowButton:NSWindowZoomButton]);
         assert(NSMinX(original) >= NSMaxX(green)+10);
-        setWindowControls(app,NO);
+        setWindowControls(app,NO,NSWindowDidEnterFullScreenNotification);
         assert(NSEqualRects(pane,back.superview.bounds));
         assert(NSMinX(buttonRect(back))==10);
         state[@"dark_mode"] = @(![state[@"dark_mode"] boolValue]);
         present(app,state);
         assert(NSMinX(buttonRect(back))==10);
-        setWindowControls(app,YES);
+        setWindowControls(app,YES,NSWindowDidExitFullScreenNotification);
         assert(NSEqualRects(pane,back.superview.bounds));
+        assert(NSEqualRects(buttonRect(back),original));
+        // Hit-test immediately, before either full-screen completion callback.
+        setWindowControls(app,NO,NSWindowDidEndLiveResizeNotification);
+        assert(NSMinX(buttonRect(back))==10);
+        setWindowControls(app,YES,NSWindowDidEndLiveResizeNotification);
         assert(NSEqualRects(buttonRect(back),original));
     }
     state[@"panel"] = @"saved";
@@ -174,10 +177,10 @@ static void checkFixedPaneInsets(OTApp *app) {
         assert([title.stringValue isEqual:@"Saved Messages"]);
         NSRect pane = app.sidebar.page.bounds, original = title.frame;
         assert(NSWidth(pane)==width.doubleValue);
-        setWindowControls(app,NO);
+        setWindowControls(app,NO,NSWindowDidEnterFullScreenNotification);
         assert(fabs(NSMidX(title.frame)-NSMidX(pane)) <= 1);
         [window setContentSize:NSMakeSize(1160,760)];
-        setWindowControls(app,YES);
+        setWindowControls(app,YES,NSWindowDidExitFullScreenNotification);
         assert(NSEqualRects(pane,app.sidebar.page.bounds));
         assert(NSEqualRects(title.frame,original));
         NSRect green = buttonRect([window standardWindowButton:NSWindowZoomButton]);
