@@ -45,6 +45,15 @@ blood test
 blood test --engine vm
 ```
 
+Run the native timeline regression test on macOS. It checks scrolling and offscreen rows, switches between rooms with the same row heights, verifies button targets, and exercises thread and empty states. All messages are synthetic.
+
+```sh
+mkdir -p build
+clang -fobjc-arc -Wall -Werror -framework AppKit -I native \
+  scripts/test_conversation.m native/OTConversation.m -o build/test_conversation
+build/test_conversation
+```
+
 After building the binary, run the integration scripts from the repository root on a Mac with a window session. They use mock services. The authentication script opens temporary WebKit windows and tests a disposable Keychain entry. Render checks write local PNG files.
 
 ```sh

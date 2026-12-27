@@ -4,9 +4,33 @@
 @property NSColor *fill;
 @property NSColor *stroke;
 @property CGFloat radius;
+- (id)reuse:(Class)type;
+- (void)finish;
 @end
 
-@implementation OTChatSurface
+@implementation OTChatSurface {
+    NSUInteger _used;
+}
+
+// Rebind children in layout order. A different kind of control starts a new suffix.
+- (id)reuse:(Class)type {
+    NSArray<NSView *> *children = self.subviews;
+    NSUInteger index = _used++;
+    if (index >= children.count) return nil;
+    NSView *child = children[index];
+    if ([child isMemberOfClass:type]) return child;
+    for (NSUInteger i=index; i<children.count; i++) [children[i] removeFromSuperview];
+    return nil;
+}
+- (void)finish {
+    NSArray<NSView *> *children = self.subviews;
+    for (NSUInteger i=0; i<children.count; i++) {
+        NSView *child = children[i];
+        if (i>=_used) [child removeFromSuperview];
+        else if ([child isKindOfClass:OTChatSurface.class]) [(OTChatSurface *)child finish];
+    }
+    _used = 0;
+}
 - (BOOL)isFlipped { return YES; }
 - (void)drawRect:(NSRect)dirty {
     NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, .5, .5)
@@ -16,46 +40,87 @@
 }
 @end
 
-static OTChatSurface *surface(NSView *parent, NSRect frame, NSColor *fill, CGFloat radius) {
-    OTChatSurface *view = [[OTChatSurface alloc] initWithFrame:frame];
+static OTChatSurface *surface(OTChatSurface *parent, NSRect frame, NSColor *fill, CGFloat radius) {
+    if (!parent) return nil;
+    OTChatSurface *view = [parent reuse:OTChatSurface.class];
+    if (!view) {
+        view = [[OTChatSurface alloc] initWithFrame:frame];
+        [parent addSubview:view];
+    }
+    view.stroke = nil;
+    view.menu = nil;
+    if (!NSEqualRects(view.frame,frame)) view.frame = frame;
+    view.needsDisplay = YES;
     view.fill = fill;
     view.radius = radius;
-    [parent addSubview:view];
     return view;
 }
 
-static void line(NSView *parent, CGFloat x, CGFloat y, CGFloat width, CGFloat height) {
-    NSBox *rule = [[NSBox alloc] initWithFrame:NSMakeRect(x, y, width, height)];
-    rule.boxType = NSBoxSeparator;
-    [parent addSubview:rule];
+static void line(OTChatSurface *parent, CGFloat x, CGFloat y, CGFloat width, CGFloat height) {
+    NSBox *rule = [parent reuse:NSBox.class];
+    if (!rule) {
+        rule = [NSBox new];
+        rule.boxType = NSBoxSeparator;
+        [parent addSubview:rule];
+    }
+    rule.frame = NSMakeRect(x,y,width,height);
 }
 
-static NSTextField *label(NSView *parent, NSString *text, NSRect frame, CGFloat size,
+static NSTextField *label(OTChatSurface *parent, NSString *text, NSRect frame, CGFloat size,
                           NSFontWeight weight, NSColor *color) {
-    NSTextField *field = [NSTextField labelWithString:text ?: @""];
-    field.font = [NSFont systemFontOfSize:size weight:weight];
-    field.textColor = color;
+    if (!parent) return nil;
+    NSTextField *field = [parent reuse:NSTextField.class];
+    if (!field) {
+        field = [NSTextField labelWithString:@""];
+        [parent addSubview:field];
+    }
+    if (field.alignment != NSTextAlignmentNatural) field.alignment = NSTextAlignmentNatural;
+    if (field.toolTip) field.toolTip = nil;
+    if (![field.stringValue isEqual:text]) field.stringValue = text ?: @"";
+    NSFont *font = [NSFont systemFontOfSize:size weight:weight];
+    if (![field.font isEqual:font]) field.font = font;
+    if (![field.textColor isEqual:color]) field.textColor = color;
     field.lineBreakMode = NSLineBreakByTruncatingTail;
     field.allowsExpansionToolTips = YES;
     field.frame = frame;
-    [parent addSubview:field];
     return field;
 }
 
-static CGFloat paragraph(NSView *parent, NSString *text, CGFloat x, CGFloat y, CGFloat width,
+@interface OTParagraph : NSTextField
+@end
+@implementation OTParagraph
+@end
+
+static CGFloat paragraph(OTChatSurface *parent, NSString *text, CGFloat x, CGFloat y, CGFloat width,
                          CGFloat size, NSColor *color) {
-    NSTextField *field = [NSTextField wrappingLabelWithString:text ?: @""];
-    field.font = [NSFont systemFontOfSize:size];
-    field.textColor = color;
-    field.selectable = YES;
-    field.preferredMaxLayoutWidth = width;
-    CGFloat height = ceil([field.cell cellSizeForBounds:NSMakeRect(0,0,width,CGFLOAT_MAX)].height);
+    // The height pass uses a single unattached cell with the same wrapping as the visible labels.
+    static NSTextFieldCell *sizing;
+    if (!sizing) sizing = [[OTParagraph wrappingLabelWithString:@""].cell copy];
+    OTParagraph *field = [parent reuse:OTParagraph.class];
+    if (parent && !field) {
+        field = [OTParagraph wrappingLabelWithString:@""];
+        field.selectable = YES;
+        [parent addSubview:field];
+    }
+    NSTextFieldCell *cell = field ? field.cell : sizing;
+    NSFont *font = [NSFont systemFontOfSize:size];
+    if (field) {
+        if (![field.font isEqual:font]) field.font = font;
+        if (![field.stringValue isEqual:text]) field.stringValue = text ?: @"";
+        if (![field.textColor isEqual:color]) field.textColor = color;
+        if (field.preferredMaxLayoutWidth!=width) field.preferredMaxLayoutWidth = width;
+    } else {
+        cell.font = font;
+        cell.stringValue = text ?: @"";
+    }
+    CGFloat height = ceil([cell cellSizeForBounds:NSMakeRect(0,0,width,CGFLOAT_MAX)].height);
+    if (!field) cell.stringValue = @"";
     field.frame = NSMakeRect(x,y,width,height);
-    [parent addSubview:field];
     return y + height;
 }
 
-static void avatar(NSView *parent, NSString *initials, NSString *name, CGFloat x, CGFloat y, CGFloat size) {
+static void avatar(OTChatSurface *parent, NSString *initials, NSString *name, CGFloat x, CGFloat y, CGFloat size) {
+    if (!parent) return;
     NSArray *colors = @[NSColor.systemIndigoColor, NSColor.systemTealColor, NSColor.systemPurpleColor,
                         NSColor.systemPinkColor, NSColor.systemBlueColor, NSColor.systemOrangeColor];
     NSColor *color = colors[name.hash % colors.count];
@@ -99,7 +164,39 @@ static NSString *replyCount(NSArray *replies) {
 }
 @end
 
-@interface OTConversation () <NSTextViewDelegate>
+@interface OTChatButton : NSButton
+@property NSString *symbol;
+@end
+@implementation OTChatButton
+@end
+
+@interface OTMessageMenu : NSMenu
+@property NSDictionary *message;
+@end
+@implementation OTMessageMenu
+@end
+
+@interface OTTimeline : NSTableView
+@property NSArray *rows;
+@property NSArray<NSNumber *> *heights;
+@property NSArray *contentKey;
+@end
+@implementation OTTimeline
+- (instancetype)init {
+    if ((self = [super initWithFrame:NSZeroRect])) {
+        self.headerView = nil;
+        self.style = NSTableViewStylePlain;
+        self.intercellSpacing = NSZeroSize;
+        self.backgroundColor = NSColor.clearColor;
+        self.selectionHighlightStyle = NSTableViewSelectionHighlightStyleNone;
+        self.columnAutoresizingStyle = NSTableViewNoColumnAutoresizing;
+        [self addTableColumn:[[NSTableColumn alloc] initWithIdentifier:@"content"]];
+    }
+    return self;
+}
+@end
+
+@interface OTConversation () <NSTextViewDelegate, NSTableViewDelegate, NSTableViewDataSource, NSMenuDelegate>
 @end
 
 @implementation OTConversation {
@@ -108,7 +205,7 @@ static NSString *replyCount(NSArray *replies) {
     OTChatSurface *_chrome;
     NSScrollView *_mainScroll, *_threadScroll;
     OTChatInput *_composer, *_reply, *_edit;
-    NSArray *_timelineKey, *_threadKey;
+    NSDateFormatter *_dayFormat;
     BOOL _focusOnLayout, _refresh;
 }
 
@@ -139,9 +236,13 @@ static NSString *replyCount(NSArray *replies) {
 - (instancetype)initWithEmit:(OTEmit)emit {
     if ((self = [super initWithFrame:NSZeroRect])) {
         _emit = [emit copy];
-        _chrome = surface(self,NSZeroRect,nil,0);
-        _mainScroll = scrollView(self,[OTChatSurface new],@"Messages");
-        _threadScroll = scrollView(self,[OTChatSurface new],@"Thread replies");
+        _chrome = [OTChatSurface new];
+        [self addSubview:_chrome];
+        _dayFormat = [NSDateFormatter new];
+        _dayFormat.dateStyle = NSDateFormatterMediumStyle;
+        _dayFormat.doesRelativeDateFormatting = YES;
+        _mainScroll = scrollView(self,[self newTimeline],@"Messages");
+        _threadScroll = scrollView(self,[self newTimeline],@"Thread replies");
         _composer = [self input:@"Write a message" change:@"ComposerChange" submit:@"SendMessage"];
         _reply = [self input:@"Write a reply" change:@"ThreadComposerChange" submit:@"SendThreadReply"];
         _edit = [self input:@"Edit message" change:@"EditFieldChange" submit:@"CommitEdit"];
@@ -174,14 +275,10 @@ static NSString *replyCount(NSArray *replies) {
     _room = findBy(model[@"rooms"], @"index", model[@"selected_room"]);
     _parent = [model[@"open_thread_msg_id"] unsignedLongLongValue] ?
         findBy(model[@"messages"], @"id", model[@"open_thread_msg_id"]) : nil;
-    if (!_room && _timelineKey) {
-        _timelineKey = nil;
-        [_mainScroll.documentView setSubviews:@[]];
-    }
-    if (!_parent && _threadKey) {
-        _threadKey = nil;
-        [_threadScroll.documentView setSubviews:@[]];
-    }
+    if (!_room && ((OTTimeline *)_mainScroll.documentView).contentKey)
+        _mainScroll.documentView = [self newTimeline];
+    if (!_parent && ((OTTimeline *)_threadScroll.documentView).contentKey)
+        _threadScroll.documentView = [self newTimeline];
     [self sync:_composer text:model[@"composer"] reset:roomChanged];
     [self sync:_reply text:model[@"thread_composer"] reset:threadChanged];
     [self sync:_edit text:model[@"edit_field"] reset:editChanged];
@@ -243,23 +340,34 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     if ([name isEqual:@"SetThreadReplyTarget"] || [name isEqual:@"SendThreadReply"]) [self.window makeFirstResponder:_reply];
 }
 
-- (NSButton *)button:(NSView *)parent frame:(NSRect)rect title:(NSString *)title icon:(NSString *)symbol event:(NSArray *)event {
-    NSButton *button = [NSButton buttonWithTitle:title target:self action:@selector(performAction:)];
-    button.frame = rect;
-    button.bordered = NO;
-    button.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
-    button.cell.lineBreakMode = NSLineBreakByTruncatingTail;
-    button.cell.representedObject = event;
-    button.toolTip = title;
-    [button setAccessibilityLabel:title];
-    if (symbol) {
-        button.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:title];
-        button.imagePosition = NSImageOnly;
-        button.contentTintColor = NSColor.secondaryLabelColor;
-    } else {
-        button.contentTintColor = NSColor.controlAccentColor;
+- (NSButton *)button:(OTChatSurface *)parent frame:(NSRect)rect title:(NSString *)title icon:(NSString *)symbol event:(NSArray *)event {
+    if (!parent) return nil;
+    OTChatButton *button = [parent reuse:OTChatButton.class];
+    if (!button) {
+        button = [[OTChatButton alloc] initWithFrame:rect];
+        button.bezelStyle = NSBezelStyleSmallSquare;
+        button.bordered = NO;
+        button.target = self;
+        button.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+        button.cell.lineBreakMode = NSLineBreakByTruncatingTail;
+        [parent addSubview:button];
     }
-    [parent addSubview:button];
+    button.action = @selector(performAction:);
+    button.cell.representedObject = event;
+    if (button.menu) button.menu = nil;
+    button.frame = rect;
+    if (!button.enabled) button.enabled = YES;
+    if (![button.title isEqual:title] || ![button.symbol isEqual:symbol]) {
+        button.title = title;
+        button.symbol = symbol;
+        button.alignment = NSTextAlignmentCenter;
+        button.image = symbol ? [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:title] : nil;
+        button.imagePosition = symbol ? NSImageOnly : NSNoImage;
+    }
+    if (![button.toolTip isEqual:title]) button.toolTip = title;
+    if (![button.accessibilityLabel isEqual:title]) button.accessibilityLabel = title;
+    NSColor *tint = symbol ? NSColor.secondaryLabelColor : NSColor.controlAccentColor;
+    if (![button.contentTintColor isEqual:tint]) button.contentTintColor = tint;
     return button;
 }
 
@@ -274,8 +382,9 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     [button.menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,NSHeight(button.bounds)) inView:button];
 }
 
-- (NSMenu *)messageMenu:(NSDictionary *)msg {
-    NSMenu *menu = [NSMenu new];
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    if (![menu isKindOfClass:OTMessageMenu.class] || menu.numberOfItems) return;
+    NSDictionary *msg = ((OTMessageMenu *)menu).message;
     NSNumber *mid = msg[@"id"];
     [self item:menu title:@"Reply in thread" icon:@"arrowshape.turn.up.left" event:action(@"OpenThread",mid,nil)];
     [self item:menu title:@"Forward…" icon:@"arrowshape.turn.up.right" event:action(@"OpenForward",mid,nil)];
@@ -291,7 +400,6 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
         [self item:menu title:@"Edit…" icon:@"pencil" event:action(@"StartEdit",mid,nil)];
         [self item:menu title:@"Delete…" icon:@"trash" event:action(@"DeleteMsg",mid,nil)];
     }
-    return menu;
 }
 
 - (void)chooseEmoji:(NSButton *)button {
@@ -322,7 +430,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,NSHeight(button.bounds)) inView:button];
 }
 
-- (CGFloat)attachments:(NSDictionary *)msg in:(NSView *)card y:(CGFloat)y width:(CGFloat)width {
+- (CGFloat)attachments:(NSDictionary *)msg in:(OTChatSurface *)card y:(CGFloat)y width:(CGFloat)width {
     NSDictionary *preview = msg[@"link_preview"];
     BOOL loaded = [preview[@"url"] length] > 0;
     NSString *url = loaded ? preview[@"url"] : msg[@"url"];
@@ -341,7 +449,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
         if (canPreview)
             [self button:link frame:NSMakeRect(width-70,top,65,23) title:@"Preview" icon:nil event:action(@"FetchMsgPreview",msg[@"id"],url)];
         [link setFrameSize:NSMakeSize(width,top+27)];
-        y += NSHeight(link.frame)+6;
+        y += top+33;
     }
     for (NSDictionary *file in msg[@"file_attachments"]) {
         NSString *name = file[@"name"];
@@ -359,7 +467,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     return y;
 }
 
-- (CGFloat)footer:(NSDictionary *)msg in:(NSView *)card y:(CGFloat)y width:(CGFloat)width {
+- (CGFloat)footer:(NSDictionary *)msg in:(OTChatSurface *)card y:(CGFloat)y width:(CGFloat)width {
     NSMutableArray *reactions = [NSMutableArray arrayWithArray:msg[@"reactions"]];
     if ([msg[@"likes"] integerValue] && !findBy(reactions,@"key",@"like"))
         [reactions addObject:@{@"key":@"like",@"count":msg[@"likes"],@"by_me":msg[@"liked_by_me"] ?: @NO}];
@@ -393,14 +501,13 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     return y+(x>0?29:0);
 }
 
-- (CGFloat)message:(NSDictionary *)msg in:(NSView *)doc at:(CGFloat)y thread:(BOOL)thread parent:(BOOL)parent {
+- (CGFloat)message:(NSDictionary *)msg in:(OTChatSurface *)doc width:(CGFloat)roomWidth at:(CGFloat)y thread:(BOOL)thread parent:(BOOL)parent {
     NSNumber *mid = msg[@"id"];
     BOOL mine = [msg[@"from_me"] boolValue];
     BOOL channel = [_model[@"room_channel"] boolValue];
     BOOL deleted = [msg[@"deleted"] boolValue];
     BOOL target = thread && !parent && [mid isEqual:_model[@"thread_reply_target_id"]];
     BOOL selected = target || (!thread && ([mid isEqual:_parent[@"id"]] || [mid isEqual:_model[@"editing_msg_id"]]));
-    CGFloat roomWidth = NSWidth(doc.frame);
     BOOL bubble = !thread && !channel;
     CGFloat margin = roomWidth < 430 ? 10 : 20;
     BOOL face = !thread && (!mine || channel) && roomWidth >= 400;
@@ -421,8 +528,13 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     if (!thread && !deleted) {
         NSButton *more = [self button:card frame:NSMakeRect(right-24,5,24,24) title:@"Message actions" icon:@"ellipsis" event:nil];
         more.action = @selector(showMenu:);
-        more.menu = [self messageMenu:msg];
-        card.menu = more.menu;
+        if (card) {
+            OTMessageMenu *menu = [OTMessageMenu new];
+            menu.message = msg;
+            menu.delegate = self;
+            more.menu = menu;
+            card.menu = menu;
+        }
         right -= 25;
         NSButton *react = [self button:card frame:NSMakeRect(right-24,5,24,24) title:@"Add reaction" icon:@"face.smiling" event:nil];
         react.cell.representedObject = mid;
@@ -476,10 +588,10 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
         top = [self footer:msg in:card y:top width:inner];
     }
     [card setFrameSize:NSMakeSize(width,top+10)];
-    return y + NSHeight(card.frame) + (thread?3:12);
+    return y + top + 10 + (thread?3:12);
 }
 
-- (CGFloat)divider:(NSView *)doc text:(NSString *)text y:(CGFloat)y {
+- (CGFloat)divider:(OTChatSurface *)doc text:(NSString *)text y:(CGFloat)y {
     CGFloat w = NSWidth(doc.bounds);
     CGFloat space = MAX(0,(w-160)/2-15);
     line(doc,15,y+12,space,1);
@@ -488,13 +600,61 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     return y+35;
 }
 
+- (OTTimeline *)newTimeline {
+    OTTimeline *list = [OTTimeline new];
+    list.delegate = self;
+    list.dataSource = self;
+    return list;
+}
+
+- (NSInteger)numberOfRowsInTableView:(OTTimeline *)table { return table.rows.count; }
+- (BOOL)tableView:(NSTableView *)table shouldSelectRow:(NSInteger)row { return NO; }
+
+- (CGFloat)layoutRow:(NSInteger)row table:(OTTimeline *)table view:(OTChatSurface *)view {
+    id item = table.rows[row];
+    CGFloat y = row == 0 ? 12 : 0;
+    CGFloat width = table.tableColumns.firstObject.width;
+    BOOL thread = table == _threadScroll.documentView;
+    if (item == NSNull.null) {
+        NSString *empty = [_model[@"room_loaded"] boolValue] ? @"No messages yet" : @"Loading messages…";
+        label(view,empty,NSMakeRect(0,40,width,24),14,NSFontWeightMedium,NSColor.secondaryLabelColor).alignment = NSTextAlignmentCenter;
+        return 84;
+    }
+    if ([item isKindOfClass:NSString.class]) {
+        if (view) [self divider:view text:item y:y];
+        y += 35;
+    } else {
+        y = [self message:item in:view width:width at:y thread:thread parent:thread && row==0];
+        if (thread && row==0) y+=4;
+    }
+    return y + (row+1 == (NSInteger)table.rows.count ? 4 : 0);
+}
+
+- (CGFloat)tableView:(OTTimeline *)table heightOfRow:(NSInteger)row {
+    return table.heights[row].doubleValue;
+}
+
+- (NSView *)tableView:(OTTimeline *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
+    id item = table.rows[row];
+    NSString *kind = [item isKindOfClass:NSDictionary.class] ? @"message" : @"separator";
+    OTChatSurface *view = [table makeViewWithIdentifier:kind owner:self];
+    if (!view) {
+        view = [OTChatSurface new];
+        view.identifier = kind;
+    }
+    [view setFrameSize:NSMakeSize(column.width,NSHeight(view.frame))];
+    [self layoutRow:row table:table view:view];
+    [view finish];
+    return view;
+}
+
 - (void)timeline:(NSScrollView *)scroll frame:(NSRect)frame thread:(BOOL)thread {
-    NSView *doc = scroll.documentView;
+    OTTimeline *table = scroll.documentView;
     CGFloat oldY = NSMinY(scroll.documentVisibleRect);
-    BOOL atBottom = NSMaxY(scroll.documentVisibleRect) >= NSHeight(doc.frame)-12;
+    BOOL atBottom = NSMaxY(scroll.documentVisibleRect) >= NSHeight(table.frame)-12;
     scroll.frame = frame;
     CGFloat width = floor(scroll.contentSize.width);
-    NSArray *old = thread ? _threadKey : _timelineKey;
+    NSArray *old = table.contentKey;
     NSArray *key = @[_model[@"room_id"] ?: @0,thread ? _parent[@"id"] : @0,@(width),
                      thread ? _parent : (_model[@"messages"] ?: @[]),
                      _model[@"room_channel"] ?: @NO, _model[@"room_loaded"] ?: @NO,
@@ -502,38 +662,48 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
                      _model[@"open_thread_msg_id"] ?: @0];
     BOOL changed = ![old.firstObject isEqual:key[0]] || ![old[1] isEqual:key[1]];
     if (![old isEqual:key]) {
-        if (thread) _threadKey=key; else _timelineKey=key;
-        doc.subviews = @[];
-        [doc setFrameSize:NSMakeSize(width,1)];
-        CGFloat y = 12;
+        NSMutableArray *rows = [NSMutableArray array];
         if (thread) {
-            y = [self message:_parent in:doc at:y thread:YES parent:YES];
-            y = [self divider:doc text:replyCount(_parent[@"replies"]) y:y+4];
-            for (NSDictionary *reply in _parent[@"replies"]) y=[self message:reply in:doc at:y thread:YES parent:NO];
+            [rows addObject:_parent];
+            [rows addObject:replyCount(_parent[@"replies"])];
+            [rows addObjectsFromArray:_parent[@"replies"]];
         } else {
-            NSDateFormatter *format = [NSDateFormatter new];
-            format.dateStyle = NSDateFormatterMediumStyle;
-            format.doesRelativeDateFormatting = YES;
             NSString *previous = nil;
-            for (NSDictionary *msg in _model[@"messages"]) {
-                long long ms = [msg[@"arrival_ms"] longLongValue];
+            for (NSDictionary *message in _model[@"messages"]) {
+                long long ms = [message[@"arrival_ms"] longLongValue];
                 if (ms > 0) {
-                    NSString *day = [format stringFromDate:[NSDate dateWithTimeIntervalSince1970:ms/1000.]];
-                    if (![previous isEqual:day]) y = [self divider:doc text:day y:y];
+                    NSString *day = [_dayFormat stringFromDate:[NSDate dateWithTimeIntervalSince1970:ms/1000.]];
+                    if (![previous isEqual:day]) [rows addObject:day];
                     previous = day;
                 }
-                y = [self message:msg in:doc at:y thread:NO parent:NO];
+                [rows addObject:message];
             }
-            if (![_model[@"messages"] count]) {
-                NSString *empty = [_model[@"room_loaded"] boolValue] ? @"No messages yet" : @"Loading messages…";
-                label(doc,empty,NSMakeRect(0,40,width,24),14,NSFontWeightMedium,NSColor.secondaryLabelColor).alignment = NSTextAlignmentCenter;
-                y = 80;
-            }
+            if (!rows.count) [rows addObject:NSNull.null];
         }
-        [doc setFrameSize:NSMakeSize(width,y+4)];
+        table.contentKey = key;
+        table.tableColumns.firstObject.width = width;
+        NSArray *previousRows = table.rows;
+        BOOL sameGeometry = previousRows.count == rows.count && [old[2] isEqual:key[2]] && [old[4] isEqual:key[4]];
+        table.rows = rows;
+        NSMutableArray *heights = [NSMutableArray arrayWithCapacity:rows.count];
+        for (NSUInteger i=0; i<rows.count; i++) {
+            BOOL unchanged = sameGeometry && [previousRows[i] isEqual:rows[i]];
+            [heights addObject:unchanged ? table.heights[i] : @([self layoutRow:i table:table view:nil])];
+        }
+        if (sameGeometry && [table.heights isEqual:heights]) {
+            [table enumerateAvailableRowViewsUsingBlock:^(NSTableRowView *rowView, NSInteger row) {
+                OTChatSurface *view = [rowView viewAtColumn:0];
+                if (!view || row<0 || row>=(NSInteger)rows.count) return;
+                [self layoutRow:row table:table view:view];
+                [view finish];
+            }];
+        } else {
+            table.heights = heights;
+            [table reloadData];
+        }
     }
-    CGFloat bottom = MAX(0,NSHeight(doc.frame)-scroll.contentSize.height);
-    [doc scrollPoint:NSMakePoint(0,(changed || atBottom) ? bottom : MIN(oldY,bottom))];
+    CGFloat bottom = MAX(0,NSHeight(table.frame)-scroll.contentSize.height);
+    [table scrollPoint:NSMakePoint(0,(changed || atBottom) ? bottom : MIN(oldY,bottom))];
 }
 
 - (CGFloat)header:(CGFloat)width {
@@ -722,7 +892,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     if (!_refresh && NSEqualRects(_chrome.frame,self.bounds)) return;
     _refresh = NO;
     _chrome.frame = self.bounds;
-    _chrome.subviews = @[];
+
     BOOL threadOnly = _parent && width < 600;
     BOOL editing = [_model[@"editing_msg_id"] unsignedLongLongValue] > 0;
     _mainScroll.hidden = !_room || threadOnly;
@@ -731,13 +901,17 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     _edit.enclosingScrollView.hidden = _mainScroll.hidden || !editing;
     _reply.enclosingScrollView.hidden = _threadScroll.hidden;
     if (!_room) {
-        NSImageView *icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"bubble.left.and.bubble.right.fill" accessibilityDescription:@"Conversations"]];
+        NSImageView *icon = [_chrome reuse:NSImageView.class];
+        if (!icon) {
+            icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"bubble.left.and.bubble.right.fill" accessibilityDescription:@"Conversations"]];
+            [_chrome addSubview:icon];
+        }
         icon.contentTintColor = NSColor.controlAccentColor;
         icon.imageScaling = NSImageScaleProportionallyUpOrDown;
         icon.frame = NSMakeRect((width-48)/2,height/2-72,48,48);
-        [_chrome addSubview:icon];
         label(_chrome,@"No conversation selected",NSMakeRect(0,height/2-8,width,24),17,NSFontWeightSemibold,NSColor.labelColor).alignment = NSTextAlignmentCenter;
         [self button:_chrome frame:NSMakeRect(width/2-90,height/2+22,180,30) title:@"Start a new chat" icon:nil event:action(@"OpenNewChat",nil,nil)];
+        [_chrome finish];
         return;
     }
     CGFloat threadWidth = threadOnly ? width : _parent ? MIN(395,MAX(280,floor(width*.37))) : 0;
@@ -756,6 +930,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
         CGFloat bottom = [self compose:_reply x:mainWidth width:threadWidth];
         [self timeline:_threadScroll frame:NSMakeRect(mainWidth+1,58,threadWidth-1,MAX(1,bottom-58)) thread:YES];
     }
+    [_chrome finish];
     if (_focusOnLayout) {
         _focusOnLayout = NO;
         [self.window makeFirstResponder:editing && !threadOnly ? _edit : _parent ? _reply : _composer];

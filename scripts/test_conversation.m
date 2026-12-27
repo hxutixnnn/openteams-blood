@@ -1,0 +1,128 @@
+#import "OTUI.h"
+#include <assert.h>
+
+static id find(NSView *root, Class type, NSString *text) {
+    if (root.hidden) return nil;
+    if ([root isKindOfClass:type]) {
+        if (!text) return root;
+        if ([root isKindOfClass:NSButton.class] && [[(NSButton *)root title] isEqual:text]) return root;
+        if ([root isKindOfClass:NSTextField.class] && [[(NSTextField *)root stringValue] isEqual:text]) return root;
+    }
+    for (NSView *child in root.subviews) {
+        id result = find(child,type,text);
+        if (result) return result;
+    }
+    return nil;
+}
+
+static NSDictionary *message(int n, NSString *body) {
+    return @{@"id":@(n), @"sender":@"Avery", @"initials":@"AV", @"time":@"10:14", @"body":body,
+             @"reactions":@[], @"replies":@[], @"arrival_ms":@1798340400000};
+}
+
+static NSDictionary *model(int room, NSArray *messages) {
+    return @{@"rooms":@[@{@"index":@0,@"initials":@"AB"}], @"selected_room":@0, @"room_id":@(room),
+             @"messages":messages, @"room_title":@"Test", @"room_loaded":@YES, @"composer":@"",
+             @"open_thread_msg_id":@0, @"thread_composer":@"", @"edit_field":@""};
+}
+
+static void render(OTConversation *view, NSDictionary *state) {
+    [view apply:state];
+    [view layoutSubtreeIfNeeded];
+    [view.window displayIfNeeded];
+}
+
+int main(void) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+        [NSApp finishLaunching];
+        NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,900,670)
+            styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+        __block NSString *action;
+        __block unsigned long long target;
+        OTConversation *view = [[OTConversation alloc] initWithEmit:^(NSString *name, unsigned long long mid, NSString *value, NSString *extra) {
+            action = name;
+            target = mid;
+        }];
+        window.contentView = view;
+        NSMutableArray *messages = [NSMutableArray array];
+        for (int i=1; i<=160; i++)
+            [messages addObject:message(i,[NSString stringWithFormat:@"Message %d",i])];
+        render(view,model(1,[messages copy]));
+        NSTableView *table = find(view,NSTableView.class,nil);
+        assert(table.numberOfRows==161);
+        assert(![table viewAtColumn:0 row:1 makeIfNecessary:NO]);
+        NSView *last = [table viewAtColumn:0 row:160 makeIfNecessary:NO];
+        assert(find(last,NSTextField.class,@"Message 160"));
+        [table scrollRowToVisible:1];
+        [view layoutSubtreeIfNeeded];
+        assert(find(table,NSTextField.class,@"Message 1"));
+        [messages addObject:message(161,@"Later")];
+        render(view,model(1,[messages copy]));
+        assert(NSMinY(table.visibleRect)<100);
+        [table scrollRowToVisible:161];
+        [view layoutSubtreeIfNeeded];
+        [messages addObject:message(162,@"Final")];
+        render(view,model(1,[messages copy]));
+        assert(find(table,NSTextField.class,@"Final"));
+
+        render(view,model(2,@[message(200,@"First")]));
+        NSButton *reply = find(table,NSButton.class,@"Reply in thread");
+        assert(reply);
+        render(view,model(3,@[message(300,@"Other")]));
+        assert(reply==find(table,NSButton.class,@"Reply in thread"));
+        [reply performClick:nil];
+        assert([action isEqual:@"OpenThread"] && target==300);
+        NSButton *more = find(table,NSButton.class,@"Message actions");
+        assert(more.menu.delegate);
+    [more.menu.delegate menuNeedsUpdate:more.menu];
+        NSMenuItem *pin = [more.menu itemWithTitle:@"Pin"];
+        assert(pin);
+        [NSApp sendAction:pin.action to:pin.target from:pin];
+        assert([action isEqual:@"TogglePinMessage"] && target==300);
+
+        NSButton *react = find(table,NSButton.class,@"Add reaction");
+        assert([react.cell.representedObject isEqual:@300]);
+        CGFloat shortHeight = NSHeight([table rectOfRow:1]);
+        NSString *longBody = [@"More text " stringByPaddingToLength:850 withString:@"wrap here " startingAtIndex:0];
+        render(view,model(3,@[message(300,longBody)]));
+        assert(NSHeight([table rectOfRow:1]) > shortHeight);
+        assert(find(table,NSTextField.class,longBody));
+        NSMutableDictionary *post = [model(3,@[message(300,@"Channel post")]) mutableCopy];
+        post[@"room_channel"] = @YES;
+        render(view,post);
+        assert(find(table,NSButton.class,@"Reply"));
+        assert(!find(table,NSButton.class,@"Reply in thread"));
+
+        NSMutableDictionary *rich = [message(400,@"See the new design") mutableCopy];
+        rich[@"file_attachments"] = @[@{@"name":@"Draft.pdf",@"url":@"https://example.org/draft"}];
+        rich[@"link_preview"] = @{@"title":@"Design",@"url":@"https://example.org/",@"description":@"A long preview."};
+        rich[@"reactions"] = @[@{@"key":@"like",@"count":@2}];
+        rich[@"replies"] = @[message(401,@"Thread response")];
+        NSMutableDictionary *thread = [model(4,@[rich]) mutableCopy];
+        thread[@"open_thread_msg_id"] = @400;
+        render(view,thread);
+        assert(find(view,NSTextField.class,@"Thread response"));
+        assert(find(table,NSButton.class,@"Draft.pdf"));
+        NSButton *quote = find(view,NSButton.class,@"Quote reply");
+        [quote performClick:nil];
+        assert([action isEqual:@"SetThreadReplyTarget"] && target==401);
+        [window setContentSize:NSMakeSize(510,640)];
+        [view layoutSubtreeIfNeeded];
+        assert(find(view,NSTextField.class,@"Thread response"));
+        assert(!find(view,NSButton.class,@"Draft.pdf"));
+        render(view,model(5,@[@{@"id":@500,@"deleted":@YES,@"body":@"Removed"}]));
+        assert(find(view,NSTextField.class,@"Removed"));
+        assert(!find(view,NSButton.class,@"Message actions"));
+        render(view,model(6,@[]));
+        assert(find(view,NSTextField.class,@"No messages yet"));
+        NSMutableDictionary *loading = [model(6,@[]) mutableCopy];
+        loading[@"room_loaded"] = @NO;
+        render(view,loading);
+        assert(find(view,NSTextField.class,@"Loading messages…"));
+        render(view,@{@"rooms":@[],@"composer":@"",@"thread_composer":@"",@"edit_field":@""});
+        assert(!find(view,NSTableView.class,nil));
+        puts("PASS conversation scrolling, reuse, menu actions, thread, resize and empty states");
+    }
+}
