@@ -96,7 +96,7 @@ priv fn oid(raw: str) -> str {
     id
 }
 
-priv fn invite_body(account: str, members: Vec<str>) -> str {
+priv fn invite_body(account: str, members: Vec<str>, graph: bool) -> str {
     let own = oid(account)
     if own.is_empty() { return "" }
     let recipients = Vec.new<str>()
@@ -108,8 +108,15 @@ priv fn invite_body(account: str, members: Vec<str>) -> str {
         if recipients.len() > 100 { return "" }
     }
     if recipients.is_empty() { return "" }
+    invite_json(move recipients, graph)
+}
+
+priv fn invite_json(move recipients: Vec<str>, graph: bool) -> str {
     recipients.sort()
     let items = std.text.join(recipients, ",")
+    if graph {
+        return "{\"recipients\":[${items}],\"requireSignIn\":true,\"sendInvitation\":false,\"roles\":[\"read\"]}"
+    }
     "{\"recipients\":[${items}]}"
 }
 
@@ -205,7 +212,7 @@ pub fn FileSync.start_preview(mut s: FileSync, sess: openteams_blood.auth.TeamsS
 pub fn FileSync.start_upload(mut s: FileSync, sess: openteams_blood.auth.TeamsSession, access: DriveAccess, members: Vec<str>, name: str, move bytes: Vec<u8>) -> bool needs { openteams_blood.auth.MacNative } {
     if !valid_name(name) || bytes.is_empty() || bytes.len() > MAX_CHAT_FILE_BYTES { return false }
     if access.token.is_empty() || !sharepoint_origin(access.origin) { return false }
-    let body = invite_body(sess.account_id, members)
+    let body = invite_body(sess.account_id, members, false)
     let base = openteams_blood.gif.directory_base(sess)
     if base.is_empty() || body.is_empty() { return false }
     let req = openteams_blood.media.Request { method: "POST", url: "${base}/beta/me/files/availability", token: sess.directory_token.clone(), header: "x-ms-teams-migration" }
@@ -214,6 +221,26 @@ pub fn FileSync.start_upload(mut s: FileSync, sess: openteams_blood.auth.TeamsSe
     s.token = access.token.clone()
     s.recipients = move body
     s.bytes = move bytes
+    true
+}
+
+pub fn FileSync.start_chat_file(mut s: FileSync, sess: openteams_blood.auth.TeamsSession, members: Vec<str>, name: str, move bytes: Vec<u8>) -> bool needs { openteams_blood.auth.MacNative } {
+    if s.phase != .Idle || !valid_name(name) || bytes.is_empty() || bytes.len() > MAX_CHAT_FILE_BYTES { return false }
+    let body = invite_body(sess.account_id, members, true)
+    if body.is_empty() || sess.graph_token.is_empty() { return false }
+    let encoded = openteams_blood.teams.url_encode(name)
+    let url = "${GRAPH}/v1.0/me/drive/root:/${encoded}:/content?@microsoft.graph.conflictBehavior=rename&$$select=id,name,webUrl,sharepointIds,parentReference"
+    let req = openteams_blood.media.Request { method: "PUT", url: move url, token: sess.graph_token.clone(), header: "x-ms-graph-file-upload" }
+    if !openteams_blood.media.start_request(SLOT_FILES, req, bytes) { return false }
+    s.phase = .Upload
+    s.status = 0
+    s.needs_reauth = false
+    s.ok = false
+    s.uploaded = .None
+    s.pending = FileCard {}
+    s.origin = GRAPH
+    s.token = sess.graph_token.clone()
+    s.recipients = move body
     true
 }
 
@@ -262,7 +289,16 @@ priv fn start_invite(mut s: FileSync, root: std.json.Cursor) -> bool needs { ope
     let id = oid(ids.str_or("listItemUniqueId", "")?)
     let item = root.str_or("id", "")?
     let name = root.str_or("name", "")?
-    let file_url = root.str_or("webDavUrl", "")?
+    let graph = s.origin == GRAPH
+    let file_url = root.str_or(if graph { "webUrl" } else { "webDavUrl" }, "")?
+    if graph {
+        if s.status != 201i32 { return false }
+        let parts = file_url.split("/")
+        if parts.len() < 6 || parts[3] != "personal" || !identifier(parts[4], true) { return false }
+        let origin = "https://${parts[2]}"
+        if !sharepoint_origin(origin) { return false }
+        s.pending.site = "${origin}/personal/${parts[4]}"
+    }
     if id.is_empty() || item.is_empty() || !valid_name(name) || !safe_url(file_url) || !file_url.starts_with("${s.pending.site}/") { return false }
     s.pending.id = id.clone()
     s.pending.item = move item
@@ -272,14 +308,21 @@ priv fn start_invite(mut s: FileSync, root: std.json.Cursor) -> bool needs { ope
     s.pending.site_id = ids.str_or("siteId", "")?
     s.pending.web_id = ids.str_or("webId", "")?
     if root.opt_field("parentReference")? is .Some(parent) { s.pending.drive_id = parent.str_or("driveId", "")? }
-    let url = "${drive_api(s)}/sites/root/items/${id}/driveItem/invite"
-    let req = openteams_blood.media.Request { method: "POST", url: move url, token: s.token.clone(), header: "x-ms-teams-file-invite" }
+    let url = if graph {
+        "${GRAPH}/v1.0/me/drive/items/${openteams_blood.teams.url_encode(s.pending.item)}/invite"
+    } else {
+        "${drive_api(s)}/sites/root/items/${id}/driveItem/invite"
+    }
+    let req = openteams_blood.media.Request { method: "POST", url: move url, token: s.token.clone(), header: if graph { "" } else { "x-ms-teams-file-invite" } }
     if !openteams_blood.media.start_request(SLOT_FILES, req, std.bytes.of_str(s.recipients)) { return false }
     s.phase = .Invite
     true
 }
 
 priv fn shared(mut s: FileSync, root: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let graph = s.origin == GRAPH
+    if graph && s.status != 200i32 { return false }
+    let granted = Vec.new<str>()
     let rows = root.field("value")?
     loop {
         let .Some(row) = rows.next_elem()? else { break }
@@ -290,12 +333,29 @@ priv fn shared(mut s: FileSync, root: std.json.Cursor) -> bool fails { std.json.
             let errors = failures
             if errors.kind()? != .Null && errors.next_elem()?.is_some() { return false }
         }
+        if graph {
+            if row.str_or("id", "")?.is_empty() { return false }
+            let user = row.field("grantedToV2")?.field("user")?
+            let id = oid(user.str_or("id", "")?)
+            let roles = row.field("roles")?
+            let .Some(role) = roles.next_elem()? else { return false }
+            if id.is_empty() || role.as_str()? != "read" || roles.next_elem()?.is_some() { return false }
+            let entry = "{\"objectId\":\"${id}\"}"
+            if granted.contains(entry) || granted.len() >= 100 { return false }
+            granted.push(move entry)
+            continue
+        }
         if row.opt_field("link")? is .Some(link) {
             let url = link.str_or("webUrl", "")?
             if !safe_url(url) || !url.starts_with("${s.origin}/") { return false }
             s.pending.share_url = move url
             s.pending.share_id = row.str_or("id", "")?
         }
+    }
+    if graph {
+        if granted.is_empty() || invite_json(move granted, true) != s.recipients { return false }
+        s.pending.share_url = s.pending.url.clone()
+        return true
     }
     !s.pending.share_id.is_empty()
 }
@@ -389,4 +449,29 @@ pub fn run_e2e_files(base: str) -> u8 needs { openteams_blood.auth.MacNative, st
     }
     openteams_blood.auth.write_line("files ok")
     0u8
+}
+
+test "file cards require one read grant for every requested recipient" {
+    let me = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    let b = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    let c = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+    let members = Vec.new<str>()
+    members.push(b.clone())
+    members.push(c.clone())
+    let s = FileSync { origin: GRAPH, status: 200, recipients: invite_body(me, members, true) }
+    let first = "{\"id\":\"1\",\"roles\":[\"read\"],\"grantedToV2\":{\"user\":{\"id\":\"${b}\"}}}"
+    let second = first.replace(b, c).replace("\"1\"", "\"2\"")
+    let grants = Vec.new<str>()
+    grants.push("${second},${first}")
+    grants.push(first.clone())
+    grants.push("${first},${first}")
+    grants.push("${first},${second}".replace(c, me))
+    grants.push("${first},${second}".replace("read", "write"))
+    grants.push("${first},${second}")
+    for i in 0..grants.len() {
+        if i == 5 { s.status = 207 }
+        let root = std.json.Cursor.new(std.bytes.of_str("{\"value\":[${grants[i]}]}"))
+        let ok = try { shared(mut s, root)? } catch { std.json.Bad { .. } => false }
+        assert ok == (i == 0)
+    }
 }

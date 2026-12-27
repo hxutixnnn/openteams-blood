@@ -41,7 +41,7 @@ priv fn query_param(query: str, name: str) -> Option<str> {
     .None
 }
 
-priv fn normalize_teams_url(input: str) -> Option<str> {
+pub fn normalize_teams_url(input: str) -> Option<str> {
     let s = input.trim()
     if s.is_empty() || s.len() > 2048 { return .None }
     if s.starts_with("msteams://") {
@@ -145,10 +145,17 @@ pub fn extract_first_url(text: str) -> Option<str> {
     }
     if !has_hit { return .None }
     let end = best
+    let depth = 0u64
+    let last_balanced = best
     while end < text.len() && !is_url_stop(text.byte(end)) {
+        if text.byte(end) == 40u8 { depth += 1 }
+        if text.byte(end) == 41u8 && depth > 0 {
+            depth -= 1
+            last_balanced = end + 1
+        }
         end += 1
     }
-    while end > best && is_trailing_punct(text.byte(end - 1)) {
+    while end > last_balanced && is_trailing_punct(text.byte(end - 1)) {
         end -= 1
     }
     if end <= best + 7 { return .None }

@@ -357,18 +357,38 @@ pub fn WriteQueue.enqueue(mut q: WriteQueue, move job: WriteJob) -> u64 {
     id
 }
 
-pub fn WriteQueue.retry_failed_for_msg(mut q: WriteQueue, local_msg_id: u64) -> bool {
-    let found = false
+pub fn WriteQueue.retry_failed_for_msg(mut q: WriteQueue, chat: str, local_msg_id: u64) -> Option<WriteJob> {
+    let found: Option<WriteJob> = .None
     for i in 0..q.jobs.len() {
-        if q.jobs[i].local_msg_id == local_msg_id && q.jobs[i].failed {
+        if q.jobs[i].chat_id == chat && q.jobs[i].local_msg_id == local_msg_id && q.jobs[i].failed {
             q.jobs[i].failed = false
             q.jobs[i].attempts = 0
             q.jobs[i].next_retry_ms = 0
             q.jobs[i].last_error = ""
-            found = true
+            found = .Some(q.jobs[i].clone())
         }
     }
-    found
+    move found
+}
+
+@derive(Copy, Eq)
+pub enum UndoPlan {
+    Busy
+    Local
+    Remote
+}
+
+pub fn WriteQueue.prepare_undo(mut q: WriteQueue, chat: str, remote: str) -> UndoPlan {
+    for i in 0..q.jobs.len() {
+        if q.jobs[i].kind == .DeleteMsg && q.jobs[i].chat_id == chat && q.jobs[i].remote_msg_id == remote {
+            if q.active_index == .Some(i) { return .Busy }
+            let attempted = q.jobs[i].attempts > 0 || q.jobs[i].failed
+            remove_job_at(mut q, i)
+            if q.active_index is .Some(index) && index > i { q.active_index = .Some(index - 1) }
+            return if attempted { .Remote } else { .Local }
+        }
+    }
+    .Remote
 }
 
 pub fn WriteQueue.has_pending(q: WriteQueue) -> bool {
@@ -477,6 +497,25 @@ priv fn remove_job_at(mut q: WriteQueue, idx: u64) {
     q.jobs = move next_jobs
 }
 
+priv fn fail_write(mut q: WriteQueue, idx: u64, reason: str) -> WritePollOutcome {
+    q.last_error = reason.clone()
+    q.jobs[idx].failed = true
+    q.jobs[idx].last_error = reason.clone()
+    let job = q.jobs[idx]
+    WritePollOutcome {
+        failed_job: .Some(WriteFailure {
+            job_id: job.job_id
+            kind: job.kind
+            chat_id: job.chat_id.clone()
+            local_msg_id: job.local_msg_id
+            is_reply: job.is_reply
+            parent_local_msg_id: job.parent_local_msg_id
+            error: reason.clone()
+        })
+        in_flight: q.has_pending()
+    }
+}
+
 pub fn WriteQueue.pump(mut q: WriteQueue, sess: openteams_blood.auth.TeamsSession) -> WritePollOutcome needs { openteams_blood.auth.MacNative } {
     let out = WritePollOutcome {}
     let now_ms = openteams_blood.auth.MacNative.now_unix_ms()
@@ -532,18 +571,7 @@ pub fn WriteQueue.pump(mut q: WriteQueue, sess: openteams_blood.auth.TeamsSessio
             out.in_flight = true
             return out
         }
-        q.jobs[idx].failed = true
-        out.failed_job = .Some(WriteFailure {
-            job_id: job.job_id
-            kind: job.kind
-            chat_id: job.chat_id
-            local_msg_id: job.local_msg_id
-            is_reply: job.is_reply
-            parent_local_msg_id: job.parent_local_msg_id
-            error: err
-        })
-        out.in_flight = q.has_pending()
-        return out
+        return fail_write(mut q, idx, err)
     }
 
     let pick: Option<u64> = .None
@@ -560,25 +588,13 @@ pub fn WriteQueue.pump(mut q: WriteQueue, sess: openteams_blood.auth.TeamsSessio
     let iso_now = format_iso_utc(now_ms / 1000)
     let job_snap = q.jobs[idx].clone()
     let .Some(call) = build_write_call(sess, job_snap, now_ms, iso_now) else {
-        q.jobs[idx].failed = true
-        q.jobs[idx].last_error = "invalid write request"
-        out.failed_job = .Some(WriteFailure {
-            job_id: job_snap.job_id
-            kind: job_snap.kind
-            chat_id: job_snap.chat_id
-            local_msg_id: job_snap.local_msg_id
-            is_reply: job_snap.is_reply
-            parent_local_msg_id: job_snap.parent_local_msg_id
-            error: "invalid write request"
-        })
-        return out
+        return fail_write(mut q, idx, "invalid write request")
     }
     if start_http_write(call) == 0i32 {
         q.active_index = .Some(idx)
         out.in_flight = true
     } else {
-        q.jobs[idx].failed = true
-        q.jobs[idx].last_error = "http start failed"
+        return fail_write(mut q, idx, "http start failed")
     }
     out
 }

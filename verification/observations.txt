@@ -1,0 +1,40 @@
+Realtime step 0: unread 1 arrival 200000 preview New message
+Realtime step 1: unread 1 arrival 200000 preview New message
+Realtime step 2: unread 1 arrival 200000 preview New message
+MarkRead HTTP 500: unread 3, error 'mark read HTTP 500', banner 'Could not mark as read. Try again.'
+Set away HTTP 204: actual Away
+Set note New HTTP 204: actual New
+Set Remote from Office: People request failed (500), still shows Office
+Double delete pending id 'one'
+Delete HTTP 204: Tab removed, tabs left 1
+Create Ada, competing Bea: room 19:ada title Ada
+Chats HTTP 200 {}: rooms 3 error 'Invalid chat list'
+Channel refresh retained pin and mute
+Hydrated then channels first: one row ch|t|c/1
+Hydrated then chats first: channel draft 'important'
+Edit followed target to its new row and left new message unchanged.
+Undo after reorder canceled the unsent Delete in A. B unchanged.
+Messages HTTP 200 {}: A retained 2 messages
+Send while fetching channel: composer 'My post', messages 0, queued 0
+Fetch complete, channel idle: composer 'My post', messages 0, banner 'Channel unavailable or busy. Draft kept. Try again.'
+undo visible in B=false
+Wrong-chat undo stopped, B now=body-B
+image intended A selected=A queued=A
+text file: File uploaded
+busy schedule list still pending=true field length=9 drafts remaining=1
+Scheduled text stays with A
+Pending edit, reaction, reply and deletion refused. Reply draft kept.
+Resubmitted reply targets accepted root 777.
+reaction failures A=true B=true
+Retry B left A failed.
+Undo replaced delayed Delete and completed.
+After backoff no stale Delete remained.
+switch during send: selected=B A new ID=777 B count=1
+Failed send survived history replacement beside refreshed row.
+HTTP startup failure marked row failed and showed error.
+Edit A-101 stopped when missing. Draft kept and A-103 unchanged.
+Rename then busy delete, after rename left 2 first A
+Leave A then reorder, after success left 1 first B
+Accepted parent 777 restored local draft once.
+Translation follows A, B unchanged
+Simulated removal failed, status Signed out locally. Could not remove the saved session from Keychain.

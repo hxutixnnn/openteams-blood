@@ -80,6 +80,7 @@ static NSObject *ot_renew_lock(void) {
 }
 
 static int32_t g_renew_state = 0;
+static uint64_t g_renew_generation;
 static NSData *g_renew_payload = nil;
 static NSString *g_renew_error = @"";
 
@@ -279,14 +280,14 @@ int32_t ot_http_async_start(
         } else if (extra_hdr_name && strcmp(extra_hdr_name, "x-ms-teams-file-invite") == 0) {
             [req setValue:@"TeamsFiles" forHTTPHeaderField:@"Scenario"];
             [req setValue:@"ReturnSpecificErrorCode,getDefaultLink" forHTTPHeaderField:@"Prefer"];
-        } else if (extra_hdr_name && extra_hdr_name[0] != '\0' && extra_hdr_val && extra_hdr_val[0] != '\0') {
+        } else if (extra_hdr_name && strcmp(extra_hdr_name, "x-ms-graph-file-upload") != 0 && extra_hdr_name[0] != '\0' && extra_hdr_val && extra_hdr_val[0] != '\0') {
             NSString *k = [NSString stringWithUTF8String:extra_hdr_name];
             NSString *v = [NSString stringWithUTF8String:extra_hdr_val];
             [req setValue:v forHTTPHeaderField:k];
         }
         if (body && body_len > 0) {
             req.HTTPBody = [NSData dataWithBytes:body length:(NSUInteger)body_len];
-            NSString *ct = (extra_hdr_name && (strcmp(extra_hdr_name, "x-ms-teams-ams-upload") == 0 || strcmp(extra_hdr_name, "x-ms-teams-file-upload") == 0))
+            NSString *ct = (extra_hdr_name && (strcmp(extra_hdr_name, "x-ms-teams-ams-upload") == 0 || strcmp(extra_hdr_name, "x-ms-teams-file-upload") == 0 || strcmp(extra_hdr_name, "x-ms-graph-file-upload") == 0))
                 ? @"application/octet-stream"
                 : @"application/json";
             [req setValue:ct forHTTPHeaderField:@"Content-Type"];
@@ -496,6 +497,15 @@ int64_t ot_https_request(
     }
 }
 
+void ot_renew_cancel(void) {
+    @synchronized (ot_renew_lock()) {
+        ++g_renew_generation;
+        g_renew_state = 0;
+        g_renew_payload = nil;
+        g_renew_error = @"";
+    }
+}
+
 int32_t ot_renew_start(
     const char *token_base_url,
     const char *tenant_id,
@@ -517,8 +527,10 @@ int32_t ot_renew_start(
         }
         NSString *tokenURL = [NSString stringWithFormat:@"%@/%@/oauth2/v2.0/token", baseStr, tenantStr];
 
+        uint64_t generation;
         @synchronized (ot_renew_lock()) {
             if (g_renew_state == 1) return 1;
+            generation = ++g_renew_generation;
             g_renew_state = 1;
             g_renew_payload = nil;
             g_renew_error = @"";
@@ -537,6 +549,7 @@ int32_t ot_renew_start(
                 );
                 if (!csa) {
                     @synchronized (ot_renew_lock()) {
+                        if (generation != g_renew_generation) return;
                         g_renew_error = err ? err : @"CSA refresh failed";
                         g_renew_payload = nil;
                         g_renew_state = -1;
@@ -634,6 +647,7 @@ int32_t ot_renew_start(
                     @"directoryExpiry": @(directoryExpiry),
                     @"graphToken": graphToken ? graphToken : @"",
                     @"graphExpiry": @(graphExpiry),
+                    @"graphScope": [graph[@"scope"] isKindOfClass:NSString.class] ? graph[@"scope"] : @"",
                     @"presenceToken": presenceToken ? presenceToken : @"",
                     @"presenceExpiry": @(presenceExpiry),
                     @"refreshToken": currentRefresh ? currentRefresh : @"",
@@ -641,6 +655,7 @@ int32_t ot_renew_start(
                 NSError *serErr = nil;
                 NSData *jsonData = [NSJSONSerialization dataWithJSONObject:outDict options:0 error:&serErr];
                 @synchronized (ot_renew_lock()) {
+                    if (generation != g_renew_generation) return;
                     if (serErr || !jsonData) {
                         g_renew_error = @"failed to serialize renew payload";
                         g_renew_payload = nil;
@@ -845,7 +860,9 @@ int64_t ot_silent_web_poll(uint8_t *out_buf, uint64_t out_cap) {
         }
         g_silent_last_poll_ms = nowMs;
         g_silent_awaiting = YES;
-        [g_silent_web evaluateJavaScript:ot_effective_session_script() completionHandler:^(id result, NSError *error) {
+        WKWebView *source = g_silent_web;
+        [source evaluateJavaScript:ot_effective_session_script() completionHandler:^(id result, NSError *error) {
+            if (source != g_silent_web) return;
             (void)error;
             if ([result isKindOfClass:[NSString class]] && [(NSString *)result length] > 0) {
                 g_silent_pending = (NSString *)result;
@@ -993,7 +1010,9 @@ int64_t ot_visible_signin_poll(uint8_t *out_buf, uint64_t out_cap) {
         }
         g_signin_last_poll_ms = nowMs;
         g_signin_awaiting = YES;
-        [g_signin_web evaluateJavaScript:ot_effective_session_script() completionHandler:^(id result, NSError *error) {
+        WKWebView *source = g_signin_web;
+        [source evaluateJavaScript:ot_effective_session_script() completionHandler:^(id result, NSError *error) {
+            if (source != g_signin_web) return;
             (void)error;
             if ([result isKindOfClass:[NSString class]] && [(NSString *)result length] > 0) {
                 g_signin_pending = (NSString *)result;

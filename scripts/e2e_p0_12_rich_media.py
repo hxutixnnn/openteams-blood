@@ -144,8 +144,11 @@ def custom_emoji(server):
         Step("GET", catalog, "mock-graph", 200, {"value": [], "@odata.nextLink": "https://evil.invalid" + catalog}),
         Step("GET", catalog, "mock-graph", 401),
         Step("POST", reaction + "setReaction", "mock-graph", 401, None, body),
+        Step("GET", catalog, "mock-graph", 403, {"error": {"code": "Forbidden"}}),
+        Step("GET", catalog, "mock-graph", 200, {"value": [cat]}),
+        Step("POST", reaction + "setReaction", "mock-graph", 403, None, body),
     ])
-    print("PASS custom emoji: catalog pagination, reactions, recent JSON, unsafe next link, 401")
+    print("PASS custom emoji: catalog pagination, reactions, recent JSON, unsafe next link, 401, 403 and recovery")
 
 
 def files(server):

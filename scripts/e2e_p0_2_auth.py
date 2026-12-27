@@ -2,7 +2,6 @@ import base64
 import http.server
 import json
 import os
-import shutil
 import subprocess
 import threading
 import time
@@ -184,6 +183,7 @@ class MockTeamsHandler(http.server.BaseHTTPRequestHandler):
 
         body = json.dumps({
             "access_token": f"tok-{label}-new",
+            "scope": "User.Read" if label == "graph" else scope,
             "refresh_token": next_rt,
             "expires_in": 3600,
         }).encode("utf-8")
@@ -208,7 +208,6 @@ def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     binary = os.path.join(root, "openteams-blood")
     render_path = os.path.join(root, "p0-2-render.png")
-    shared_path = "/Users/tienguyen/OpenBot/Shared/openteams-blood-p0-2.png"
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockTeamsHandler)
     port = server.server_address[1]
@@ -265,7 +264,7 @@ def main():
         if os.path.exists(render_path):
             os.remove(render_path)
         res_ui = subprocess.run(
-            [binary, "--headless-render", render_path, "--frames", "2"],
+            [binary, "--headless-render", render_path],
             capture_output=True,
             text=True,
             timeout=30,
@@ -275,8 +274,7 @@ def main():
         with open(render_path, "rb") as f:
             magic = f.read(8)
         assert magic == b"\x89PNG\r\n\x1a\n", f"invalid PNG magic: {magic!r}"
-        shutil.copy2(render_path, shared_path)
-        print(f"PASS headless-render: {render_path} -> {shared_path}")
+        print(f"PASS headless-render: {render_path}")
     finally:
         server.shutdown()
         server.server_close()

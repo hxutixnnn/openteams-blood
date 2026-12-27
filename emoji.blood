@@ -1,5 +1,6 @@
 namespace openteams_blood.emoji
 
+@derive(std.Json)
 pub struct ShortcodeHit {
     pub code: str
     pub glyph: str
@@ -114,6 +115,10 @@ priv fn closes_boundary(next: Option<u8>) -> bool {
 }
 
 pub fn expand_shortcodes(text: str) -> str {
+    expand_with_catalog(text, Vec.new<openteams_blood.custom_emoji.CustomEmoji>())
+}
+
+pub fn expand_with_catalog(text: str, custom: Vec<openteams_blood.custom_emoji.CustomEmoji>) -> str {
     let n = text.len()
     let out = Vec.with_capacity<u8>(n)
     let i: u64 = 0
@@ -128,7 +133,11 @@ pub fn expand_shortcodes(text: str) -> str {
             if j > i + 1 && j < n && text.byte(j) == 58u8 {
                 let code = text[(i + 1)..j]
                 if lookup_shortcode(code) is .Some(glyph) {
-                    push_str(mut out, glyph)
+                    let reserved = for ce in custom {
+                        if ce.display_name == code { break true }
+                    } else { false }
+                    if reserved { push_str(mut out, text[i..(j + 1)]) }
+                    else { push_str(mut out, glyph) }
                     i = j + 1
                     continue
                 }

@@ -2,17 +2,20 @@ namespace openteams_blood.workspace
 
 const SLOT_WORKSPACE: i32 = 17
 
+@derive(std.Json)
 pub struct Meeting {
     pub id: str
     pub subject: str
     pub join_web_url: str
 }
 
+@derive(std.Json)
 pub struct EventTime {
     pub date_time: str = ""
     pub time_zone: str = ""
 }
 
+@derive(std.Json)
 pub struct CalendarEvent {
     pub id: str
     pub subject: str
@@ -21,12 +24,14 @@ pub struct CalendarEvent {
     pub join_url: str
 }
 
+@derive(std.Json)
 pub struct Invitation {
     pub id: str
     pub email: str
     pub redeem_url: str
 }
 
+@derive(std.Json)
 pub struct ChatTab {
     pub id: str
     pub display_name: str

@@ -5,6 +5,7 @@ const SLOT_SAVED: i32 = 11
 const FOLDER_QUERY: str = "supportsAdditionalSystemGeneratedFolders=true&supportsSliceItems=true"
 const SAVED_STREAM: str = "48:saved"
 
+@derive(std.Json)
 pub struct SavedEntry {
     pub chat_id: str
     pub message_id: str

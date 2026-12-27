@@ -1,0 +1,131 @@
+namespace openteams_blood
+
+@derive(std.Json)
+struct NativeEvent {
+    action: str
+    number: u64 = 0
+    value: str = ""
+    extra: str = ""
+}
+
+fn native_message(e: NativeEvent) -> Option<Msg> {
+    match e.action {
+        "SelectRoom" => .Some(.SelectRoom(e.number))
+        "SetFilter" => .Some(.SetFilter(e.number))
+        "SearchChange" => .Some(.SearchChange(e.value.clone()))
+        "ComposerChange" => .Some(.ComposerChange(e.value.clone()))
+        "ThreadComposerChange" => .Some(.ThreadComposerChange(e.value.clone()))
+        "EditFieldChange" => .Some(.EditFieldChange(e.value.clone()))
+        "ServerSearchChange" => .Some(.ServerSearchChange(e.value.clone()))
+        "SendMessage" => .Some(.SendMessage)
+        "SendThreadReply" => .Some(.SendThreadReply)
+        "OpenThread" => .Some(.OpenThread(e.number))
+        "CloseThread" => .Some(.CloseThread)
+        "React" => .Some(.React(e.number, e.value.clone()))
+        "StartEdit" => .Some(.StartEdit(e.number))
+        "CommitEdit" => .Some(.CommitEdit)
+        "CancelEdit" => .Some(.CancelEdit)
+        "DeleteMsg" => .Some(.DeleteMsg(e.number))
+        "UndoDeleteMsg" => .Some(.UndoDeleteMsg)
+        "RetryFailed" => .Some(.RetryFailed(e.number))
+        "MarkRead" => .Some(.MarkRead(e.number))
+        "MarkUnread" => .Some(.MarkUnread(e.number))
+        "MarkAllRead" => .Some(.MarkAllRead)
+        "TogglePinRoom" => .Some(.TogglePinRoom(e.number))
+        "ToggleMuteRoom" => .Some(.ToggleMuteRoom(e.number))
+        "TogglePinMessage" => .Some(.TogglePinMessage(e.number))
+        "ToggleSaveMessage" => .Some(.ToggleSaveMessage(e.number))
+        "ToggleSavedPanel" => .Some(.ToggleSavedPanel)
+        "ToggleInfoPanel" => .Some(.ToggleInfoPanel)
+        "OpenSearch" => .Some(.OpenSearch)
+        "LookupPerson" => .Some(.LookupPerson(e.value.clone()))
+        "ToggleSearchPanel" => .Some(.ToggleSearchPanel)
+        "OpenNewChat" => .Some(.OpenNewChat)
+        "SetSearchTab" => .Some(.SetSearchTab(e.number))
+        "RunServerSearch" => .Some(.RunServerSearch)
+        "JumpToHit" => .Some(.JumpToHit(e.value.clone(), e.extra.clone()))
+        "StartChatWith" => .Some(.StartChatWith(e.value.clone(), e.extra.clone()))
+        "EscapeKey" => .Some(.EscapeKey)
+        "SignIn" => .Some(.SignIn)
+        "SignOut" => .Some(.SignOut)
+        "RefreshSession" => .Some(.RefreshSession)
+        "ToggleStatusPanel" => .Some(.ToggleStatusPanel)
+        "SetOwnAvailability" => .Some(.SetOwnAvailability(e.value.clone()))
+        "StatusNoteChange" => .Some(.StatusNoteChange(e.value.clone()))
+        "SaveOwnStatusNote" => .Some(.SaveOwnStatusNote)
+        "InsertShortcode" => .Some(.InsertShortcode(e.value.clone()))
+        "CopyMsgLink" => .Some(.CopyMsgLink(e.number))
+        "OpenMsgUrl" => .Some(.OpenMsgUrl(e.value.clone()))
+        "InsertMention" => .Some(.InsertMention(e.value.clone()))
+        "CycleImportance" => .Some(.CycleImportance)
+        "AckUrgent" => .Some(.AckUrgent(e.number))
+        "OpenForward" => .Some(.OpenForward(e.number))
+        "CloseForward" => .Some(.CloseForward)
+        "ForwardNoteChange" => .Some(.ForwardNoteChange(e.value.clone()))
+        "ConfirmForward" => .Some(.ConfirmForward(e.number))
+        "ToggleSchedulePanel" => .Some(.ToggleSchedulePanel)
+        "ScheduleDraftFieldChange" => .Some(.ScheduleDraftFieldChange(e.value.clone()))
+        "CreateScheduledDraft" => .Some(.CreateScheduledDraft(e.number.to_i64()))
+        "DeleteScheduledDraft" => .Some(.DeleteScheduledDraft(e.value.clone()))
+        "ToggleManagePanel" => .Some(.ToggleManagePanel)
+        "RenameFieldChange" => .Some(.RenameFieldChange(e.value.clone()))
+        "ConfirmRenameGroup" => .Some(.ConfirmRenameGroup)
+        "LeaveGroup" => .Some(.LeaveGroup)
+        "DeleteCurrentChat" => .Some(.DeleteCurrentChat)
+        "PickImage" => .Some(.PickImage)
+        "TranslateMsg" => .Some(.TranslateMsg(e.number))
+        "ToggleReminder" => .Some(.ToggleReminder(e.number))
+        "SetWorkLocation" => match e.value {
+            "Office" => .Some(.SetWorkLocation(.Office))
+            "Remote" => .Some(.SetWorkLocation(.Remote))
+            "TimeOff" => .Some(.SetWorkLocation(.TimeOff))
+            _ => .None
+        }
+        "ClearWorkLocation" => .Some(.ClearWorkLocation)
+        "TogglePeoplePanel" => .Some(.TogglePeoplePanel)
+        "ViewPersonProfile" => .Some(.ViewPersonProfile(e.value.clone()))
+        "InviteEmailChange" => .Some(.InviteEmailChange(e.value.clone()))
+        "InviteGuest" => .Some(.InviteGuest)
+        "ToggleMeetingsPanel" => .Some(.ToggleMeetingsPanel)
+        "MeetingSubjectChange" => .Some(.MeetingSubjectChange(e.value.clone()))
+        "CreateMeeting" => .Some(.CreateMeeting)
+        "ToggleTabsPanel" => .Some(.ToggleTabsPanel)
+        "TabAppChange" => .Some(.TabAppChange(e.value.clone()))
+        "AddChatTab" => .Some(.AddChatTab)
+        "DeleteChatTab" => .Some(.DeleteChatTab(e.value.clone()))
+        "CopyText" => .Some(.CopyText(e.value.clone()))
+        "SetThreadReplyTarget" => .Some(.SetThreadReplyTarget(if e.number == 0 { .None } else { .Some(e.number) }))
+        "ToggleSidebar" => .Some(.ToggleSidebar)
+        "ToggleTheme" => .Some(.ToggleTheme)
+        "ToggleSection" => .Some(.ToggleSection(e.number.to_u8()))
+        "ShowConversation" => .Some(.ShowConversation)
+        "FetchComposerPreview" => .Some(.FetchComposerPreview(e.value.clone()))
+        "ClearComposerPreview" => .Some(.ClearComposerPreview)
+        "FetchMsgPreview" => .Some(.FetchMsgPreview(e.number, e.value.clone()))
+        "ToggleGifPanel" => .Some(.ToggleGifPanel)
+        "GifQueryChange" => .Some(.GifQueryChange(e.value.clone()))
+        "RunGifSearch" => .Some(.RunGifSearch)
+        "SendGif" => .Some(.SendGif(e.number))
+        "InsertCustomEmoji" => .Some(.InsertCustomEmoji(e.value.clone()))
+        "ReactCustom" => {
+            let index = try { std.num.parse_u64(e.value)? } catch {
+                std.Malformed { .. } => return .None
+                std.Overflow { .. } => return .None
+            }
+            .Some(.ReactCustom(e.number, index))
+        }
+        "OpenFilePreview" => .Some(.OpenFilePreview(e.value.clone(), e.extra.clone()))
+        "CloseFilePreview" => .Some(.CloseFilePreview)
+        "PickFile" => .Some(.PickFile)
+        _ => .None
+    }
+}
+
+test "desktop actions preserve text and reject unknown actions and work locations" {
+    let event = NativeEvent { action: "ComposerChange", value: "Xin chào 👋\nSecond line" }
+    let decoded = std.json.decode<NativeEvent>(std.json.encode(event))?
+    let .Some(.ComposerChange(text)) = native_message(decoded) else { assert false; return }
+    assert text == event.value
+    assert native_message(NativeEvent { action: "AuthTick" }).is_none()
+    assert native_message(NativeEvent { action: "SetWorkLocation", value: "unknown" }).is_none()
+}

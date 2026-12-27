@@ -1,0 +1,273 @@
+#import "OTUI.h"
+#include <assert.h>
+
+@interface OTConversation (ConversationTest)
+- (BOOL)useGlass;
+- (NSMenu *)emojiMenuForMessage:(NSNumber *)mid;
+@end
+
+@interface TestConversation : OTConversation
+@property BOOL forceSolid;
+@end
+@implementation TestConversation
+- (BOOL)useGlass { return !self.forceSolid && [super useGlass]; }
+@end
+
+static id find(NSView *root, Class type, NSString *text) {
+    if (root.hidden) return nil;
+    if ([root isKindOfClass:type]) {
+        if (!text) return root;
+        if ([root isKindOfClass:NSButton.class] && [[(NSButton *)root title] isEqual:text]) return root;
+        if ([root isKindOfClass:NSTextField.class] && [[(NSTextField *)root stringValue] isEqual:text]) return root;
+    }
+    for (NSView *child in root.subviews) {
+        id result = find(child,type,text);
+        if (result) return result;
+    }
+    return nil;
+}
+
+static NSView *glassGroup(NSView *control) {
+    Class glass = NSClassFromString(@"NSGlassEffectView");
+    for (NSView *parent = control.superview; parent; parent = parent.superview)
+        if ([parent isKindOfClass:glass]) return parent;
+    return nil;
+}
+
+static NSDictionary *message(int n, NSString *body) {
+    return @{@"id":@(n), @"sender":@"Avery", @"initials":@"AV", @"time":@"10:14", @"body":body,
+             @"reactions":@[], @"replies":@[], @"arrival_ms":@1798340400000};
+}
+
+static NSDictionary *model(int room, NSArray *messages) {
+    return @{@"rooms":@[@{@"index":@0,@"initials":@"AB"}], @"selected_room":@0, @"room_id":@(room),
+             @"messages":messages, @"room_title":@"Test", @"room_loaded":@YES, @"composer":@"",
+             @"open_thread_msg_id":@0, @"thread_composer":@"", @"edit_field":@""};
+}
+
+static void render(OTConversation *view, NSDictionary *state) {
+    [view apply:state];
+    [view layoutSubtreeIfNeeded];
+    [view.window displayIfNeeded];
+}
+
+int main(void) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+        [NSApp finishLaunching];
+        NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,900,670)
+            styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+        __block NSString *action;
+        __block unsigned long long target;
+        TestConversation *view = [[TestConversation alloc] initWithEmit:^(NSString *name, unsigned long long mid, NSString *value, NSString *extra) {
+            action = name;
+            target = mid;
+        }];
+        window.contentView = view;
+        NSMutableArray *messages = [NSMutableArray array];
+        for (int i=1; i<=160; i++)
+            [messages addObject:message(i,[NSString stringWithFormat:@"Message %d",i])];
+        render(view,model(1,[messages copy]));
+        NSTableView *table = find(view,NSTableView.class,nil);
+        assert(table.numberOfRows==161);
+        assert(![table viewAtColumn:0 row:1 makeIfNecessary:NO]);
+        NSView *last = [table viewAtColumn:0 row:160 makeIfNecessary:NO];
+        assert(find(last,NSTextField.class,@"Message 160"));
+        [table scrollRowToVisible:1];
+        [view layoutSubtreeIfNeeded];
+        assert(find(table,NSTextField.class,@"Message 1"));
+        [messages addObject:message(161,@"Later")];
+        render(view,model(1,[messages copy]));
+        assert(NSMinY(table.visibleRect)<100);
+        render(view,model(2,@[message(200,@"Temporary room")]));
+        render(view,model(1,[messages copy]));
+        assert(NSMinY(table.visibleRect)<100);
+        [view scrollToLatest];
+        assert(NSMaxY(table.visibleRect)>=NSHeight(table.frame)-2);
+        [table scrollRowToVisible:161];
+        [view layoutSubtreeIfNeeded];
+        [messages addObject:message(162,@"Final")];
+        render(view,model(1,[messages copy]));
+        assert(find(table,NSTextField.class,@"Final"));
+
+        render(view,model(2,@[message(200,@"First")]));
+        NSButton *more = find(table,NSButton.class,@"Message actions");
+        assert(more.menu.delegate);
+        NSMutableDictionary *other = [model(3,@[message(300,@"Other")]) mutableCopy];
+        other[@"reaction_keys"] = @[@{@"key":@"like",@"glyph":@"👍",@"label":@"Like"}];
+        render(view,other);
+        assert(more==find(table,NSButton.class,@"Message actions"));
+        [more.menu.delegate menuNeedsUpdate:more.menu];
+        NSMenuItem *reply = [more.menu itemWithTitle:@"Reply in thread"];
+        [NSApp sendAction:reply.action to:reply.target from:reply];
+        assert([action isEqual:@"OpenThread"] && target==300);
+        NSMenuItem *pin = [more.menu itemWithTitle:@"Pin"];
+        assert(pin);
+        [NSApp sendAction:pin.action to:pin.target from:pin];
+        assert([action isEqual:@"TogglePinMessage"] && target==300);
+
+        NSMenuItem *react = [more.menu itemWithTitle:@"Add reaction"].submenu.itemArray.firstObject;
+        [NSApp sendAction:react.action to:react.target from:react];
+        assert([action isEqual:@"React"] && target==300);
+        CGFloat shortHeight = NSHeight([table rectOfRow:1]);
+        NSString *longBody = [@"More text " stringByPaddingToLength:850 withString:@"wrap here " startingAtIndex:0];
+        render(view,model(3,@[message(300,longBody)]));
+        assert(NSHeight([table rectOfRow:1]) > shortHeight);
+        assert(find(table,NSTextField.class,longBody));
+        NSMutableDictionary *post = [model(3,@[message(300,@"Channel post")]) mutableCopy];
+        post[@"room_channel"] = @YES;
+        render(view,post);
+        assert(find(table,NSButton.class,@"Reply"));
+        assert(!find(table,NSButton.class,@"Reply in thread"));
+
+        NSMutableDictionary *rich = [message(400,@"See the new design") mutableCopy];
+        rich[@"file_attachments"] = @[@{@"name":@"Draft.pdf",@"url":@"https://example.org/draft"}];
+        rich[@"link_preview"] = @{@"title":@"Design",@"url":@"https://example.org/",@"description":@"A long preview."};
+        rich[@"reactions"] = @[@{@"key":@"like",@"count":@2}];
+        NSMutableDictionary *replyWithFile = [message(401,@"Thread response") mutableCopy];
+        replyWithFile[@"file_attachments"] = @[@{@"name":@"Reply.txt",@"url":@"https://example.org/reply"}];
+        rich[@"replies"] = @[replyWithFile];
+        NSMutableDictionary *thread = [model(4,@[rich]) mutableCopy];
+        thread[@"open_thread_msg_id"] = @400;
+        render(view,[thread copy]);
+        assert(find(view,NSTextField.class,@"Thread response"));
+        NSScrollView *replies = [find(view,NSTextField.class,@"Thread response") enclosingScrollView];
+        NSRect chat = table.enclosingScrollView.frame;
+        assert(NSMinX(replies.frame)-NSMaxX(chat)==1);
+        assert(NSMaxX(replies.frame)==NSWidth(view.bounds));
+        assert(NSMinY(replies.frame)<=NSMinY(chat));
+        for (NSString *title in @[@"Send message", @"Send reply"]) {
+            NSButton *sendButton = find(view,NSButton.class,title);
+            NSView *surface = glassGroup(sendButton) ?: sendButton.superview;
+            NSRect frame = [surface convertRect:surface.bounds toView:view];
+            NSRect pane = [title isEqual:@"Send reply"] ? replies.frame : chat;
+            assert(NSMaxX(pane)-NSMaxX(frame)==OTChatMargin && NSWidth(frame)==44);
+            assert(NSHeight(view.bounds)-NSMaxY(frame)==OTChatMargin);
+            assert([[surface valueForKey:glassGroup(sendButton) ? @"cornerRadius" : @"radius"] doubleValue]==22);
+        }
+        assert(find(table,NSButton.class,@"Draft.pdf"));
+        NSButton *quote = find(view,NSButton.class,@"Quote reply");
+        [quote performClick:nil];
+        assert([action isEqual:@"SetThreadReplyTarget"] && target==401);
+        [window setContentSize:NSMakeSize(510,640)];
+        [view layoutSubtreeIfNeeded];
+        assert(find(view,NSTextField.class,@"Thread response"));
+        assert(find(replies,NSButton.class,@"Draft.pdf"));
+        assert(find(replies,NSButton.class,@"Reply.txt"));
+        assert(NSWidth(replies.frame)==NSWidth(view.bounds));
+        assert(!find(view,NSButton.class,@"Send message"));
+        thread[@"thread_composer"] = @"Reply draft";
+        render(view,[thread copy]);
+        NSButton *sendReply = find(view,NSButton.class,@"Send reply");
+        assert(sendReply.enabled && (glassGroup(sendReply)!=nil)==[view useGlass]);
+        [sendReply performClick:nil];
+        assert([action isEqual:@"SendThreadReply"]);
+        thread[@"messages"] = @[message(400,@"New thread")];
+        render(view,[thread copy]);
+        assert(find(view,NSTextField.class,@"No replies yet"));
+        [find(view,NSButton.class,@"Close thread") performClick:nil];
+        assert([action isEqual:@"CloseThread"]);
+        thread[@"open_thread_msg_id"] = @0;
+        render(view,[thread copy]);
+        assert(find(view,NSButton.class,@"Send message") && !find(view,NSButton.class,@"Send reply"));
+        assert(NSWidth(table.enclosingScrollView.frame)==NSWidth(view.bounds));
+        NSMutableDictionary *draft = [model(7,@[message(700,@"Original")]) mutableCopy];
+        draft[@"composer"] = @"First line\nSecond line";
+        render(view,[draft copy]);
+        [view focusComposer];
+        NSTextView *editor = (NSTextView *)window.firstResponder;
+        assert([editor isKindOfClass:NSTextView.class] && [editor.string isEqual:draft[@"composer"]]);
+        editor.selectedRange = NSMakeRange(3,4);
+        NSButton *send = find(view,NSButton.class,@"Send message");
+        assert(send.enabled && find(view,NSButton.class,@"Find in chat"));
+        NSView *group = glassGroup(find(view,NSButton.class,@"Find in chat"));
+        NSView *tray = glassGroup(send);
+        if ([view useGlass]) assert(group && tray && group!=tray && !glassGroup(table));
+        [window setContentSize:NSMakeSize(410,640)];
+        [view layoutSubtreeIfNeeded];
+        assert(!find(view,NSButton.class,@"Meetings"));
+        NSButton *options = find(view,NSButton.class,@"Conversation options");
+        for (NSString *title in @[@"People",@"Meetings",@"Account",@"New chat",@"Saved messages",@"Search Teams",@"Switch appearance"])
+            assert(![options.menu itemWithTitle:title]);
+        NSMenuItem *tabs = [options.menu itemWithTitle:@"Chat tabs"];
+        assert(tabs && [options.menu itemWithTitle:@"Conversation info"]);
+        [NSApp sendAction:tabs.action to:tabs.target from:tabs];
+        assert([action isEqual:@"ToggleTabsPanel"]);
+        assert(find(view,NSButton.class,@"Send message")==send);
+        assert(glassGroup(options)==group && glassGroup(send)==tray);
+
+        for (NSNumber *solid in @[@YES,@NO]) {
+            view.forceSolid = solid.boolValue;
+            [NSWorkspace.sharedWorkspace.notificationCenter
+                postNotificationName:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:NSWorkspace.sharedWorkspace];
+            [view layoutSubtreeIfNeeded];
+            NSButton *currentSend = find(view,NSButton.class,@"Send message");
+            assert(currentSend.enabled && (glassGroup(currentSend)!=nil)==[view useGlass]);
+            assert((glassGroup(find(view,NSButton.class,@"Conversation options"))!=nil)==[view useGlass]);
+            assert(window.firstResponder==editor && NSEqualRanges(editor.selectedRange,NSMakeRange(3,4)));
+            assert([editor.string isEqual:draft[@"composer"]]);
+            NSButton *attach = find(view,NSButton.class,@"Attachments and options");
+            NSMenuItem *file = [attach.menu itemWithTitle:@"Attach file"];
+            assert(file && [attach.menu itemWithTitle:@"Attach image"] && [attach.menu itemWithTitle:@"Schedule a message"]);
+            [NSApp sendAction:file.action to:file.target from:file];
+            assert([action isEqual:@"PickFile"]);
+            action = nil;
+            [currentSend performClick:nil];
+            assert([action isEqual:@"SendMessage"]);
+        }
+        draft[@"editing_msg_id"] = @700;
+        draft[@"edit_field"] = @"Updated";
+        render(view,[draft copy]);
+        assert(!find(view,NSButton.class,@"Send message"));
+        NSButton *save = find(view,NSButton.class,@"Save");
+        assert(save.enabled && (glassGroup(save)!=nil)==[view useGlass]);
+        [save performClick:nil];
+        assert([action isEqual:@"CommitEdit"]);
+        [window setContentSize:NSMakeSize(900,670)];
+        puts("PASS composer focus, selection, compact menu, accessibility changes and editing");
+        render(view,model(5,@[@{@"id":@500,@"deleted":@YES,@"body":@"Removed"}]));
+        assert(find(view,NSTextField.class,@"Removed"));
+        assert(!find(view,NSButton.class,@"Message actions"));
+        NSMutableDictionary *picker = [model(6,@[]) mutableCopy];
+        picker[@"emoji_catalog"] = @[@{@"glyph":@"🔥",@"label":@"Fire"}];
+        picker[@"reaction_keys"] = @[@{@"glyph":@"👍",@"label":@"Like",@"key":@"like"}];
+        picker[@"recent_emojis"] = @[@"party_cat",@"🔥"];
+        picker[@"custom_emoji_notice"] = @"Custom emoji unavailable for this account";
+        picker[@"messages"] = @[message(42,@"Hello")];
+        render(view,[picker copy]);
+        NSButton *actions = find(view,NSButton.class,@"Message actions");
+        [actions.menu.delegate menuNeedsUpdate:actions.menu];
+        assert([[actions.menu itemWithTitle:@"Add reaction"].submenu itemWithTitle:picker[@"custom_emoji_notice"]]);
+        NSMenu *menu = [view emojiMenuForMessage:nil];
+        assert(![menu itemWithTitle:@"party_cat"] && [menu itemWithTitle:@"🔥"]);
+        NSMenuItem *notice = [menu itemWithTitle:picker[@"custom_emoji_notice"]];
+        assert(notice && !notice.enabled && !notice.action);
+        NSMenuItem *fire = [menu itemWithTitle:@"🔥  Fire"];
+        [NSApp sendAction:fire.action to:fire.target from:fire];
+        assert([action isEqual:@"InsertShortcode"]);
+        NSMenuItem *like = [[view emojiMenuForMessage:@42] itemWithTitle:@"👍  Like"];
+        [NSApp sendAction:like.action to:like.target from:like];
+        assert([action isEqual:@"React"] && target==42);
+        picker[@"custom_emojis"] = @[@{@"display_name":@"party_cat"}];
+        picker[@"custom_emoji_notice"] = @"";
+        render(view,[picker copy]);
+        actions = find(view,NSButton.class,@"Message actions");
+        [actions.menu.delegate menuNeedsUpdate:actions.menu];
+        NSMenu *updated = [actions.menu itemWithTitle:@"Add reaction"].submenu;
+        NSMenuItem *cat = [updated itemWithTitle:@":party_cat:"];
+        assert(cat && ![updated itemWithTitle:@"Custom emoji unavailable for this account"]);
+        [NSApp sendAction:cat.action to:cat.target from:cat];
+        assert([action isEqual:@"ReactCustom"] && target==42);
+        puts("PASS restricted picker, standard emoji and reactions, restored custom emoji");
+        render(view,model(6,@[]));
+        assert(find(view,NSTextField.class,@"No messages yet"));
+        NSMutableDictionary *loading = [model(6,@[]) mutableCopy];
+        loading[@"room_loaded"] = @NO;
+        render(view,loading);
+        assert(find(view,NSTextField.class,@"Loading messages…"));
+        render(view,@{@"rooms":@[],@"composer":@"",@"thread_composer":@"",@"edit_field":@""});
+        assert(!find(view,NSTableView.class,nil));
+        puts("PASS conversation scrolling, reuse, menu actions, thread, resize and empty states");
+    }
+}
