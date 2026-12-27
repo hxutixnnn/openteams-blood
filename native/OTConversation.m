@@ -74,6 +74,7 @@ static NSTextField *label(OTChatSurface *parent, NSString *text, NSRect frame, C
     }
     if (field.alignment != NSTextAlignmentNatural) field.alignment = NSTextAlignmentNatural;
     if (field.toolTip) field.toolTip = nil;
+    field.accessibilityLabel = nil;
     if (![field.stringValue isEqual:text]) field.stringValue = text ?: @"";
     NSFont *font = [NSFont systemFontOfSize:size weight:weight];
     if (![field.font isEqual:font]) field.font = font;
@@ -276,7 +277,7 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
                 name:NSViewBoundsDidChangeNotification object:scroll.contentView];
         }
         _composer = [self input:@"Write a message" change:@"ComposerChange" submit:@"SendMessage"];
-        _reply = [self input:@"Write a reply" change:@"ThreadComposerChange" submit:@"SendThreadReply"];
+        _reply = [self input:@"Reply in thread" change:@"ThreadComposerChange" submit:@"SendThreadReply"];
         _edit = [self input:@"Edit message" change:@"EditFieldChange" submit:@"CommitEdit"];
         [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(displayOptionsChanged:)
             name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
@@ -298,12 +299,7 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
 }
 
 - (void)drawRect:(NSRect)dirty {
-    NSColor *canvas = NSColor.underPageBackgroundColor;
-    if (OTUseGlass()) {
-        canvas = [_model[@"dark_mode"] boolValue] ? [NSColor colorWithSRGBRed:.08 green:.15 blue:.22 alpha:1]
-                                                  : [NSColor colorWithSRGBRed:.65 green:.79 blue:.88 alpha:1];
-    }
-    OTDrawPane(self,canvas,0.32);
+    OTDrawPane(self,OTColor(0xFCFCFE,0x19191E),0.93);
     if (_parent) {
         NSRect thread = conversationFrames(self.bounds,YES).thread;
         [NSColor.separatorColor setFill];
@@ -437,7 +433,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     }
     if (![button.toolTip isEqual:title]) button.toolTip = title;
     if (![button.accessibilityLabel isEqual:title]) button.accessibilityLabel = title;
-    NSColor *tint = symbol ? NSColor.secondaryLabelColor : OTAccent();
+    NSColor *tint = symbol ? OTColor(0x585963,0xBCBBC7) : OTAccent();
     if (![button.contentTintColor isEqual:tint]) button.contentTintColor = tint;
     return button;
 }
@@ -573,10 +569,9 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
         [button setAccessibilityLabel:[NSString stringWithFormat:@"%@, %@ total",button.toolTip,entry[@"count"]]];
         x+=w+5;
     }
-    BOOL channel = [_model[@"room_channel"] boolValue];
-    if (channel || [msg[@"replies"] count]) {
+    if ([msg[@"replies"] count]) {
         if (x+105 > width && x>0) { y+=28; x=0; }
-        NSString *title = [msg[@"replies"] count] ? replyCount(msg[@"replies"]) : @"Reply";
+        NSString *title = replyCount(msg[@"replies"]);
         NSButton *button = [self button:card frame:NSMakeRect(12+x,y+5,MIN(width-x,105),24) title:title icon:nil event:action(@"OpenThread",msg[@"id"],nil)];
         button.image = [NSImage imageWithSystemSymbolName:@"arrowshape.turn.up.left" accessibilityDescription:nil];
         button.imagePosition = NSImageLeading;
@@ -586,7 +581,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     return y+(x>0?29:0);
 }
 
-- (CGFloat)message:(NSDictionary *)msg in:(OTChatSurface *)doc width:(CGFloat)roomWidth at:(CGFloat)y thread:(BOOL)thread parent:(BOOL)parent {
+- (CGFloat)message:(NSDictionary *)msg in:(OTChatSurface *)doc width:(CGFloat)roomWidth at:(CGFloat)y thread:(BOOL)thread parent:(BOOL)parent continued:(BOOL)continued {
     NSNumber *mid = msg[@"id"];
     BOOL mine = [msg[@"from_me"] boolValue];
     BOOL channel = [_model[@"room_channel"] boolValue];
@@ -594,44 +589,46 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     BOOL target = thread && !parent && [mid isEqual:_model[@"thread_reply_target_id"]];
     BOOL selected = target || (!thread && ([mid isEqual:_parent[@"id"]] || [mid isEqual:_model[@"editing_msg_id"]]));
     BOOL bubble = !thread && !channel;
-    CGFloat margin = roomWidth < 430 ? OTChatMargin : 16;
+    CGFloat margin = roomWidth < 430 ? OTChatMargin : MIN(28,floor(roomWidth*.04));
+    if (bubble && !continued) y += 12;
     BOOL face = !thread && (!mine || channel) && roomWidth >= 400;
     CGFloat width = roomWidth-margin*2-(face?38:0);
     NSString *stamp = msg[@"time"] ?: @"";
     BOOL sent = mine && bubble && !deleted && ![msg[@"delivery_state"] integerValue];
+    if (mine && channel && !thread && !deleted && ![msg[@"delivery_state"] integerValue])
+        stamp = [stamp stringByAppendingString:[msg[@"read"] boolValue] ? @"  Seen" : @"  Sent"];
     if (sent) stamp = [stamp stringByAppendingString:[msg[@"read"] boolValue] ? @"  ✓✓" : @"  ✓"];
     CGFloat timeWidth = MIN(95,ceil([stamp sizeWithAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:11]}].width)+5);
     BOOL rich = [msg[@"url"] length] || [msg[@"file_attachments"] count] || [msg[@"translated_body"] length] || [msg[@"attachments"] count];
-    CGFloat menuWidth = !thread && !deleted ? 24 : 0;
+    BOOL quickReply = channel && !thread && !deleted && ![msg[@"replies"] count];
+    CGFloat menuWidth = !thread && !deleted ? (quickReply ? 54 : 24) : 0;
     BOOL inlineTime = NO;
     if (bubble) {
         CGFloat natural = ceil([msg[@"body"] sizeWithAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:14]}].width);
         width = MIN(width,MIN(570,floor(roomWidth*.79)));
-        CGFloat padded = natural + 32;
+        CGFloat padded = natural + 28;
         inlineTime = !rich && padded+timeWidth+menuWidth+6 <= width && ![msg[@"body"] containsString:@"\n"];
         if (inlineTime) padded += timeWidth+menuWidth+6;
         CGFloat senderWidth = mine ? 0 : [msg[@"sender"] sizeWithAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:13 weight:NSFontWeightSemibold]}].width;
-        CGFloat minimum = rich ? 390 : MAX(134,MIN(230,ceil(senderWidth)+26));
+        CGFloat headerSpace = mine || continued || inlineTime ? 0 : timeWidth+menuWidth;
+        CGFloat minimum = rich ? 390 : MAX(134,MIN(230,ceil(senderWidth)+26)+headerSpace);
         width = MIN(width,MAX(minimum,padded));
     }
     CGFloat x = bubble && mine ? roomWidth-margin-width : margin+(face?38:0);
     NSColor *accent = OTAccent();
-    NSColor *fill = thread ? nil : NSColor.textBackgroundColor;
-    if (bubble && mine) {
-        BOOL dark = [_model[@"dark_mode"] boolValue];
-        fill = dark ? [NSColor colorWithSRGBRed:.15 green:.31 blue:.44 alpha:1]
-                    : [NSColor colorWithSRGBRed:.855 green:.965 blue:.795 alpha:1];
-    }
+    NSColor *fill = thread && !parent ? nil : OTColor(0xEFF0F5,0x2C2D35);
+    if (bubble && mine) fill = OTColor(0xE7E5FF,0x3D3865);
     if (thread && selected) fill = [accent colorWithAlphaComponent:.12];
-    OTChatSurface *card = surface(doc,NSMakeRect(x,y,width,50),fill,14);
+    OTChatSurface *card = surface(doc,NSMakeRect(x,y,width,50),fill,12);
+    card.accessibilityLabel = continued && !mine ? msg[@"sender"] : nil;
     if (selected || (!thread && NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast))
         card.stroke = selected ? accent : NSColor.labelColor;
     CGFloat inner = width-22;
     CGFloat top = 8;
-    if (!bubble || !mine) {
-        CGFloat reserved = bubble ? 0 : timeWidth+menuWidth+36;
-        label(card,msg[@"sender"],NSMakeRect(10,top,inner-reserved,18),13,NSFontWeightSemibold,
-              bubble ? NSColor.linkColor : NSColor.labelColor);
+    if (!bubble || (!mine && !continued)) {
+        CGFloat reserved = bubble && inlineTime ? 0 : timeWidth+menuWidth+(thread ? 36 : 0);
+        label(card,msg[@"sender"],NSMakeRect(10,top,MAX(1,inner-reserved),18),13,NSFontWeightSemibold,
+              bubble ? OTAvatarColor(msg[@"sender"]) : NSColor.labelColor);
         top += 19;
     }
     if (thread && !deleted && !parent && !channel) {
@@ -651,7 +648,6 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
         NSInteger delivery = [msg[@"delivery_state"] integerValue];
         if (delivery == 1) [tags addObject:@"Sending…"];
         if (delivery == 2) [tags addObject:@"Failed"];
-        if (!delivery && mine && channel && !thread) [tags addObject:[msg[@"read"] boolValue] ? @"Seen" : @"Sent"];
         NSColor *tone = (delivery==2 || importance==2) ? NSColor.systemRedColor : importance ? NSColor.systemOrangeColor : NSColor.secondaryLabelColor;
         if (tags.count) top = paragraph(card,[tags componentsJoinedByString:@"  ·  "],12,top,inner,11,tone)+3;
         if (!thread && delivery == 2) {
@@ -665,15 +661,20 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     }
     CGFloat bodyWidth = inner - (inlineTime ? timeWidth+menuWidth+6 : 0);
     top = paragraph(card,msg[@"body"],10,top,bodyWidth,14,deleted ? NSColor.secondaryLabelColor : NSColor.labelColor);
-    CGFloat metaY = bubble ? (inlineTime ? top-16 : top+2) : 9;
-    if (bubble && !inlineTime) top += 18;
+    BOOL footerTime = bubble && !inlineTime && (mine || continued);
+    BOOL hasFooter = [msg[@"replies"] count] || [msg[@"likes"] integerValue] || [msg[@"reactions"] count];
+    BOOL shareLine = footerTime && hasFooter && !rich && !deleted && inner-timeWidth-menuWidth >= 120;
+    CGFloat metaY = footerTime ? top+(shareLine ? 9 : 2) : inlineTime ? top-16 : 9;
+    if (footerTime && !shareLine) top += 18;
     CGFloat trailing = thread ? 34 : menuWidth;
     NSTextField *time = label(card,stamp,NSMakeRect(width-timeWidth-trailing-8,metaY,timeWidth,16),11,
                                NSFontWeightRegular,NSColor.secondaryLabelColor);
     time.accessibilityLabel = sent ? [NSString stringWithFormat:@"%@, %@",msg[@"time"],[msg[@"read"] boolValue] ? @"Seen" : @"Sent"] : stamp;
+    if (quickReply)
+        [self button:card frame:NSMakeRect(width-58,5,26,24) title:@"Reply" icon:@"arrowshape.turn.up.left" event:action(@"OpenThread",mid,nil)];
     if (menuWidth && card) {
         NSButton *more = [self button:card frame:NSMakeRect(width-29,metaY-4,24,24)
-                               title:@"Message actions" icon:@"chevron.down" event:nil];
+                               title:@"Message actions" icon:@"ellipsis" event:nil];
         more.action = @selector(showMenu:);
         OTMessageMenu *menu = [OTMessageMenu new];
         menu.message = msg;
@@ -688,17 +689,23 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
         }
     }
     if (!deleted) top = [self attachments:msg in:card y:top width:inner];
-    if (!deleted && !thread) top = [self footer:msg in:card y:top width:inner];
+    if (!deleted && !thread) top = [self footer:msg in:card y:top width:shareLine ? inner-timeWidth-menuWidth-6 : inner];
+    if (shareLine) top = MAX(top,metaY+16);
     [card setFrameSize:NSMakeSize(width,top+8)];
-    if (face) avatar(doc,msg[@"initials"],msg[@"sender"],margin,y+top-24,32);
-    return y + top + 8 + (thread ? 3 : 7);
+    if (face && !continued) avatar(doc,msg[@"initials"],msg[@"sender"],margin,y+1,32);
+    return y + top + 8 + (bubble ? 2 : thread ? 3 : 7);
 }
 
 - (CGFloat)divider:(OTChatSurface *)doc text:(NSString *)text y:(CGFloat)y {
     CGFloat w = NSWidth(doc.bounds);
-    CGFloat pill = MIN(w-20,ceil([text sizeWithAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:12 weight:NSFontWeightSemibold]}].width)+24);
-    OTChatSurface *date = surface(doc,NSMakeRect(floor((w-pill)/2),y,pill,24),[NSColor.labelColor colorWithAlphaComponent:.08],12);
-    label(date,text,NSMakeRect(4,4,pill-8,17),12,NSFontWeightSemibold,NSColor.secondaryLabelColor).alignment = NSTextAlignmentCenter;
+    NSFont *font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+    CGFloat span = MIN(w-20,ceil([text sizeWithAttributes:@{NSFontAttributeName:font}].width)+24);
+    CGFloat rule = floor((w-span)/2)-24;
+    if (rule>0) {
+        surface(doc,NSMakeRect(24,y+11,rule,2),NSColor.separatorColor,0);
+        surface(doc,NSMakeRect(w-24-rule,y+11,rule,2),NSColor.separatorColor,0);
+    }
+    label(doc,text,NSMakeRect(0,y+4,w,17),12,NSFontWeightMedium,NSColor.secondaryLabelColor).alignment = NSTextAlignmentCenter;
     return y+35;
 }
 
@@ -732,7 +739,9 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
         if (view) [self divider:view text:item y:y];
         y += 35;
     } else {
-        y = [self message:item in:view width:width at:y thread:thread parent:thread && row==0];
+        BOOL continued = !thread && ![_model[@"room_channel"] boolValue] && [item[@"continues_sender"] boolValue] && row>0 &&
+                         [table.rows[row-1] isKindOfClass:NSDictionary.class];
+        y = [self message:item in:view width:width at:y thread:thread parent:thread && row==0 continued:continued];
         if (thread && row==0) y+=4;
     }
     return y + (row+1 == (NSInteger)table.rows.count ? 4 : 0);
@@ -803,7 +812,8 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
         table.rows = rows;
         NSMutableArray *heights = [NSMutableArray arrayWithCapacity:rows.count];
         for (NSUInteger i=0; i<rows.count; i++) {
-            BOOL unchanged = sameGeometry && [previousRows[i] isEqual:rows[i]];
+            BOOL unchanged = sameGeometry && [previousRows[i] isEqual:rows[i]] &&
+                             (!i || [previousRows[i-1] isKindOfClass:NSDictionary.class] == [rows[i-1] isKindOfClass:NSDictionary.class]);
             [heights addObject:unchanged ? table.heights[i] : @([self layoutRow:i table:table view:nil])];
         }
         if (sameGeometry && [table.heights isEqual:heights]) {
@@ -995,7 +1005,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     if (pinned) [details addObject:@"Pinned"];
     if (muted) [details addObject:@"Muted"];
     if (!channel && [_model[@"room_presence"] length]) [details addObject:_model[@"room_presence"]];
-    if ([_model[@"room_topic"] length]) [details addObject:_model[@"room_topic"]];
+    if ([_model[@"room_topic"] length] && ![_model[@"room_topic"] isEqual:_model[@"room_title"]]) [details addObject:_model[@"room_topic"]];
     if (!details.count) [details addObject:channel ? @"Posts" : @"Chat"];
     NSString *subtitle = [details componentsJoinedByString:@"  ·  "];
     NSFont *font = [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
@@ -1005,7 +1015,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     OTChatSurface *title = [self controlGroup:NSMakeRect(left,8,titleWidth,44) radius:OTActionRadius interactive:NO];
     avatar(title,channel ? @"#" : _room[@"initials"],_model[@"room_title"],5,5,34);
     label(title,_model[@"room_title"],NSMakeRect(45,4,titleWidth-56,18),14,NSFontWeightSemibold,NSColor.labelColor);
-    label(title,subtitle,NSMakeRect(45,22,titleWidth-56,16),11,NSFontWeightRegular,NSColor.secondaryLabelColor);
+    label(title,subtitle,NSMakeRect(45,22,titleWidth-56,16),11,NSFontWeightRegular,OTColor(0x585963,0xBCBBC7));
     NSButton *info = [self button:title frame:NSMakeRect(0,0,titleWidth,44) title:@"" icon:nil event:action(@"ToggleInfoPanel",nil,nil)];
     info.accessibilityLabel = info.toolTip = @"Conversation info";
     CGFloat y = 59;
@@ -1056,12 +1066,20 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
 - (CGFloat)contextFor:(OTChatInput *)input x:(CGFloat)x y:(CGFloat)y width:(CGFloat)w {
     if (input == _reply) {
         if ([_model[@"room_channel"] boolValue]) return y;
-        NSDictionary *target = findBy(_parent[@"replies"],@"id",_model[@"thread_reply_target_id"]);
-        NSDictionary *quote = target ?: [_parent[@"replies"] lastObject] ?: _parent;
-        label(_chrome,[NSString stringWithFormat:@"Quoting %@",quote[@"sender"]],NSMakeRect(x,y-23,w-32,18),12,NSFontWeightMedium,NSColor.secondaryLabelColor);
-        if (target)
-            [self button:_chrome frame:NSMakeRect(x+w-26,y-27,25,24) title:@"Clear reply target" icon:@"xmark.circle" event:action(@"SetThreadReplyTarget",@0,nil)];
-        return y-30;
+        BOOL picked = [_model[@"thread_reply_target_id"] unsignedLongLongValue] != 0;
+        NSDictionary *quote = findBy(_parent[@"replies"],@"id",_model[@"quoted_reply_id"]);
+        if (!quote && !picked) quote = _parent;
+        NSString *name = [quote[@"from_me"] boolValue] ? @"yourself" : quote[@"sender"];
+        NSString *title = quote ? [NSString stringWithFormat:@"Replying to %@",name] : @"Reply unavailable";
+        NSString *excerpt = [quote[@"body"] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+        if (!excerpt.length) excerpt = quote ? @"Attachment" : @"Clear the selection or choose another reply.";
+        surface(_chrome,NSMakeRect(x+4,y-44,4,36),OTAccent(),2);
+        CGFloat textWidth = w-(picked ? 45 : 16);
+        label(_chrome,title,NSMakeRect(x+12,y-45,textWidth,17),12,NSFontWeightSemibold,OTAccent());
+        label(_chrome,excerpt,NSMakeRect(x+12,y-27,textWidth,17),12,NSFontWeightRegular,NSColor.secondaryLabelColor).toolTip = excerpt;
+        if (picked)
+            [self button:_chrome frame:NSMakeRect(x+w-28,y-39,28,28) title:@"Clear reply target" icon:@"xmark.circle" event:action(@"SetThreadReplyTarget",@0,nil)];
+        return y-51;
     }
     if (input == _edit) {
         label(_chrome,@"Editing message",NSMakeRect(x,y-23,w-88,18),12,NSFontWeightSemibold,OTAccent());
@@ -1204,10 +1222,9 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     if (_parent) {
         CGFloat x = NSMinX(frames.thread), threadWidth = NSWidth(frames.thread);
         CGFloat left = threadOnly && _sidebarHidden ? 132 : x+10;
-        CGFloat w = MIN(230,width-left-62);
-        OTChatSurface *heading = [self controlGroup:NSMakeRect(left,8,w,44) radius:OTActionRadius interactive:NO];
-        label(heading,@"Thread",NSMakeRect(16,4,w-32,18),14,NSFontWeightSemibold,NSColor.labelColor);
-        label(heading,_model[@"room_title"],NSMakeRect(16,22,w-32,16),11,NSFontWeightRegular,NSColor.secondaryLabelColor);
+        CGFloat w = width-left-72;
+        label(_chrome,@"Thread",NSMakeRect(left+8,10,w,21),16,NSFontWeightSemibold,NSColor.labelColor);
+        label(_chrome,_model[@"room_title"],NSMakeRect(left+8,31,w,17),12,NSFontWeightRegular,NSColor.secondaryLabelColor);
         OTChatSurface *close = [self controlGroup:NSMakeRect(width-50,10,40,40) radius:20 interactive:YES];
         [self button:close frame:NSMakeRect(2,2,36,36) title:@"Close thread" icon:@"xmark" event:action(@"CloseThread",nil,nil)];
         CGFloat bottom = [self compose:_reply x:x width:threadWidth];

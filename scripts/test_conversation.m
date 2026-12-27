@@ -65,6 +65,24 @@ int main(void) {
             target = mid;
         }];
         window.contentView = view;
+        NSMutableDictionary *second = [message(2,@"A follow-up") mutableCopy];
+        second[@"continues_sender"] = @YES;
+        render(view,model(7,@[message(1,@"Hello"),[second copy]]));
+        NSTableView *groupTable = find(view,NSTableView.class,nil);
+        NSView *followUp = [groupTable viewAtColumn:0 row:2 makeIfNecessary:YES];
+        assert(find(followUp,NSTextField.class,@"A follow-up"));
+        assert(!find(followUp,NSTextField.class,@"Avery"));
+        assert(find(followUp,NSButton.class,@"Message actions"));
+        CGFloat grouped = NSHeight([groupTable rectOfRow:2]);
+        second[@"continues_sender"] = @NO;
+        render(view,model(7,@[message(1,@"Hello"),[second copy]]));
+        assert(find([groupTable viewAtColumn:0 row:2 makeIfNecessary:YES],NSTextField.class,@"Avery"));
+        assert(NSHeight([groupTable rectOfRow:2])>grouped);
+        second[@"continues_sender"] = @YES;
+        second[@"arrival_ms"] = @1798426800000;
+        render(view,model(7,@[message(1,@"Hello"),[second copy]]));
+        assert(find([groupTable viewAtColumn:0 row:3 makeIfNecessary:YES],NSTextField.class,@"Avery"));
+        puts("PASS nearby chat groups, sender changes and day boundaries");
         NSMutableArray *messages = [NSMutableArray array];
         for (int i=1; i<=160; i++)
             [messages addObject:message(i,[NSString stringWithFormat:@"Message %d",i])];
@@ -118,7 +136,8 @@ int main(void) {
         NSMutableDictionary *post = [model(3,@[message(300,@"Channel post")]) mutableCopy];
         post[@"room_channel"] = @YES;
         render(view,post);
-        assert(find(table,NSButton.class,@"Reply"));
+        [find(table,NSButton.class,@"Reply") performClick:nil];
+        assert([action isEqual:@"OpenThread"] && target==300);
         assert(!find(table,NSButton.class,@"Reply in thread"));
 
         NSMutableDictionary *rich = [message(400,@"See the new design") mutableCopy];
@@ -130,9 +149,17 @@ int main(void) {
         rich[@"replies"] = @[replyWithFile];
         NSMutableDictionary *thread = [model(4,@[rich]) mutableCopy];
         thread[@"open_thread_msg_id"] = @400;
+        thread[@"thread_reply_target_id"] = @401;
         render(view,[thread copy]);
-        assert(find(view,NSTextField.class,@"Thread response"));
-        NSScrollView *replies = [find(view,NSTextField.class,@"Thread response") enclosingScrollView];
+        assert(find(view,NSTextField.class,@"Reply unavailable"));
+        [find(view,NSButton.class,@"Clear reply target") performClick:nil];
+        assert([action isEqual:@"SetThreadReplyTarget"] && target==0);
+        thread[@"thread_reply_target_id"] = @0;
+        thread[@"quoted_reply_id"] = @401;
+        render(view,[thread copy]);
+        assert(find(view,NSTextField.class,@"Replying to Avery"));
+        NSScrollView *replies = [find(view,NSButton.class,@"Reply.txt") enclosingScrollView];
+        assert(find(replies,NSTextField.class,@"Thread response"));
         NSRect chat = table.enclosingScrollView.frame;
         assert(NSMinX(replies.frame)-NSMaxX(chat)==1);
         assert(NSMaxX(replies.frame)==NSWidth(view.bounds));

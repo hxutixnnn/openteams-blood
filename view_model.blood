@@ -42,6 +42,7 @@ struct LinkCard {
 
 @derive(std.Json)
 struct MessageRow {
+    continues_sender: bool = false
     id: u64
     sender: str
     initials: str
@@ -103,6 +104,13 @@ priv fn link_card(value: Option<preview.Preview>) -> LinkCard {
     let .Some(p) = value else { return LinkCard {} }
     if !p.enabled { return LinkCard {} }
     LinkCard { title: p.title.clone(), description: p.description.clone(), url: p.url.clone() }
+}
+
+priv fn continues_sender(previous: teams.Message, current: teams.Message) -> bool {
+    if previous.deleted || current.deleted || previous.from_me != current.from_me { return false }
+    if previous.arrival_ms <= 0 || current.arrival_ms < previous.arrival_ms { return false }
+    if current.arrival_ms - previous.arrival_ms > 300_000 { return false }
+    current.from_me || (!current.sender_id.is_empty() && current.sender_id == previous.sender_id && current.sender == previous.sender)
 }
 
 priv fn message_row(m: teams.Message, read_through: i64) -> MessageRow {
@@ -231,6 +239,7 @@ struct DesktopView {
     editing_msg_id: u64
     open_thread_msg_id: u64
     thread_reply_target_id: u64
+    quoted_reply_id: u64 = 0
     composer_importance: u8
     composer_preview: LinkCard
     composer_url: str
@@ -306,7 +315,17 @@ priv fn populate_rooms(mut model: DesktopView, s: State) {
     model.room_loaded = room.messages_loaded
     model.show_undo = current_message(s, s.deleted_undo_chat, s.deleted_undo_remote).is_some()
     model.messages = Vec.with_capacity<MessageRow>(room.messages.len())
-    for m in room.messages { model.messages.push(message_row(m, room.read_by_peer_ms)) }
+    for i in 0..room.messages.len() {
+        let message = room.messages[i]
+        if !model.room_channel && message.id == model.open_thread_msg_id {
+            if quote_index(message.replies, s.thread_reply_target_id) is .Some(k) {
+                model.quoted_reply_id = message.replies[k].id
+            }
+        }
+        let row = message_row(message, room.read_by_peer_ms)
+        row.continues_sender = !model.room_channel && i > 0 && continues_sender(room.messages[i - 1], message)
+        model.messages.push(move row)
+    }
 }
 
 fn view_json(s: State) -> str {
@@ -546,6 +565,20 @@ test "thread drafts and message jumps follow their room and parent" {
     resolve_jump(mut s)
     assert s.jump_id == 8 && s.open_thread_msg_id == .Some(7)
     assert s.thread_composer.value == "draft" && s.reply_drafts.is_empty()
+    s.rooms[0].messages[0].replies.push(teams.Reply {
+        id: 9, sender: "Me", initials: "M", time: "10:16", body: "Pending", from_me: true
+    })
+    let preview = std.json.decode<DesktopView>(view_json(s))?
+    assert preview.quoted_reply_id == 8
+    s.thread_reply_target_id = .Some(9)
+    let unavailable = std.json.decode<DesktopView>(view_json(s))?
+    assert unavailable.quoted_reply_id == 0 && unavailable.thread_reply_target_id == 9
+    s.rooms[0].messages[0].replies[1].remote_id = "confirmed"
+    let confirmed = std.json.decode<DesktopView>(view_json(s))?
+    assert confirmed.quoted_reply_id == 9
+    s.thread_reply_target_id = .Some(8)
+    let selected = std.json.decode<DesktopView>(view_json(s))?
+    assert selected.quoted_reply_id == 8
     switch_thread(mut s, .None)
     s.jump_ref = "parent"
     resolve_jump(mut s)
@@ -560,4 +593,30 @@ test "thread drafts and message jumps follow their room and parent" {
     assert s.open_thread_msg_id == .Some(25) && s.thread_composer.value == "draft"
     replace_history(mut s, 0, Vec.new<teams.Message>())
     assert s.open_thread_msg_id.is_none() && s.reply_drafts.len() == 1
+}
+
+test "only nearby messages from the same known author continue a chat group" {
+    let state = empty_state()
+    let messages = Vec.new<teams.Message>()
+    let authors = ["a", "a", "b", "b", "b", "b", "b", "", "", "", ""]
+    let times = [1i64, 300001, 300002, 600003, 600002, 600004, 600005, 600006, 600007, 600008, 600009]
+    for i in 0..authors.len() {
+        messages.push(teams.Message {
+            id: i + 1, sender: "Same name", sender_id: authors[i].clone(), initials: "SN", time: "10:15"
+            arrival_ms: times[i], body: "Hello", from_me: i >= 9, deleted: i == 5
+            likes: 0, liked_by_me: false, replies: Vec.new<teams.Reply>()
+        })
+    }
+    state.rooms.push(teams.Room {
+        id: 1, title: "Review", initials: "R", topic: "", kind: .Direct, avatar_rgb: 0
+        unread: 0, messages: move messages
+    })
+    let chat = std.json.decode<DesktopView>(view_json(state))?
+    assert chat.messages.len() == authors.len()
+    for i in 0..chat.messages.len() {
+        assert chat.messages[i].continues_sender == (i == 1 || i == 10)
+    }
+    state.rooms[0].kind = .Channel
+    let channel = std.json.decode<DesktopView>(view_json(state))?
+    for post in channel.messages { assert !post.continues_sender }
 }

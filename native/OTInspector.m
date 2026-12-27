@@ -18,6 +18,54 @@
 @implementation OTInspectorButton
 @end
 
+@interface OTMessageResult : OTInspectorButton
+@property(weak) NSView *previousResult;
+@property(weak) OTMessageResult *nextResult;
+@end
+
+@implementation OTMessageResult
+- (BOOL)acceptsFirstResponder { return YES; }
+- (void)keyDown:(NSEvent *)event {
+    if ([event.charactersIgnoringModifiers isEqual:@"\r"]) {
+        [self performClick:nil];
+        return;
+    }
+    if (event.keyCode == 125 || event.keyCode == 126) {
+        NSView *next = event.keyCode == 125 ? _nextResult : _previousResult;
+        if (next) {
+            [self.window makeFirstResponder:next];
+            [next scrollRectToVisible:next.bounds];
+            return;
+        }
+    }
+    [super keyDown:event];
+}
+@end
+
+static NSAttributedString *OTResultPreview(NSString *preview, NSString *query, CGFloat width) {
+    NSDictionary *base = @{NSFontAttributeName:[NSFont systemFontOfSize:13], NSForegroundColorAttributeName:NSColor.secondaryLabelColor};
+    NSRange match = query.length ? [preview rangeOfString:query options:NSCaseInsensitiveSearch|NSDiacriticInsensitiveSearch] : NSMakeRange(NSNotFound,0);
+    if (match.location == NSNotFound) return [[NSAttributedString alloc] initWithString:preview attributes:base];
+
+    // Leave space for the matched word and the trailing symbol even in a narrow sidebar.
+    if ([[preview substringToIndex:NSMaxRange(match)] sizeWithAttributes:base].width > width-48 && match.location) {
+        NSUInteger start = match.location;
+        while (start > 0) {
+            NSRange cluster = [preview rangeOfComposedCharacterSequenceAtIndex:start-1];
+            NSString *prefix = [preview substringWithRange:NSMakeRange(cluster.location,match.location-cluster.location)];
+            if ([prefix sizeWithAttributes:base].width > width*.28) break;
+            start = cluster.location;
+        }
+        NSRange space = [preview rangeOfCharacterFromSet:NSCharacterSet.whitespaceCharacterSet options:0 range:NSMakeRange(start,match.location-start)];
+        if (space.location != NSNotFound) start = NSMaxRange(space);
+        preview = [@"… " stringByAppendingString:[preview substringFromIndex:start]];
+        match.location = match.location-start+2;
+    }
+    NSMutableAttributedString *line = [[NSMutableAttributedString alloc] initWithString:preview attributes:base];
+    [line addAttributes:@{NSForegroundColorAttributeName:OTAccent(),NSFontAttributeName:[NSFont systemFontOfSize:13 weight:NSFontWeightBold]} range:match];
+    return line;
+}
+
 static NSString *OTJoined(NSArray<NSString *> *parts) {
     NSMutableArray *visible = [NSMutableArray array];
     for (NSString *part in parts) if (part.length) [visible addObject:part];
@@ -299,6 +347,13 @@ static const CGFloat OTInset = 16;
         [self closePanel:nil];
         return YES;
     }
+    if (command == @selector(moveDown:)) {
+        for (NSView *row in _body.subviews) {
+            if (![row isKindOfClass:OTMessageResult.class]) continue;
+            [row scrollRectToVisible:row.bounds];
+            return [self.window makeFirstResponder:row];
+        }
+    }
     if (command == @selector(insertNewline:) && _returnEvent.length) {
         _lastText = nil;
         if ([_returnEvent isEqual:@"SelectRoom"]) {
@@ -328,15 +383,45 @@ static const CGFloat OTInset = 16;
 
 - (void)messages:(NSArray *)items saved:(BOOL)saved {
     if (saved && !items.count && ![_state[@"loading"] boolValue]) [self detail:@"No saved messages yet."];
+    NSString *query = saved ? @"" : [_state[@"server_search"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    OTMessageResult *previous = nil;
     for (NSDictionary *item in items) {
-        [self separator];
-        [self title:OTJoined(@[item[@"title"] ?: @"", item[@"sender"] ?: @""])];
-        [self detail:item[@"preview"]];
+        NSString *heading = OTJoined(@[item[@"title"] ?: @"", item[@"sender"] ?: @""]);
+        NSString *preview = [item[@"preview"] stringByReplacingOccurrencesOfString:@"\n" withString:@" "] ?: @"";
         NSString *identifier = item[saved ? @"message_id" : @"id"];
-        OTInspectorButton *jump = [self button:identifier.length ? @"Go to message" : @"Open conversation"
-                                         event:@"JumpToHit" value:item[saved ? @"chat_id" : @"chat"]];
+        NSString *action = identifier.length ? @"Go to message" : @"Open conversation";
+        OTMessageResult *jump = [[OTMessageResult alloc] initWithFrame:NSMakeRect(OTInset,_y,_bodyWidth,64)];
+        jump.previousResult = previous ?: (saved ? nil : _field);
+        previous.nextResult = jump;
+        previous = jump;
+        jump.event = @"JumpToHit";
+        jump.value = item[saved ? @"chat_id" : @"chat"] ?: @"";
         jump.extra = identifier ?: @"";
-        [self buttons:@[jump]];
+        jump.target = self;
+        jump.action = @selector(performButton:);
+        jump.bordered = NO;
+        jump.alignment = NSTextAlignmentLeft;
+        jump.imagePosition = NSImageTrailing;
+        jump.image = [NSImage imageWithSystemSymbolName:identifier.length ? @"arrow.turn.down.right" : @"chevron.right" accessibilityDescription:nil];
+        jump.contentTintColor = OTAccent();
+        jump.accessibilityLabel = action;
+        jump.accessibilityValue = OTJoined(@[heading,preview]);
+        jump.toolTip = OTJoined(@[action,heading,preview]);
+        NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
+        style.lineBreakMode = NSLineBreakByTruncatingTail;
+        style.paragraphSpacing = 4;
+        NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:heading.length ? heading : action
+            attributes:@{NSFontAttributeName:[NSFont systemFontOfSize:13 weight:NSFontWeightSemibold],NSForegroundColorAttributeName:NSColor.labelColor}];
+        [text appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n"]];
+        [text appendAttributedString:OTResultPreview(preview,query,_bodyWidth)];
+        [text addAttribute:NSParagraphStyleAttributeName value:style range:NSMakeRange(0,text.length)];
+        jump.attributedTitle = text;
+        [_body addSubview:jump];
+        _y += 64;
+        NSBox *line = [[NSBox alloc] initWithFrame:NSMakeRect(OTInset,_y,_bodyWidth,1)];
+        line.boxType = NSBoxSeparator;
+        [_body addSubview:line];
+        _y++;
     }
 }
 
@@ -344,7 +429,7 @@ static const CGFloat OTInset = 16;
 - (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
     OTRoomCell *cell = [table makeViewWithIdentifier:@"result" owner:self];
     if (!cell) {
-        cell = [[OTRoomCell alloc] initWithFrame:NSMakeRect(0,0,_bodyWidth,70)];
+        cell = [[OTRoomCell alloc] initWithFrame:NSMakeRect(0,0,_bodyWidth,OTRoomHeight)];
         cell.identifier = @"result";
     }
     [cell configure:_matches[row]];
@@ -386,10 +471,10 @@ static const CGFloat OTInset = 16;
         }
         _matches = matches;
         if (matches.count) {
-            NSTableView *list = [[NSTableView alloc] initWithFrame:NSMakeRect(0,_y,_bodyWidth+2*OTInset,70*matches.count)];
+            NSTableView *list = [[NSTableView alloc] initWithFrame:NSMakeRect(0,_y,_bodyWidth+2*OTInset,OTRoomHeight*matches.count)];
             list.headerView = nil;
             list.style = NSTableViewStylePlain;
-            list.rowHeight = 70;
+            list.rowHeight = OTRoomHeight;
             list.intercellSpacing = NSZeroSize;
             list.backgroundColor = NSColor.clearColor;
             list.accessibilityLabel = @"Matching chats";
@@ -402,7 +487,7 @@ static const CGFloat OTInset = 16;
             list.dataSource = self;
             [_body addSubview:list];
             [list reloadData];
-            _y += 70*matches.count;
+            _y += OTRoomHeight*matches.count;
         } else {
             [self title:@"No matching chats"];
             [self buttons:@[[self button:@"Clear filters" event:@"ServerSearchChange"]]];

@@ -37,7 +37,7 @@ static const CGFloat OTMinimumConversation = 360;
 #endif
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
     if (@available(macOS 27.0, *)) {
-        _control.role = enabled ? NSSegmentedControlRoleTabs : NSSegmentedControlRoleValueSelection;
+        _control.role = NSSegmentedControlRoleValueSelection;
         ((NSGlassEffectView *)_glass).effectIsInteractive = OTMotionEnabled();
     }
 #endif
@@ -476,8 +476,11 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
 - (CGFloat)splitView:(NSSplitView *)sv constrainMaxCoordinate:(CGFloat)x ofSubviewAt:(NSInteger)i {
     return MIN(400,NSWidth(sv.bounds)-sv.dividerThickness-OTMinimumConversation-(_inspector.hidden ? 0 : OTInspectorWidth));
 }
+- (BOOL)splitView:(NSSplitView *)sv shouldAdjustSizeOfSubview:(NSView *)view {
+    return view != _sidebar || !_detail.superview;
+}
 - (void)splitViewDidResizeSubviews:(NSNotification *)notification {
-    if (!_applying && _detail.superview && _sidebar.superview && !self.compact && NSWidth(_sidebar.frame)>=OTMinimumSidebar) _sidebarWidth = NSWidth(_sidebar.frame);
+    if (_model && !_applying && _detail.superview && _sidebar.superview && !self.compact && NSWidth(_sidebar.frame)>=OTMinimumSidebar) _sidebarWidth = NSWidth(_sidebar.frame);
     [self layoutDetail];
 }
 - (void)windowDidResize:(NSNotification *)notification { [self arrange]; }
@@ -516,11 +519,11 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
         [_split addSubview:_sidebar positioned:NSWindowBelow relativeTo:_detail];
         [_split setHoldingPriority:NSLayoutPriorityDefaultHigh forSubviewAtIndex:0];
     } else if (!rail && _sidebar.superview) [_sidebar removeFromSuperview];
+    [_split adjustSubviews];
     if (rail) {
         CGFloat desired = MAX(OTMinimumSidebar,MIN(_sidebarWidth,[self splitView:_split constrainMaxCoordinate:NSWidth(_split.bounds) ofSubviewAt:0]));
         if (fabs(NSWidth(_sidebar.frame)-desired) > 0.5) [_split setPosition:desired ofDividerAtIndex:0];
     }
-    [_split adjustSubviews];
     [self layoutDetail];
     if (wasList && _shown) OTTransition(_detail,28,NO);
     else if (rail && !hadSidebar && _shown) OTTransition(_sidebar,-16,NO);
@@ -547,7 +550,6 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     }
     NSDictionary *previous = _model;
     BOOL wasWelcome = !_welcome.hidden;
-    BOOL userChat = _pendingNavigation || _returning;
     BOOL returning = _returning;
     _returning = NO;
     NSString *previousPanel = _model[@"panel"] ?: @"";
@@ -608,8 +610,6 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     [_conversation apply:model];
     [_inspector apply:left ? @{} : model];
     if (previous) {
-        BOOL newChat = [previous[@"room_id"] unsignedLongLongValue] != [model[@"room_id"] unsignedLongLongValue];
-        BOOL thread = [model[@"open_thread_msg_id"] unsignedLongLongValue] != [previous[@"open_thread_msg_id"] unsignedLongLongValue];
         if (welcome != wasWelcome) {
             OTTransition(welcome ? _welcome : _conversation,12,NO);
         } else if (![previousPanel isEqual:newPanel]) {
@@ -617,16 +617,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
             else if (newPanel.length) OTTransition(_inspector,returning ? -24 : 24,NO);
             else if (OTInSidebar(previousPanel)) {
                 if (_sidebar.superview) OTTransition(_sidebar,-14,NO);
-                if (newChat && userChat) OTTransition(_conversation,14,NO);
-            } else if (!_sidebar.listOnly) OTTransition(_conversation,-14,NO);
-        } else if (newChat && userChat) {
-            OTTransition(_conversation,returning ? -14 : 14,NO);
-        } else if (thread && !newChat) {
-            OTTransition(_conversation,[model[@"open_thread_msg_id"] unsignedLongLongValue] ? 20 : -16,NO);
-        } else if ([newPanel isEqual:@"search"] && [previous[@"search_tab"] integerValue] != [model[@"search_tab"] integerValue]) {
-            OTTransition(_sidebar.page,8,NO);
-        } else if ([model[@"editing_msg_id"] unsignedLongLongValue] != [previous[@"editing_msg_id"] unsignedLongLongValue]) {
-            OTTransition(_conversation,0,NO);
+            }
         }
         if (!_banner.hidden && ![model[@"status_banner"] isEqual:previous[@"status_banner"]]) OTTransition(_banner,0,NO);
     }

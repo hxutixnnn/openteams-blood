@@ -17,7 +17,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/chat-dark.png">
-  <img src="docs/images/chat-light.png" width="100%" alt="OpenTeams Blood with Saved Messages in the sidebar and a sample design review conversation open beside it.">
+  <img src="docs/images/chat-light.png" width="100%" alt="OpenTeams Blood showing pinned chats, unread messages and a sample design review conversation.">
 </picture>
 
 ## Keep your place in a conversation
@@ -34,14 +34,14 @@ Check **Saved Messages** without closing the chat you’re writing in. If you ju
 Use an Apple silicon Mac running macOS 15 or later. Install the Xcode Command Line Tools and [Blood](https://github.com/anomalyco/blood#get-started). The build below was tested with Blood `0.0.23`.
 
 ```sh
-git clone --branch feat/appkit-client https://github.com/hxutixnnn/openteams-blood.git
+git clone https://github.com/hxutixnnn/openteams-blood.git
 cd openteams-blood
 export PATH="$HOME/.blood/bin:$PATH"
 blood build openteams_blood.main --release -o ./openteams-blood
 scripts/build_app_bundle.sh --skip-build --sign-identity -
 ```
 
-This builds a locally signed app in `build/` and leaves `/Applications` untouched. The clone command selects the AppKit branch from [PR #2](https://github.com/hxutixnnn/openteams-blood/pull/2). Once that change lands on `main`, omit `--branch feat/appkit-client` to build the default branch.
+This builds a locally signed app in `build/` and leaves `/Applications` untouched.
 
 To inspect the sign-in screen without resuming a saved session, run the following command.
 

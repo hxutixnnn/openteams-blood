@@ -7,13 +7,15 @@
     return self.selected ? NSBackgroundStyleEmphasized : NSBackgroundStyleNormal;
 }
 - (void)drawSelectionInRect:(NSRect)dirtyRect {
-    [OTAccent() setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,0,1) xRadius:12 yRadius:12] fill];
+    [OTColor(0x564BC4,0x5148A2) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,9,1) xRadius:12 yRadius:12] fill];
 }
 @end
 
 @interface OTRoomCell ()
 @property NSView *disc;
+@property NSImageView *presence;
+@property NSColor *identity;
 @property NSTextField *avatar, *name, *detail, *badge, *time;
 @property BOOL unread, draft;
 @end
@@ -29,13 +31,16 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 @implementation OTRoomCell
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
-        _avatar = line(16, NSFontWeightSemibold);
+        _avatar = line(14, NSFontWeightSemibold);
         _avatar.alignment = NSTextAlignmentCenter;
-        _avatar.textColor = NSColor.whiteColor;
+        _presence = [NSImageView new];
+        _presence.wantsLayer = YES;
+        _presence.layer.cornerRadius = 7;
+        _presence.imageScaling = NSImageScaleProportionallyUpOrDown;
         _disc = [NSView new];
         _disc.wantsLayer = YES;
         [_disc addSubview:_avatar];
-        _disc.layer.cornerRadius = 23;
+        _disc.layer.cornerRadius = 20;
         _disc.layer.masksToBounds = YES;
         _name = line(14, NSFontWeightSemibold);
         _detail = line(13, NSFontWeightRegular);
@@ -46,24 +51,51 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
         _badge.layer.masksToBounds = YES;
         _time = line(11,NSFontWeightRegular);
         _time.alignment = NSTextAlignmentRight;
-        for (NSView *field in @[_disc,_name,_detail,_badge,_time]) [self addSubview:field];
+        for (NSView *field in @[_disc,_presence,_name,_detail,_badge,_time]) [self addSubview:field];
     }
     return self;
 }
 - (void)setBackgroundStyle:(NSBackgroundStyle)style {
     [super setBackgroundStyle:style];
     BOOL selected = style == NSBackgroundStyleEmphasized;
+    _avatar.textColor = _identity;
+    [self updateLayerColors:selected];
     _name.textColor = selected ? NSColor.whiteColor : NSColor.labelColor;
     _time.textColor = selected ? NSColor.whiteColor : NSColor.secondaryLabelColor;
     _detail.textColor = selected ? NSColor.whiteColor : _draft ? NSColor.systemRedColor : NSColor.secondaryLabelColor;
-    _badge.textColor = selected && _unread ? OTAccent() : selected || _unread ? NSColor.whiteColor : NSColor.secondaryLabelColor;
-    _badge.layer.backgroundColor = _unread ? (selected ? NSColor.whiteColor : OTAccent()).CGColor : nil;
+    _badge.textColor = _unread ? (selected ? OTColor(0x413689,0x413689) : OTColor(0xFFFFFF,0x262044)) :
+        selected ? NSColor.whiteColor : NSColor.secondaryLabelColor;
+}
+- (void)viewDidChangeEffectiveAppearance {
+    [super viewDidChangeEffectiveAppearance];
+    [self updateLayerColors:self.backgroundStyle == NSBackgroundStyleEmphasized];
+}
+- (void)updateLayerColors:(BOOL)selected {
+    [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
+        self.disc.layer.backgroundColor = (selected ? OTColor(0xFAFAFF,0x292744) : [self.identity colorWithAlphaComponent:.15]).CGColor;
+        self.presence.layer.backgroundColor = (selected ? OTColor(0x564BC4,0x5148A2) : NSColor.textBackgroundColor).CGColor;
+        self.badge.layer.backgroundColor = self.unread ? (selected ? NSColor.whiteColor : OTColor(0x564BC4,0xC3BBFF)).CGColor : nil;
+    }];
 }
 - (void)configure:(NSDictionary *)room {
     NSString *title = room[@"title"];
-    _disc.layer.backgroundColor = OTAvatarColor(title).CGColor;
+    _identity = OTAvatarColor(title);
+    NSString *status = room[@"availability"];
+    NSString *icon = nil;
+    if ([status isEqual:@"Available"] || [status isEqual:@"AvailableIdle"]) {
+        icon = @"checkmark.circle.fill";
+        _presence.contentTintColor = NSColor.systemGreenColor;
+    } else if ([status isEqual:@"Busy"] || [status isEqual:@"BusyIdle"] || [status isEqual:@"DoNotDisturb"]) {
+        icon = [status isEqual:@"DoNotDisturb"] ? @"minus.circle.fill" : @"circle.fill";
+        _presence.contentTintColor = NSColor.systemRedColor;
+    } else if ([status isEqual:@"Away"] || [status isEqual:@"BeRightBack"]) {
+        icon = @"clock.fill";
+        _presence.contentTintColor = NSColor.systemOrangeColor;
+    }
+    _presence.hidden = !icon || [room[@"channel"] boolValue];
+    _presence.image = icon ? [NSImage imageWithSystemSymbolName:icon accessibilityDescription:status] : nil;
     _avatar.stringValue = [room[@"channel"] boolValue] ? @"#" : room[@"initials"];
-    _disc.layer.cornerRadius = [room[@"channel"] boolValue] ? 14 : 23;
+    _disc.layer.cornerRadius = [room[@"channel"] boolValue] ? 12 : 20;
     _name.stringValue = title;
     _draft = [room[@"draft"] boolValue];
     NSTimeInterval seconds = [room[@"last_arrival_ms"] doubleValue]/1000.;
@@ -90,12 +122,13 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     CGFloat width = NSWidth(self.bounds);
     CGFloat badge = _badge.stringValue.length ? MAX(19,_badge.intrinsicContentSize.width+8) : 0;
     CGFloat time = _time.stringValue.length ? MIN(width*.36,ceil([_time.stringValue sizeWithAttributes:@{NSFontAttributeName:_time.font}].width)+9) : 0;
-    _disc.frame = NSMakeRect(6,12,46,46);
-    _avatar.frame = NSMakeRect(0,13,46,20);
-    _name.frame = NSMakeRect(60,13,MAX(1,width-73-time),19);
-    _time.frame = NSMakeRect(width-9-time,15,time,16);
-    _badge.frame = NSMakeRect(width-9-badge,37,badge,18);
-    _detail.frame = NSMakeRect(60,36,MAX(1,width-74-badge),19);
+    _disc.frame = NSMakeRect(4,11,40,40);
+    _avatar.frame = NSMakeRect(0,11,40,18);
+    _presence.frame = NSMakeRect(31,38,14,14);
+    _name.frame = NSMakeRect(52,10,MAX(1,width-62-time),19);
+    _time.frame = NSMakeRect(width-6-time,12,time,16);
+    _badge.frame = NSMakeRect(width-6-badge,32,badge,18);
+    _detail.frame = NSMakeRect(52,32,MAX(1,width-62-badge),19);
 }
 - (BOOL)isFlipped { return YES; }
 @end
@@ -140,7 +173,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
             NSImage *image = [NSImage imageWithSystemSymbolName:icons[i] accessibilityDescription:nil];
             NSButton *b = [NSButton buttonWithTitle:names[i] target:target action:@selector(navigate:)];
             b.bordered = NO;
-            b.image = [image imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:21 weight:NSFontWeightMedium]];
+            b.image = [image imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:18 weight:NSFontWeightMedium]];
             b.imagePosition = NSImageAbove;
             b.font = [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold];
             b.tag = i;
@@ -188,9 +221,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
             self.material.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
             self.material.layer.borderColor = (strong ? NSColor.labelColor : NSColor.separatorColor).CGColor;
         }
-        BOOL dark = [[self.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua,NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
-        NSColor *selected = dark ? [NSColor colorWithSRGBRed:0.52 green:0.82 blue:1 alpha:1]
-                                 : [NSColor colorWithSRGBRed:0 green:0.31 blue:0.69 alpha:1];
+        NSColor *selected = OTAccent();
         self.indicator.layer.backgroundColor = strong ? NSColor.labelColor.CGColor : [OTAccent() colorWithAlphaComponent:0.16].CGColor;
         for (NSButton *b in self.buttons) {
             BOOL active = b.tag == self.selected;
@@ -237,7 +268,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 @property NSSearchField *search;
 @property OTSegmentBar *filter;
 @property OTTabBar *navigation;
-@property NSInteger destination, lastFilter;
+@property NSInteger destination;
 @property NSTextField *heading;
 @property NSButton *compose, *global, *reconnect;
 @property NSScrollView *scroll;
@@ -269,7 +300,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
         _compose.toolTip = _compose.accessibilityLabel = @"New Chat";
         _compose.image = [_compose.image imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:17 weight:NSFontWeightMedium]];
         _navigation = [[OTTabBar alloc] initWithTarget:self];
-        _global = [NSButton buttonWithTitle:@"  Search   ⌘K" target:self action:@selector(openSearch:)];
+        _global = [NSButton buttonWithTitle:@"  Search Teams    ⌘K" target:self action:@selector(openSearch:)];
         _global.image = [NSImage imageWithSystemSymbolName:@"magnifyingglass" accessibilityDescription:nil];
         _global.imagePosition = NSImageLeading;
         _global.bezelStyle = NSBezelStyleRounded;
@@ -288,7 +319,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
         _filter.control.accessibilityLabel = @"Conversation type";
         _saved = [NSButton buttonWithTitle:@"  Saved Messages" target:self action:@selector(savedMessages:)];
         _saved.image = [NSImage imageWithSystemSymbolName:@"bookmark.circle.fill" accessibilityDescription:nil];
-        _saved.image = [_saved.image imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:23 weight:NSFontWeightMedium]];
+        _saved.image = [_saved.image imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:18 weight:NSFontWeightMedium]];
         _saved.imagePosition = NSImageLeading;
         _saved.bordered = NO;
         _saved.alignment = NSTextAlignmentLeft;
@@ -360,7 +391,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     _clear.frame = NSMakeRect((width-126)/2,top+136,126,30);
 }
 - (void)drawRect:(NSRect)dirty {
-    OTDrawPane(self,NSColor.textBackgroundColor,0.33);
+    OTDrawPane(self,OTColor(0xF1F1F7,0x232329),0.78);
 }
 - (void)reconnectAccount:(id)sender { _emit(@"SignIn",0,@"",@""); }
 - (void)newChat:(id)sender { _emit(@"OpenNewChat",0,@"",@""); }
@@ -463,7 +494,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 }
 - (void)section:(NSButton *)sender { _emit(@"ToggleSection",sender.tag,@"",@""); }
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)tableView { return _rows.count; }
-- (CGFloat)tableView:(NSTableView *)tableView heightOfRow:(NSInteger)row { return _rows[row][@"section"] ? 25 : 70; }
+- (CGFloat)tableView:(NSTableView *)tableView heightOfRow:(NSInteger)row { return _rows[row][@"section"] ? 27 : OTRoomHeight; }
 - (BOOL)tableView:(NSTableView *)tableView shouldSelectRow:(NSInteger)row { return !_rows[row][@"section"]; }
 - (NSTableRowView *)tableView:(NSTableView *)tableView rowViewForRow:(NSInteger)row {
     OTRoomRow *view = [tableView makeViewWithIdentifier:@"chatRow" owner:self];
@@ -514,8 +545,6 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     if (![_search.stringValue isEqual:query] && !_search.currentEditor) _search.stringValue = query;
     [self showFilter:query.length || _search.currentEditor || !_global.enabled];
     NSInteger tab = [model[@"filter_tab"] integerValue];
-    BOOL filtered = _rows && _lastFilter != tab;
-    _lastFilter = tab;
     _filter.control.selectedSegment = tab;
     _saved.hidden = query.length || tab;
     self.needsLayout = YES;
@@ -546,7 +575,6 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     if (![_rows isEqual:rows]) {
         _rows = rows;
         [_list reloadData];
-        if (filtered) OTTransition(_scroll,8,NO);
     }
     if (_list.selectedRow != selected) {
         if (selected < 0) [_list deselectAll:nil];
