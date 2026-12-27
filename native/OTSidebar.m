@@ -12,7 +12,7 @@
 }
 @end
 
-@interface OTRoomCell : NSTableCellView
+@interface OTRoomCell ()
 @property NSView *disc;
 @property NSTextField *avatar, *name, *detail, *badge, *time;
 @property BOOL unread, draft;
@@ -81,7 +81,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     _unread = count > 0;
     _badge.stringValue = count ? [room[@"unread"] stringValue] : ([room[@"muted"] boolValue] ? @"Muted" : @"");
     [self setBackgroundStyle:self.backgroundStyle];
-    self.toolTip = [NSString stringWithFormat:@"%@  %@",title,room[@"availability"]];
+    self.toolTip = [NSString stringWithFormat:@"%@  %@",title,room[@"availability"] ?: @""];
     self.accessibilityLabel = [NSString stringWithFormat:@"%@, %@, %ld unread",title,_detail.stringValue,(long)count];
     self.needsLayout = YES;
 }
@@ -90,14 +90,31 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     CGFloat width = NSWidth(self.bounds);
     CGFloat badge = _badge.stringValue.length ? MAX(19,_badge.intrinsicContentSize.width+8) : 0;
     CGFloat time = _time.stringValue.length ? MIN(width*.36,ceil([_time.stringValue sizeWithAttributes:@{NSFontAttributeName:_time.font}].width)+9) : 0;
-    _disc.frame = NSMakeRect(6,9,46,46);
+    _disc.frame = NSMakeRect(6,12,46,46);
     _avatar.frame = NSMakeRect(0,13,46,20);
-    _name.frame = NSMakeRect(60,10,MAX(1,width-73-time),19);
-    _time.frame = NSMakeRect(width-9-time,12,time,16);
-    _badge.frame = NSMakeRect(width-9-badge,34,badge,18);
-    _detail.frame = NSMakeRect(60,33,MAX(1,width-74-badge),19);
+    _name.frame = NSMakeRect(60,13,MAX(1,width-73-time),19);
+    _time.frame = NSMakeRect(width-9-time,15,time,16);
+    _badge.frame = NSMakeRect(width-9-badge,37,badge,18);
+    _detail.frame = NSMakeRect(60,36,MAX(1,width-74-badge),19);
 }
 - (BOOL)isFlipped { return YES; }
+@end
+
+@interface OTChatList : NSTableView
+@property(copy) void (^reopen)(NSInteger);
+@property(copy) NSMenu *(^roomMenu)(NSInteger);
+@end
+
+@implementation OTChatList
+- (NSMenu *)menuForEvent:(NSEvent *)event {
+    return _roomMenu([self rowAtPoint:[self convertPoint:event.locationInWindow fromView:nil]]);
+}
+- (void)mouseDown:(NSEvent *)event {
+    NSInteger row = [self rowAtPoint:[self convertPoint:event.locationInWindow fromView:nil]];
+    BOOL reopen = row >= 0 && row == self.selectedRow;
+    [super mouseDown:event];
+    if (reopen && self.selectedRow == row && event.clickCount == 1) _reopen(row);
+}
 @end
 
 @interface OTSidebar () <NSTableViewDataSource,NSTableViewDelegate,NSSearchFieldDelegate>
@@ -106,9 +123,10 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 @property OTSegmentBar *filter, *navigation;
 @property NSInteger destination;
 @property NSTextField *heading;
-@property NSButton *compose;
+@property NSButton *compose, *global;
 @property NSScrollView *scroll;
-@property NSTableView *list;
+@property OTChatList *list;
+@property NSButton *saved;
 @property NSTextField *empty;
 @property NSButton *clear;
 @property NSArray *rows;
@@ -138,8 +156,14 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
             [_navigation.control setImage:image forSegment:i];
             [_navigation.control setToolTip:names[i] forSegment:i];
         }
+        _global = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"magnifyingglass" accessibilityDescription:@"Search Teams"]
+                                    target:self action:@selector(openSearch:)];
+        _global.bordered = NO;
+        _global.toolTip = @"Search Teams (⌘K)";
+        _global.contentTintColor = NSColor.systemBlueColor;
+        [self addSubview:_global];
         _search = [NSSearchField new];
-        _search.placeholderString = @"Search";
+        _search.placeholderString = @"Filter chats";
         _search.accessibilityLabel = @"Filter conversations";
         _search.delegate = self;
         _search.target = self;
@@ -147,7 +171,20 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
         _filter = [[OTSegmentBar alloc] initWithLabels:@[@"All",@"Unread",@"Chats",@"Channels"]
                                                target:self action:@selector(filterChanged:)];
         _filter.control.accessibilityLabel = @"Conversation type";
-        _list = [[NSTableView alloc] initWithFrame:self.bounds];
+        _saved = [NSButton buttonWithTitle:@"  Saved Messages" target:self action:@selector(savedMessages:)];
+        _saved.image = [NSImage imageWithSystemSymbolName:@"bookmark.circle.fill" accessibilityDescription:nil];
+        _saved.image = [_saved.image imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:23 weight:NSFontWeightMedium]];
+        _saved.imagePosition = NSImageLeading;
+        _saved.bordered = NO;
+        _saved.alignment = NSTextAlignmentLeft;
+        _saved.contentTintColor = NSColor.systemBlueColor;
+        _saved.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
+        _saved.accessibilityLabel = @"Saved Messages";
+        [self addSubview:_saved];
+        _list = [[OTChatList alloc] initWithFrame:self.bounds];
+        __weak OTSidebar *weak = self;
+        _list.roomMenu = ^NSMenu *(NSInteger row) { return [weak menuForRow:row]; };
+        _list.reopen = ^(NSInteger row) { [weak openRow:row]; };
         NSTableColumn *col = [[NSTableColumn alloc] initWithIdentifier:@"conversations"];
         col.resizingMask = NSTableColumnAutoresizingMask;
         [_list addTableColumn:col];
@@ -176,11 +213,14 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     [super layout];
     CGFloat width = self.bounds.size.width;
     _heading.frame = NSMakeRect((width-100)/2,11,100,22);
+    _global.frame = NSMakeRect(width-75,5,32,34);
     _compose.frame = NSMakeRect(width-44,5,36,34);
     CGFloat top = 46;
     _search.frame = NSMakeRect(12,top,width-24,28);
-    _filter.frame = NSMakeRect(10,NSMaxY(_search.frame)+8,width-20,32);
+    _filter.frame = NSMakeRect(10,NSMaxY(_search.frame)+6,width-20,38);
     CGFloat listTop = NSMaxY(_filter.frame)+8;
+    _saved.frame = NSMakeRect(18,listTop,width-36,35);
+    if (!_saved.hidden) listTop += 35;
     CGFloat bar = MIN(250,width-28);
     _navigation.frame = NSMakeRect(floor((width-bar)/2),NSHeight(self.bounds)-53,bar,36);
     _scroll.frame = NSMakeRect(0,listTop,width,MAX(1,NSMinY(_navigation.frame)-listTop-6));
@@ -197,7 +237,63 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     if (index < 0 || (index == _destination && index != 1)) return;
     _emit(@[@"TogglePeoplePanel",@"ShowConversation",@"ToggleStatusPanel"][index],0,@"",@"");
 }
-- (void)focusSearch { [self.window makeFirstResponder:_search]; }
+- (void)openSearch:(id)sender { _emit(@"OpenSearch",0,@"",@""); }
+- (void)savedMessages:(id)sender { _emit(@"ToggleSavedPanel",0,@"",@""); }
+- (void)scrollToTop { [_list scrollPoint:NSZeroPoint]; }
+- (void)focusSearch { [self.window makeFirstResponder:_search]; [_search selectText:nil]; }
+- (BOOL)clearSearch {
+    if (!_search.stringValue.length) return NO;
+    _search.stringValue = @"";
+    [self searchChanged:nil];
+    return YES;
+}
+- (NSNumber *)roomForCommand:(NSString *)command index:(NSInteger)index {
+    NSInteger count = _rows.count, selected = _list.selectedRow;
+    NSInteger direction = index ? 1 : -1;
+    if ([command isEqual:@"JumpRoomSlot"]) {
+        for (NSDictionary *item in _rows) if (item[@"id"] && index-- == 0) return item[@"id"];
+        return nil;
+    }
+    if (selected < 0 && direction < 0) selected = 0;
+    for (NSInteger step=1; step<=count; step++) {
+        NSDictionary *item = _rows[(count+selected+direction*step)%count];
+        if (item[@"id"] && (![command isEqual:@"StepUnread"] || [item[@"unread"] integerValue]>0)) return item[@"id"];
+    }
+    return nil;
+}
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)editor doCommandBySelector:(SEL)selector {
+    if (editor.hasMarkedText) return NO;
+    if (selector == @selector(insertNewline:) || selector == @selector(moveDown:)) {
+        NSNumber *room = [self roomForCommand:@"JumpRoomSlot" index:0];
+        if (room) _emit(@"SelectRoom",room.unsignedLongLongValue,@"",@"");
+        else NSBeep();
+        return YES;
+    }
+    return NO;
+}
+- (void)openRow:(NSInteger)row {
+    if (row >= 0 && row < (NSInteger)_rows.count && _rows[row][@"id"])
+        _emit(@"SelectRoom",[_rows[row][@"id"] unsignedLongLongValue],@"",@"");
+}
+- (NSMenu *)menuForRow:(NSInteger)row {
+    if (row < 0 || row >= (NSInteger)_rows.count || !_rows[row][@"id"]) return nil;
+    NSDictionary *room = _rows[row];
+    NSMenu *menu = [NSMenu new];
+    for (NSArray *entry in @[@[@"Open conversation",@"SelectRoom"],
+                             @[[room[@"pinned"] boolValue] ? @"Unpin" : @"Pin",@"TogglePinRoom"],
+                             @[[room[@"muted"] boolValue] ? @"Unmute" : @"Mute",@"ToggleMuteRoom"],
+                             @[[room[@"unread"] integerValue] ? @"Mark as read" : @"Mark as unread",
+                               [room[@"unread"] integerValue] ? @"MarkRead" : @"MarkUnread"]]) {
+        NSMenuItem *item = [menu addItemWithTitle:entry[0] action:@selector(roomCommand:) keyEquivalent:@""];
+        item.target = self;
+        item.representedObject = @[entry[1],room[@"id"]];
+    }
+    return menu;
+}
+- (void)roomCommand:(NSMenuItem *)item {
+    NSArray *route = item.representedObject;
+    _emit(route[0],[route[1] unsignedLongLongValue],@"",@"");
+}
 - (void)controlTextDidChange:(NSNotification *)note { [self searchChanged:_search]; }
 - (void)searchChanged:(id)sender {
     if (!_applying && ![(NSTextView *)_search.currentEditor hasMarkedText])
@@ -211,7 +307,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 }
 - (void)section:(NSButton *)sender { _emit(@"ToggleSection",sender.tag,@"",@""); }
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)tableView { return _rows.count; }
-- (CGFloat)tableView:(NSTableView *)tableView heightOfRow:(NSInteger)row { return _rows[row][@"section"] ? 25 : 64; }
+- (CGFloat)tableView:(NSTableView *)tableView heightOfRow:(NSInteger)row { return _rows[row][@"section"] ? 25 : 70; }
 - (BOOL)tableView:(NSTableView *)tableView shouldSelectRow:(NSInteger)row { return !_rows[row][@"section"]; }
 - (NSTableRowView *)tableView:(NSTableView *)tableView rowViewForRow:(NSInteger)row {
     OTRoomRow *view = [tableView makeViewWithIdentifier:@"chatRow" owner:self];
@@ -243,9 +339,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     return cell;
 }
 - (void)tableViewSelectionDidChange:(NSNotification *)notification {
-    NSInteger row = _list.selectedRow;
-    if (!_applying && row >= 0 && row < (NSInteger)_rows.count && _rows[row][@"index"])
-        _emit(@"SelectRoom",[_rows[row][@"id"] unsignedLongLongValue],@"",@"");
+    if (!_applying) [self openRow:_list.selectedRow];
 }
 - (void)apply:(NSDictionary *)model {
     _applying = YES;
@@ -255,6 +349,8 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     if (![_search.stringValue isEqual:query] && !_search.currentEditor) _search.stringValue = query;
     NSInteger tab = [model[@"filter_tab"] integerValue];
     if (_filter.control.selectedSegment != tab) _filter.control.selectedSegment = tab;
+    _saved.hidden = query.length || tab;
+    self.needsLayout = YES;
     NSArray *groups = @[[NSMutableArray array],[NSMutableArray array],[NSMutableArray array]];
     query = [query stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     for (NSDictionary *room in model[@"rooms"]) {
@@ -272,7 +368,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     for (NSInteger i = 0; i < 3; i++) {
         if (![groups[i] count]) continue;
         NSNumber *closed = model[fields[i]];
-        [rows addObject:@{@"section":@(i),@"title":titles[i],@"closed":closed}];
+        [rows addObject:@{@"section":@(i),@"title":titles[i],@"closed":query.length ? @NO : closed}];
         if (closed.boolValue && !query.length) continue;
         for (NSDictionary *room in groups[i]) {
             if ([room[@"index"] isEqual:model[@"selected_room"]]) selected = rows.count;

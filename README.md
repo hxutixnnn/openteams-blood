@@ -12,9 +12,9 @@ scripts/build_app_bundle.sh --skip-build --sign-identity -
 "build/OpenTeams Blood.app/Contents/MacOS/openteams-blood" --signed-out
 ```
 
-The sidebar groups pinned conversations, chats and channels. Use the bottom bar for People, Chats and Account. The sidebar search filters local conversations. The magnifying glass in the conversation header searches Teams. More includes meetings, saved messages, chat management and appearance.
+The sidebar groups pinned conversations, chats and channels. Use the bottom bar for People, Chats and Account. The sidebar search filters local conversations. The sidebar magnifying glass searches chats, Teams messages and people. The conversation magnifying glass finds text in the loaded chat or thread. Click the conversation title to browse files and links in loaded messages. More includes meetings, saved messages, chat management and appearance.
 
-The paperclip opens attachments, GIFs, scheduling and message importance. Each message menu includes thread replies and reactions. Below 671 points of conversation width, an open thread replaces the chat. When an inspector would leave less than 360 points for the chat, the sidebar hides temporarily. Use the back arrow to return to the list.
+The paperclip opens attachments, GIFs, scheduling and message importance. Each message menu includes thread replies and reactions. Below 671 points of conversation width, an open thread replaces the chat. When an inspector would leave less than 360 points for the chat, the sidebar hides temporarily. Below 700 points the window shows one destination at a time. Use Back to return to the previous screen. Right-click a chat to pin, mute or change its read state. Thread drafts and scroll positions are remembered during the session.
 
 On macOS 26 or later with a matching or newer SDK, sign-in, segmented controls, conversation actions and editors use Liquid Glass. The chat background and bubbles are solid and follow the selected appearance. Reduce Transparency and Increase Contrast switch the custom controls to solid surfaces. Older systems and SDKs use the solid layout.
 
@@ -26,13 +26,18 @@ The [Microsoft Graph custom emoji catalog](https://learn.microsoft.com/en-us/gra
 
 | Shortcut | Action |
 | --- | --- |
-| ⌘F | Filter conversations on this Mac |
+| ⌘F | Find in the current chat or thread. Return goes to the previous match, Shift-Return to the next |
+| ⇧⌘F | Filter conversations on this Mac |
+| ⌘[ / ⌘] | Back / forward |
+| ⌘I | Conversation info |
+| ⌘J | Latest message |
 | ⌘K | Search Teams |
 | ⌘N | New chat |
 | ⌘L | Focus the message editor |
 | Return / Shift-Return | Send / insert a line break |
-| ⌘1 through ⌘5 | Jump to a conversation by position in the room list |
-| ⌥↑ / ⌥↓ | Previous / next conversation |
+| ⌘1 through ⌘9 | Jump by visible sidebar order |
+| ⌥↑ / ⌥↓ | Previous / next visible conversation |
+| ⇧⌥↑ / ⇧⌥↓ | Previous / next visible unread conversation |
 | ⌘\\ | Toggle sidebar |
 | ⇧⌘L | Switch light and dark appearance |
 | Esc | Cancel editing, close a panel or leave a thread |

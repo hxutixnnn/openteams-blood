@@ -177,6 +177,7 @@ static NSString *replyCount(NSArray *replies) {
 @property NSArray *rows;
 @property NSArray<NSNumber *> *heights;
 @property NSArray *contentKey;
+@property NSNumber *highlight;
 @end
 @implementation OTTimeline
 - (instancetype)init {
@@ -209,7 +210,7 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
     };
 }
 
-@interface OTConversation () <NSTextViewDelegate, NSTableViewDelegate, NSTableViewDataSource, NSMenuDelegate>
+@interface OTConversation () <NSTextViewDelegate, NSTableViewDelegate, NSTableViewDataSource, NSMenuDelegate, NSSearchFieldDelegate>
 @end
 
 @implementation OTConversation {
@@ -219,7 +220,14 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
     NSScrollView *_mainScroll, *_threadScroll;
     OTChatInput *_composer, *_reply, *_edit;
     NSDateFormatter *_dayFormat;
-    BOOL _focusOnLayout, _refresh;
+    BOOL _focusOnLayout, _refresh, _back, _forward;
+    NSMutableDictionary *_offsets;
+    NSSearchField *_find;
+    NSTextField *_count;
+    NSButton *_latest;
+    NSView *_findBar;
+    NSNumber *_pendingJump;
+    NSInteger _match;
 }
 
 - (BOOL)isFlipped { return YES; }
@@ -256,6 +264,17 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
         _dayFormat.doesRelativeDateFormatting = YES;
         _mainScroll = scrollView(self,[self newTimeline],@"Messages");
         _threadScroll = scrollView(self,[self newTimeline],@"Thread replies");
+        _offsets = [NSMutableDictionary dictionary];
+        _latest = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"chevron.down" accessibilityDescription:@"Latest message"]
+                                      target:self action:@selector(scrollToLatest)];
+        _latest.accessibilityLabel = _latest.toolTip = @"Latest message";
+        _latest.hidden = YES;
+        [self addSubview:_latest];
+        for (NSScrollView *scroll in @[_mainScroll,_threadScroll]) {
+            scroll.contentView.postsBoundsChangedNotifications = YES;
+            [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(scrolled:)
+                name:NSViewBoundsDidChangeNotification object:scroll.contentView];
+        }
         _composer = [self input:@"Write a message" change:@"ComposerChange" submit:@"SendMessage"];
         _reply = [self input:@"Write a reply" change:@"ThreadComposerChange" submit:@"SendThreadReply"];
         _edit = [self input:@"Edit message" change:@"EditFieldChange" submit:@"CommitEdit"];
@@ -304,16 +323,28 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
     BOOL roomChanged = ![_model[@"room_id"] isEqual:model[@"room_id"]];
     BOOL editChanged = roomChanged || ![_model[@"editing_msg_id"] isEqual:model[@"editing_msg_id"]];
     BOOL threadChanged = roomChanged || ![_model[@"open_thread_msg_id"] isEqual:model[@"open_thread_msg_id"]];
+    if (threadChanged || [model[@"signed_out"] boolValue]) [self closeFind];
+    if ([model[@"signed_out"] boolValue]) _latest.hidden = YES;
+    if (roomChanged) _pendingJump = nil;
+
+    if ([model[@"jump_id"] unsignedLongLongValue] && ![model[@"jump_serial"] isEqual:_model[@"jump_serial"]])
+        _pendingJump = model[@"jump_id"];
     BOOL hadThread = _parent != nil;
     _model = model;
     _room = findBy(model[@"rooms"], @"index", model[@"selected_room"]);
     _parent = [model[@"open_thread_msg_id"] unsignedLongLongValue] ?
         findBy(model[@"messages"], @"id", model[@"open_thread_msg_id"]) : nil;
     if (hadThread != (_parent != nil)) self.needsDisplay = YES;
+    if (threadChanged && _parent == nil && hadThread) {
+        OTTimeline *previous = _threadScroll.documentView;
+        if (previous.contentKey && NSMaxY(_threadScroll.documentVisibleRect) < NSHeight(previous.frame)-12)
+            _offsets[@[previous.contentKey[0],previous.contentKey[1]]] = @(NSMinY(_threadScroll.documentVisibleRect));
+    }
     if (!_room && ((OTTimeline *)_mainScroll.documentView).contentKey)
         _mainScroll.documentView = [self newTimeline];
     if (!_parent && ((OTTimeline *)_threadScroll.documentView).contentKey)
         _threadScroll.documentView = [self newTimeline];
+    if ([model[@"signed_out"] boolValue]) [_offsets removeAllObjects];
     [self sync:_composer text:model[@"composer"] reset:roomChanged];
     [self sync:_reply text:model[@"thread_composer"] reset:threadChanged];
     [self sync:_edit text:model[@"edit_field"] reset:editChanged];
@@ -681,6 +712,11 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     CGFloat y = row == 0 ? 12 : 0;
     CGFloat width = table.tableColumns.firstObject.width;
     BOOL thread = table == _threadScroll.documentView;
+    if (view) {
+        BOOL hit = [item isKindOfClass:NSDictionary.class] && [item[@"id"] isEqual:table.highlight];
+        view.fill = hit ? [NSColor.systemYellowColor colorWithAlphaComponent:0.25] : nil;
+        view.needsDisplay = YES;
+    }
     if (item == NSNull.null) {
         NSString *empty = [_model[@"room_loaded"] boolValue] ? @"No messages yet" : @"Loading messages…";
         label(view,empty,NSMakeRect(0,40,width,24),14,NSFontWeightMedium,NSColor.secondaryLabelColor).alignment = NSTextAlignmentCenter;
@@ -729,6 +765,12 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
                      _model[@"reaction_keys"] ?: @[], _model[@"custom_emojis"] ?: @[],
                      _model[@"custom_emoji_notice"] ?: @""];
     BOOL changed = ![old.firstObject isEqual:key[0]] || ![old[1] isEqual:key[1]];
+    NSArray *place = @[key[0],key[1]];
+    if (changed && old) {
+        NSArray *previous = @[old[0],old[1]];
+        _offsets[previous] = atBottom ? nil : @(oldY);
+        table.highlight = nil;
+    }
     if (![old isEqual:key]) {
         NSMutableArray *rows = [NSMutableArray array];
         if (thread) {
@@ -776,7 +818,120 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
             scroll.frame = NSMakeRect(NSMinX(frame),NSMaxY(frame)-used,NSWidth(frame),used);
     }
     CGFloat bottom = MAX(0,NSHeight(table.frame)-scroll.contentSize.height);
-    [table scrollPoint:NSMakePoint(0,(changed || atBottom) ? bottom : MIN(oldY,bottom))];
+    CGFloat position = changed ? (_offsets[place] ? [_offsets[place] doubleValue] : bottom) : (atBottom ? bottom : oldY);
+    [table scrollPoint:NSMakePoint(0,MIN(position,bottom))];
+}
+
+- (NSScrollView *)activeScroll { return _parent ? _threadScroll : _mainScroll; }
+- (void)scrolled:(NSNotification *)notification {
+    NSScrollView *scroll = self.activeScroll;
+    _latest.hidden = !_room || scroll.hidden || NSMaxY(scroll.documentVisibleRect) >= NSHeight([scroll.documentView frame])-42;
+}
+- (void)scrollToLatest {
+    OTTimeline *table = self.activeScroll.documentView;
+    if (table.numberOfRows) [table scrollRowToVisible:table.numberOfRows-1];
+    [self highlight:nil];
+}
+- (void)updateHistoryBack:(BOOL)back forward:(BOOL)forward {
+    if (_back == back && _forward == forward) return;
+    _back = back;
+    _forward = forward;
+    self.needsLayout = _refresh = YES;
+}
+- (void)highlight:(NSNumber *)mid {
+    OTTimeline *table = self.activeScroll.documentView;
+    table.highlight = mid;
+    if (mid) {
+        NSInteger row = 0;
+        for (id item in table.rows) {
+            if ([item isKindOfClass:NSDictionary.class] && [item[@"id"] isEqual:mid]) {
+                [table scrollRowToVisible:row];
+                break;
+            }
+            row++;
+        }
+    }
+    [table enumerateAvailableRowViewsUsingBlock:^(NSTableRowView *rowView, NSInteger row) {
+        OTChatSurface *view = [rowView viewAtColumn:0];
+        if (!view || row<0 || row>=(NSInteger)table.rows.count) return;
+        [self layoutRow:row table:table view:view];
+        [view finish];
+    }];
+}
+- (void)revealMessage:(NSNumber *)mid {
+    _pendingJump = mid;
+    self.needsLayout = _refresh = YES;
+}
+- (void)findStep:(NSInteger)step {
+    NSMutableArray *matches = [NSMutableArray array];
+    OTTimeline *table = self.activeScroll.documentView;
+    NSString *query = _find.stringValue;
+    if (query.length) for (id item in table.rows) {
+        if ([item isKindOfClass:NSDictionary.class] && ![item[@"deleted"] boolValue] &&
+            [item[@"body"] localizedCaseInsensitiveContainsString:query]) [matches addObject:item[@"id"]];
+    }
+    NSInteger count = matches.count;
+    _match = count ? (step ? (_match+step+count)%count : count-1) : 0;
+    _count.stringValue = count ? [NSString stringWithFormat:@"%ld of %ld",(long)_match+1,(long)count] : query.length ? @"No results" : @"";
+    [self highlight:count ? matches[_match] : nil];
+}
+- (void)controlTextDidChange:(NSNotification *)note {
+    if (![(NSTextView *)_find.currentEditor hasMarkedText]) [self findStep:0];
+}
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)editor doCommandBySelector:(SEL)selector {
+    if (editor.hasMarkedText) return NO;
+    if (selector == @selector(cancelOperation:)) return [self closeFind];
+    if (selector != @selector(insertNewline:)) return NO;
+    [self findStep:NSApp.currentEvent.modifierFlags & NSEventModifierFlagShift ? 1 : -1];
+    return YES;
+}
+- (void)matchButton:(NSButton *)button {
+    if (!button.tag) [self closeFind];
+    else [self findStep:button.tag];
+}
+- (BOOL)closeFind {
+    if (!_findBar) return NO;
+    [_findBar removeFromSuperview];
+    _findBar = nil;
+    _find = nil;
+    _count = nil;
+    [self highlight:nil];
+    self.needsLayout = _refresh = YES;
+    return YES;
+}
+- (void)showFind {
+    if (!_room) return;
+    if (!_findBar) {
+        _findBar = [[NSView alloc] initWithFrame:NSMakeRect(0,0,350,38)];
+        _find = [[NSSearchField alloc] initWithFrame:NSMakeRect(0,5,180,28)];
+        _find.delegate = self;
+        _find.placeholderString = _find.accessibilityLabel = _parent ? @"Find in thread" : @"Find in chat";
+        _find.autoresizingMask = NSViewWidthSizable;
+        [_findBar addSubview:_find];
+        _count = [NSTextField labelWithString:@""];
+        _count.frame = NSMakeRect(182,10,74,18);
+        _count.font = [NSFont systemFontOfSize:12];
+        _count.alignment = NSTextAlignmentCenter;
+        _count.autoresizingMask = NSViewMinXMargin;
+        [_findBar addSubview:_count];
+        NSInteger i = 0;
+        for (NSString *icon in @[@"chevron.up",@"chevron.down",@"xmark"]) {
+            NSString *name = @[@"Previous match",@"Next match",@"Close find"][i];
+            NSButton *b = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:icon accessibilityDescription:name]
+                                             target:self action:@selector(matchButton:)];
+            b.accessibilityLabel = b.toolTip = name;
+            b.bordered = NO;
+            b.frame = NSMakeRect(257+i*31,4,30,30);
+            b.tag = (NSInteger[]){-1,1,0}[i++];
+            b.autoresizingMask = NSViewMinXMargin;
+            [_findBar addSubview:b];
+        }
+        [self addSubview:_findBar];
+    }
+    self.needsLayout = _refresh = YES;
+    [self layoutSubtreeIfNeeded];
+    [self.window makeFirstResponder:_find];
+    [_find selectText:nil];
 }
 
 - (BOOL)useGlass { return OTUseGlass(); }
@@ -816,11 +971,19 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     BOOL pinned = [_model[@"room_pinned"] boolValue];
     BOOL muted = [_model[@"room_muted"] boolValue];
     CGFloat left = _sidebarHidden ? 132 : OTChatMargin;
+    if (!_sidebarHidden && (_back || _forward)) {
+        OTChatSurface *nav = [self controlGroup:NSMakeRect(left,10,66,40) radius:20 interactive:YES];
+        [self button:nav frame:NSMakeRect(1,2,32,36) title:@"Back" icon:@"chevron.left" event:action(@"Back",nil,nil)].enabled = _back;
+        [self button:nav frame:NSMakeRect(33,2,32,36) title:@"Forward" icon:@"chevron.right" event:action(@"ForwardHistory",nil,nil)].enabled = _forward;
+        left += 74;
+    }
     CGFloat x = width-88;
     OTChatSurface *group = [self controlGroup:NSMakeRect(x,10,78,40) radius:20 interactive:YES];
-    [self button:group frame:NSMakeRect(3,2,36,36) title:@"Search Teams" icon:@"magnifyingglass" event:action(@"ToggleSearchPanel",nil,nil)];
+    [self button:group frame:NSMakeRect(3,2,36,36) title:@"Find in chat" icon:@"magnifyingglass" event:action(@"Find",nil,nil)];
     NSMenu *menu = [NSMenu new];
     NSArray *actions = @[
+        @[@"Conversation info",@"info.circle",@"ToggleInfoPanel"],
+        @[@"Search Teams",@"magnifyingglass",@"OpenSearch"],
         @[@"New chat",@"square.and.pencil",@"OpenNewChat"],
         @[@"Chat tabs",@"rectangle.split.3x1",@"ToggleTabsPanel"],
         @[@"Meetings",@"video",@"ToggleMeetingsPanel"],
@@ -830,7 +993,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
         @[@"Switch appearance",@"circle.lefthalf.filled",@"ToggleTheme"],
         @[@"Toggle sidebar",@"sidebar.left",@"ToggleSidebar"]
     ];
-    for (NSArray *item in actions)
+    for (NSArray *item in actions) if (!channel || ![item[2] isEqual:@"ToggleTabsPanel"])
         [self item:menu title:item[0] icon:item[1] event:action(item[2],nil,nil)];
     [menu addItem:NSMenuItem.separatorItem];
     [self item:menu title:pinned ? @"Unpin conversation" : @"Pin conversation" icon:@"pin" event:action(@"TogglePinRoom",nil,nil)];
@@ -855,11 +1018,13 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     avatar(title,channel ? @"#" : _room[@"initials"],_model[@"room_title"],5,5,34);
     label(title,_model[@"room_title"],NSMakeRect(45,4,titleWidth-56,18),14,NSFontWeightSemibold,NSColor.labelColor);
     label(title,subtitle,NSMakeRect(45,22,titleWidth-56,16),11,NSFontWeightRegular,NSColor.secondaryLabelColor);
+    NSButton *info = [self button:title frame:NSMakeRect(0,0,titleWidth,44) title:@"" icon:nil event:action(@"ToggleInfoPanel",nil,nil)];
+    info.accessibilityLabel = info.toolTip = @"Conversation info";
     CGFloat y = 59;
     for (NSDictionary *msg in _model[@"messages"]) {
         if ([msg[@"pinned"] boolValue] && ![msg[@"deleted"] boolValue]) {
             OTChatSurface *pinnedGroup = [self controlGroup:NSMakeRect(14,y+6,width-28,32) radius:16 interactive:YES];
-            NSButton *pin = [self button:pinnedGroup frame:NSMakeRect(12,0,width-52,32) title:msg[@"body"] icon:nil event:action(@"OpenThread",msg[@"id"],nil)];
+            NSButton *pin = [self button:pinnedGroup frame:NSMakeRect(12,0,width-52,32) title:msg[@"body"] icon:nil event:action(@"RevealMessage",msg[@"id"],nil)];
             pin.image = [NSImage imageWithSystemSymbolName:@"pin.fill" accessibilityDescription:@"Pinned"];
             pin.imagePosition = NSImageLeading;
             pin.alignment = NSTextAlignmentLeft;
@@ -1023,6 +1188,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
         [self button:back frame:NSMakeRect(0,0,40,40) title:@"Show chats" icon:@"chevron.left" event:action(@"ToggleSidebar",nil,nil)];
     }
     if (!_room) {
+        _latest.hidden = YES;
         NSImageView *icon = [_chrome reuse:NSImageView.class];
         if (!icon) {
             icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"bubble.left.and.bubble.right.fill" accessibilityDescription:@"Conversations"]];
@@ -1040,6 +1206,10 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     if (!threadOnly) {
         CGFloat mainWidth = NSWidth(frames.chat);
         CGFloat top = [self header:mainWidth];
+        if (_findBar && !_parent) {
+            _findBar.frame = NSMakeRect(12,top,mainWidth-24,38);
+            top += 42;
+        }
         CGFloat bottom = [self compose:editing ? _edit : _composer x:0 width:mainWidth];
         [self timeline:_mainScroll frame:NSMakeRect(0,top,mainWidth,MAX(1,bottom-top)) thread:NO];
     }
@@ -1053,10 +1223,29 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
         OTChatSurface *close = [self controlGroup:NSMakeRect(width-50,10,40,40) radius:20 interactive:YES];
         [self button:close frame:NSMakeRect(2,2,36,36) title:@"Close thread" icon:@"xmark" event:action(@"CloseThread",nil,nil)];
         CGFloat bottom = [self compose:_reply x:x width:threadWidth];
-        [self timeline:_threadScroll frame:NSMakeRect(x,58,threadWidth,MAX(1,bottom-58)) thread:YES];
+        CGFloat top = 58;
+        if (_findBar) {
+            _findBar.frame = NSMakeRect(x+8,top,threadWidth-16,38);
+            top += 42;
+        }
+        [self timeline:_threadScroll frame:NSMakeRect(x,top,threadWidth,MAX(1,bottom-top)) thread:YES];
     }
     [_chrome finish];
-    if (_focusOnLayout) {
+    NSRect visible = self.activeScroll.frame;
+    _latest.frame = NSMakeRect(NSMaxX(visible)-55,NSMaxY(visible)-44,36,36);
+    _latest.bezelStyle = NSBezelStyleCircular;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if (@available(macOS 26.0,*)) {
+        if (OTUseGlass()) _latest.bezelStyle = NSBezelStyleGlass;
+        _latest.borderShape = NSControlBorderShapeCircle;
+    }
+#endif
+    if (_pendingJump) {
+        [self highlight:_pendingJump];
+        _pendingJump = nil;
+    }
+    [self scrolled:nil];
+    if (_focusOnLayout && !_findBar && ![_model[@"panel"] length]) {
         _focusOnLayout = NO;
         [self.window makeFirstResponder:editing && !threadOnly ? _edit : _parent ? _reply : _composer];
     }

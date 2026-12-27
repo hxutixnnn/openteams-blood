@@ -126,6 +126,7 @@ fn run_window(move state: State, start_live: bool) -> u8 needs { Desktop, auth.M
             if state.needs_render { editor_only = false }
             dirty = dirty || state.needs_render
         }
+        if dirty && !editor_only { resolve_jump(mut state) }
         if dirty && !render_window(state, editor_only) { return 3u8 }
     }
     0u8

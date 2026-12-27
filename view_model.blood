@@ -149,6 +149,7 @@ priv fn message_row(m: teams.Message, read_through: i64) -> MessageRow {
 }
 
 priv fn active_panel(s: State) -> str {
+    if s.info_panel_open { return "info" }
     if s.status_panel_open { return "status" }
     if s.search_panel_open { return "search" }
     if s.saved_panel_open { return "saved" }
@@ -186,6 +187,8 @@ priv fn location_label(s: State) -> str {
 
 @derive(std.Json)
 struct DesktopView {
+    jump_serial: u64
+    jump_id: u64
     dark_mode: bool
     sidebar_visible: bool
     filter_tab: u64
@@ -303,6 +306,8 @@ fn view_json(s: State) -> str {
     let panel = active_panel(s)
     let keys = emoji.reaction_keys()
     let model = DesktopView {
+        jump_serial: s.jump_serial
+        jump_id: s.jump_id
         dark_mode: s.dark_mode
         sidebar_visible: s.sidebar_visible
         filter_tab: s.filter_tab
@@ -499,4 +504,48 @@ test "empty search results belong to a successful query on the current tab" {
     s.server_search.set("revised")
     let edited = std.json.decode<DesktopView>(view_json(s))?
     assert !edited.search_complete
+}
+
+test "thread drafts and message jumps follow their room and parent" {
+    let s = empty_state()
+    for i in 0..2 {
+        let replies = Vec.new<teams.Reply>()
+        replies.push(teams.Reply {
+            id: 8, sender: "Demo", initials: "D", time: "10:15", body: "Yes", from_me: false
+            remote_id: "reply"
+        })
+        let messages = Vec.new<teams.Message>()
+        messages.push(teams.Message {
+            id: 7, remote_id: "parent", sender: "Me", initials: "M", time: "10:14"
+            body: "Hello", from_me: true, likes: 0, liked_by_me: false, replies: move replies
+        })
+        s.rooms.push(teams.Room {
+            id: i+1, title: "Demo", initials: "D", topic: "", kind: .Direct, avatar_rgb: 0
+            unread: 0, messages: move messages, messages_loaded: true
+        })
+    }
+    switch_thread(mut s, .Some(7))
+    s.thread_composer.set("draft")
+    restore_room(mut s, 1)
+    switch_thread(mut s, .Some(7))
+    assert s.thread_composer.value.is_empty()
+    restore_room(mut s, 0)
+    s.jump_ref = "reply"
+    resolve_jump(mut s)
+    assert s.jump_id == 8 && s.open_thread_msg_id == .Some(7)
+    assert s.thread_composer.value == "draft" && s.reply_drafts.is_empty()
+    switch_thread(mut s, .None)
+    s.jump_ref = "parent"
+    resolve_jump(mut s)
+    assert s.jump_id == 7 && s.jump_serial == 2
+    s.jump_ref = "older"
+    resolve_jump(mut s)
+    assert !s.status_banner.is_empty() && s.jump_ref.is_empty()
+    switch_thread(mut s, .Some(7))
+    let refreshed = s.rooms[0].messages.clone()
+    refreshed[0].id = 25
+    replace_history(mut s, 0, move refreshed)
+    assert s.open_thread_msg_id == .Some(25) && s.thread_composer.value == "draft"
+    replace_history(mut s, 0, Vec.new<teams.Message>())
+    assert s.open_thread_msg_id.is_none() && s.reply_drafts.len() == 1
 }

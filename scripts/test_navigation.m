@@ -74,21 +74,22 @@ static void checkSegments(OTApp *app, NSMutableDictionary *state, OTSegmentBar *
         tabs.selectedSegment = i;
         [NSApp sendAction:tabs.action to:tabs.target from:tabs];
         NSDictionary *event = [NSJSONSerialization JSONObjectWithData:app.events.lastObject options:0 error:nil];
-        assert([event[@"action"] isEqual:action] && [event[@"number"] isEqual:@(i)]);
-        state[key] = @(i);
+        NSNumber *expected = @(count==3 ? (i+2)%3 : i);
+        assert([event[@"action"] isEqual:action] && [event[@"number"] isEqual:expected]);
+        state[key] = expected;
         present(app,state);
         assert(tabs.window==app.window && tabs.selectedSegment==i);
     }
     state[key] = @0;
     present(app,state);
-    assert(tabs.selectedSegment==0);
+    assert(tabs.selectedSegment==(count==3 ? 1 : 0));
 }
 
 static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
-    NSArray *panels = @[@"search",@"status",@"people",@"meetings",@"tabs",@"forward",@"schedule",@"manage",@"gif",@"file",@"saved"];
+    NSArray *panels = @[@"search",@"status",@"people",@"meetings",@"tabs",@"forward",@"schedule",@"manage",@"gif",@"file",@"saved",@"info"];
     NSArray *actions = @[@"ToggleSearchPanel",@"ToggleStatusPanel",@"TogglePeoplePanel",@"ToggleMeetingsPanel",
         @"ToggleTabsPanel",@"CloseForward",@"ToggleSchedulePanel",@"ToggleManagePanel",@"ToggleGifPanel",
-        @"CloseFilePreview",@"ToggleSavedPanel"];
+        @"CloseFilePreview",@"ToggleSavedPanel",@"ToggleInfoPanel"];
     for (NSInteger i=0; i<(NSInteger)panels.count; i++) {
         state[@"panel"] = panels[i];
         state[@"dark_mode"] = @(i%2);
@@ -104,12 +105,12 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
         NSDictionary *event = [NSJSONSerialization JSONObjectWithData:app.events.lastObject options:0 error:nil];
         assert([event[@"action"] isEqual:actions[i]]);
     }
-    puts("PASS 11 inspectors, bounds and close actions");
+    puts("PASS 12 inspectors, bounds and close actions");
     state[@"panel"] = @"search";
     present(app,state);
     checkSegments(app,state,control(app.sidebar,OTSegmentBar.class,nil),@"filter_tab",@"SetFilter",4);
-    checkSegments(app,state,control(app.inspector,OTSegmentBar.class,nil),@"search_tab",@"SetSearchTab",2);
-    puts("PASS all six segment actions and selection after refresh");
+    checkSegments(app,state,control(app.inspector,OTSegmentBar.class,nil),@"search_tab",@"SetSearchTab",3);
+    puts("PASS all seven segment actions and selection after refresh");
     NSSegmentedControl *nav = control(app.sidebar,NSSegmentedControl.class,@"Navigation");
     assert(nav && nav.selectedSegment==1);
     NSArray *events = @[@"TogglePeoplePanel",@"ShowConversation",@"ToggleStatusPanel"];
@@ -148,7 +149,7 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
             Class glass = NSClassFromString(@"NSGlassEffectView");
             assert([bar.subviews.firstObject isKindOfClass:glass]);
         }
-        assert(bar.control.selectedSegment==(bar.control==nav ? 1 : 0));
+        assert(bar.control.selectedSegment==(bar.control==nav || bar.control.segmentCount==3 ? 1 : 0));
         assert(editor && editor==search.currentEditor && NSEqualRanges(editor.selectedRange,NSMakeRange(1,3)));
         assert([search.stringValue isEqual:@"review"]);
     }
@@ -215,6 +216,94 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
     puts("PASS signed-out view");
 }
 
+static NSDictionary *lastEvent(OTApp *app) {
+    assert(app.events.count);
+    return [NSJSONSerialization JSONObjectWithData:app.events.lastObject options:0 error:nil];
+}
+
+static void checkRoutes(OTApp *app, NSMutableDictionary *state) {
+    state[@"panel"] = @"";
+    NSArray *rooms = state[@"rooms"];
+    state[@"rooms"] = @[rooms[4], rooms[1], rooms[0], rooms[2], rooms[3], rooms[5]];
+    present(app,state);
+    assert([[app.sidebar roomForCommand:@"JumpRoomSlot" index:0] isEqual:@1]);
+    assert([[app.sidebar roomForCommand:@"StepUnread" index:1] isEqual:@2]);
+    state[@"collapsed_pinned"] = @YES;
+    present(app,state);
+    assert([[app.sidebar roomForCommand:@"JumpRoomSlot" index:0] isEqual:@2]);
+    state[@"collapsed_pinned"] = @NO;
+    state[@"rooms"] = rooms;
+    state[@"search"] = @"Planning";
+    present(app,state);
+    [app enqueue:@"JumpRoomSlot" number:0 value:nil extra:nil];
+    assert([lastEvent(app)[@"action"] isEqual:@"SelectRoom"] && [lastEvent(app)[@"number"] isEqual:@4]);
+    state[@"search"] = @"";
+    state[@"room_id"] = @4;
+    state[@"selected_room"] = @3;
+    present(app,state);
+    [app enqueue:@"Back" number:0 value:nil extra:nil];
+    assert([lastEvent(app)[@"number"] isEqual:@1]);
+    state[@"room_id"] = @1;
+    state[@"selected_room"] = @0;
+    present(app,state);
+    [app enqueue:@"ForwardHistory" number:0 value:nil extra:nil];
+    assert([lastEvent(app)[@"number"] isEqual:@4]);
+    puts("PASS visible-order slots, collapsed groups, unread and room history");
+    [app.window setContentSize:NSMakeSize(390,620)];
+    [app arrange];
+    [app.split layoutSubtreeIfNeeded];
+    assert(!app.sidebar.superview && app.detail.superview);
+    [app enqueue:@"ToggleSidebar" number:0 value:nil extra:nil];
+    [app.split layoutSubtreeIfNeeded];
+    assert(app.sidebar.superview && !app.detail.superview && NSWidth(app.sidebar.frame)==390);
+    [app enqueue:@"SelectRoom" number:1 value:nil extra:nil];
+    [app.split layoutSubtreeIfNeeded];
+    assert(!app.sidebar.superview && app.detail.superview && NSWidth(app.conversation.frame)==390);
+    [app enqueue:@"Find" number:0 value:nil extra:nil];
+    NSSearchField *find = control(app.conversation,NSSearchField.class,@"Find in chat");
+    assert(find && NSWidth(find.frame)>100);
+    find.stringValue = @"icon";
+    [find.delegate controlTextDidChange:[NSNotification notificationWithName:NSControlTextDidChangeNotification object:find]];
+    assert(control(app.conversation,NSButton.class,@"Next match"));
+    [app enqueue:@"EscapeKey" number:0 value:nil extra:nil];
+    assert(!control(app.conversation,NSSearchField.class,@"Find in chat"));
+    state[@"panel"] = @"info";
+    present(app,state);
+    assert(app.conversation.hidden && !app.inspector.hidden && !app.sidebar.superview);
+    state[@"panel"] = @"manage";
+    present(app,state);
+    [app enqueue:@"EscapeKey" number:0 value:nil extra:nil];
+    assert([lastEvent(app)[@"action"] isEqual:@"ToggleInfoPanel"]);
+    state[@"panel"] = @"search";
+    state[@"search_tab"] = @2;
+    state[@"server_search"] = @"Plan";
+    present(app,state);
+    NSTableView *matches = control(app.inspector,NSTableView.class,@"Matching chats");
+    assert(matches && matches.numberOfRows==1);
+    [matches selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+    assert([lastEvent(app)[@"number"] isEqual:@4]);
+    state[@"panel"] = @"";
+    state[@"room_id"] = @4;
+    state[@"selected_room"] = @3;
+    present(app,state);
+    [app enqueue:@"ToggleSidebar" number:0 value:nil extra:nil];
+    assert([lastEvent(app)[@"action"] isEqual:@"SetSearchTab"] && [lastEvent(app)[@"number"] isEqual:@2]);
+    state[@"panel"] = @"search";
+    state[@"search_tab"] = @0;
+    state[@"search_hits"] = @[@{@"id":@"remote-hit",@"chat":@"chat-ref",@"preview":@"Plan"}];
+    present(app,state);
+    NSButton *jump = control(app.inspector,NSButton.class,@"Go to message");
+    assert(jump);
+    [jump performClick:nil];
+    assert([lastEvent(app)[@"extra"] isEqual:@"remote-hit"] && [lastEvent(app)[@"value"] isEqual:@"chat-ref"]);
+    state[@"panel"] = @"";
+    present(app,state);
+    [app.window setContentSize:NSMakeSize(1170,650)];
+    [app arrange];
+    assert(app.sidebar.superview && app.detail.superview && !app.conversation.hidden);
+    puts("PASS single pane, nested Back, Find, global search, results and wide layout");
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -224,6 +313,7 @@ int main(void) {
         [app setup];
         [NSApp finishLaunching];
         checkNavigation(app,sample());
+        checkRoutes(app,sample());
         return 0;
     }
 }

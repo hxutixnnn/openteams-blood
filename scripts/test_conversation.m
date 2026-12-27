@@ -80,6 +80,11 @@ int main(void) {
         [messages addObject:message(161,@"Later")];
         render(view,model(1,[messages copy]));
         assert(NSMinY(table.visibleRect)<100);
+        render(view,model(2,@[message(200,@"Temporary room")]));
+        render(view,model(1,[messages copy]));
+        assert(NSMinY(table.visibleRect)<100);
+        [view scrollToLatest];
+        assert(NSMaxY(table.visibleRect)>=NSHeight(table.frame)-2);
         [table scrollRowToVisible:161];
         [view layoutSubtreeIfNeeded];
         [messages addObject:message(162,@"Final")];
@@ -172,8 +177,8 @@ int main(void) {
         assert([editor isKindOfClass:NSTextView.class] && [editor.string isEqual:draft[@"composer"]]);
         editor.selectedRange = NSMakeRange(3,4);
         NSButton *send = find(view,NSButton.class,@"Send message");
-        assert(send.enabled && find(view,NSButton.class,@"Search Teams"));
-        NSView *group = glassGroup(find(view,NSButton.class,@"Search Teams"));
+        assert(send.enabled && find(view,NSButton.class,@"Find in chat"));
+        NSView *group = glassGroup(find(view,NSButton.class,@"Find in chat"));
         NSView *tray = glassGroup(send);
         if ([view useGlass]) assert(group && tray && group!=tray && !glassGroup(table));
         [window setContentSize:NSMakeSize(410,640)];

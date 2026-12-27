@@ -30,15 +30,29 @@ typedef void (^OTEmit)(NSString *action, unsigned long long number, NSString *va
 - (void)apply:(NSDictionary *)model;
 - (void)focusComposer;
 @property(nonatomic) BOOL sidebarHidden;
+- (void)showFind;
+- (BOOL)closeFind;
+- (void)revealMessage:(NSNumber *)mid;
+- (void)scrollToLatest;
+- (void)updateHistoryBack:(BOOL)back forward:(BOOL)forward;
 @end
 
 @interface OTInspector : NSView
+@property(nonatomic) BOOL compact;
+- (void)focusField;
 - (instancetype)initWithEmit:(OTEmit)emit;
 - (void)apply:(NSDictionary *)model;
+@end
+
+@interface OTRoomCell : NSTableCellView
+- (void)configure:(NSDictionary *)room;
 @end
 
 @interface OTSidebar : NSView
 - (instancetype)initWithEmit:(OTEmit)emit;
 - (void)apply:(NSDictionary *)model;
 - (void)focusSearch;
+- (NSNumber *)roomForCommand:(NSString *)command index:(NSInteger)index;
+- (BOOL)clearSearch;
+- (void)scrollToTop;
 @end

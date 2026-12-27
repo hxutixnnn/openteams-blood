@@ -20,18 +20,22 @@ enum Msg {
     DeleteMsg(u64)
     UndoDeleteMsg
     RetryFailed(u64)
-    MarkUnread
+    MarkRead(u64)
+    MarkUnread(u64)
     MarkAllRead
-    TogglePinRoom
-    ToggleMuteRoom
+    TogglePinRoom(u64)
+    ToggleMuteRoom(u64)
     TogglePinMessage(u64)
     ToggleSaveMessage(u64)
     ToggleSavedPanel
     ToggleSearchPanel
+    ToggleInfoPanel
+    OpenSearch
+    LookupPerson(str)
     OpenNewChat
     SetSearchTab(u64)
     RunServerSearch
-    JumpToHit(str)
+    JumpToHit(str, str)
     StartChatWith(str, str)
     EscapeKey
     SignIn
@@ -70,8 +74,6 @@ enum Msg {
     ConfirmRenameGroup
     LeaveGroup
     DeleteCurrentChat
-    JumpRoomSlot(u64)
-    StepRoom(i64)
     PickImage
     MediaTick
     TranslateMsg(u64)
@@ -116,7 +118,18 @@ enum Msg {
     PickFile
 }
 
+struct ReplyDraft {
+    room: u64
+    parent: str
+    text: str
+}
+
 struct State {
+    reply_drafts: Vec<ReplyDraft> = Vec.new<ReplyDraft>()
+    jump_ref: str = ""
+    jump_id: u64 = 0
+    jump_serial: u64 = 0
+    tabs_room: u64 = 0
     needs_render: bool = true
     rooms: Vec<teams.Room>
     selected_room: u64
@@ -147,6 +160,7 @@ struct State {
     presence_last_fetch_secs: i64 = 0
     own_availability: str = "Available"
     own_status_note: str = ""
+    info_panel_open: bool = false
     status_panel_open: bool = false
     status_note_field: TextInput = TextInput {}
     thread_reply_target_id: Option<u64> = .None
@@ -317,6 +331,7 @@ fn save_dark_mode(dark: bool) -> bool needs { std.sys.Env, std.sys.Fs } {
 }
 
 fn close_all_panels(mut s: State) {
+    s.info_panel_open = false
     s.search_panel_open = false
     s.status_panel_open = false
     s.saved_panel_open = false
@@ -332,6 +347,7 @@ fn close_all_panels(mut s: State) {
 }
 
 fn has_open_panel(s: State) -> bool {
+    s.info_panel_open ||
     s.search_panel_open ||
     s.status_panel_open ||
     s.saved_panel_open ||
@@ -729,7 +745,70 @@ fn room_index(s: State, id: u64) -> Option<u64> {
     .None
 }
 
+fn parent_key(s: State, mid: u64) -> str {
+    if s.selected_room < s.rooms.len() {
+        for m in s.rooms[s.selected_room].messages {
+            if m.id == mid && !m.remote_id.is_empty() { return m.remote_id.clone() }
+        }
+    }
+    "local-${mid}"
+}
+
+fn switch_thread(mut s: State, next: Option<u64>) {
+    if s.open_thread_msg_id == next { return }
+    if s.selected_room < s.rooms.len() {
+        let room = s.rooms[s.selected_room].id
+        if s.open_thread_msg_id is .Some(old) && !s.thread_composer.value.is_empty() {
+            s.reply_drafts.push(ReplyDraft {room: room, parent: parent_key(s, old), text: s.thread_composer.value.clone()})
+        }
+        s.thread_composer.set("")
+        if next is .Some(mid) {
+            let key = parent_key(s, mid)
+            for i in 0..s.reply_drafts.len() {
+                if s.reply_drafts[i].room == room && s.reply_drafts[i].parent == key {
+                    try {
+                        let draft = s.reply_drafts.remove(i)?
+                        s.thread_composer.set(draft.text)
+                    } catch { std.NotFound {} => s.status_banner = "Could not restore thread draft." }
+                    break
+                }
+            }
+        }
+    }
+    s.open_thread_msg_id = next
+    s.thread_reply_target_id = .None
+}
+
+fn resolve_jump(mut s: State) {
+    if s.jump_ref.is_empty() || s.selected_room >= s.rooms.len() { return }
+    let ix = s.selected_room
+    if s.sync.msgs_in_flight && s.sync.msgs_target_room == s.rooms[ix].remote_id { return }
+    if s.chan_sync.pending != .Idle && s.fetching_channel == .Some(s.rooms[ix].id) { return }
+    let ref = s.jump_ref.clone()
+    s.jump_ref = ""
+    for m in s.rooms[ix].messages {
+        if m.remote_id == ref {
+            s.jump_id = m.id
+            s.jump_serial += 1
+            return
+        }
+        for r in m.replies {
+            if r.remote_id == ref {
+                let parent = m.id
+                s.jump_id = r.id
+                s.jump_serial += 1
+                switch_thread(mut s, .Some(parent))
+                return
+            }
+        }
+    }
+    s.status_banner = "Message outside loaded history. Showing the conversation."
+}
+
 fn restore_room(mut s: State, index: u64) {
+    switch_thread(mut s, .None)
+    s.jump_ref = ""
+    s.jump_id = 0
     s.selected_room = index
     s.composer.set(if index < s.rooms.len() { s.rooms[index].draft.clone() } else { "" })
     s.thread_composer.set("")
@@ -740,6 +819,15 @@ fn restore_room(mut s: State, index: u64) {
     s.editing_msg_id = .None
     s.open_thread_msg_id = .None
     s.thread_reply_target_id = .None
+}
+
+fn install_rooms(mut s: State, move combined: Vec<teams.Room>, selected_remote: str) {
+    let next = for i in 0..combined.len() {
+        if !selected_remote.is_empty() && combined[i].remote_id == selected_remote { break Option.Some(i) }
+    } else { .None }
+    if next.is_none() { switch_thread(mut s, .None) }
+    s.rooms = move combined
+    if next is .Some(ix) { s.selected_room = ix } else { restore_room(mut s, 0) }
 }
 
 fn merge_rooms(mut s: State, move incoming: Vec<teams.Room>) {
@@ -786,22 +874,7 @@ fn merge_rooms(mut s: State, move incoming: Vec<teams.Room>) {
     for i in 0..incoming.len() {
         combined.push(incoming[i].clone())
     }
-    s.rooms = move combined
-    if s.rooms.is_empty() {
-        restore_room(mut s, 0)
-        return
-    }
-    let found = for i in 0..s.rooms.len() {
-        if !selected_remote.is_empty() && s.rooms[i].remote_id == selected_remote {
-            s.selected_room = i
-            break true
-        }
-    } else {
-        false
-    }
-    if !found {
-        restore_room(mut s, 0)
-    }
+    install_rooms(mut s, move combined, selected_remote)
 }
 
 fn merge_channel_rooms(mut s: State, incoming: Vec<teams.Room>) {
@@ -833,18 +906,7 @@ fn merge_channel_rooms(mut s: State, incoming: Vec<teams.Room>) {
             combined.push(s.rooms[j].clone())
         }
     }
-    s.rooms = move combined
-    let found = for i in 0..s.rooms.len() {
-        if !selected_remote.is_empty() && s.rooms[i].remote_id == selected_remote {
-            s.selected_room = i
-            break true
-        }
-    } else {
-        false
-    }
-    if !found {
-        restore_room(mut s, 0)
-    }
+    install_rooms(mut s, move combined, selected_remote)
 }
 
 @derive(Copy, Eq)
@@ -1010,11 +1072,23 @@ fn select_room(mut s: State, ix: u64, move cmds: Timers) -> Timers needs { auth.
     move cmds
 }
 
+fn replace_history(mut s: State, ix: u64, move messages: Vec<teams.Message>) {
+    if ix == s.selected_room && s.open_thread_msg_id is .Some(mid) {
+        let key = parent_key(s, mid)
+        let next = for m in messages {
+            if m.remote_id == key { break Option.Some(m.id) }
+        } else { .None }
+        if next.is_none() { switch_thread(mut s, .None) }
+        else { s.open_thread_msg_id = next }
+    }
+    s.rooms[ix].messages = move messages
+    s.rooms[ix].messages_loaded = true
+}
+
 fn apply_channel_posts(mut s: State) {
     let .Some(id) = s.fetching_channel else { return }
     let .Some(ix) = room_index(s, id) else { return }
-    s.rooms[ix].messages = s.chan_sync.posts.clone()
-    s.rooms[ix].messages_loaded = true
+    replace_history(mut s, ix, s.chan_sync.posts.clone())
 }
 
 fn clear_session_state(mut s: State) needs { auth.MacNative } {
@@ -1080,6 +1154,23 @@ fn on(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth.Mac
         .ServerSearchChange(ch) => {
             s.server_search.set(ch)
         }
+        .ToggleInfoPanel => {
+            let next = !s.info_panel_open
+            close_all_panels(mut s)
+            s.info_panel_open = next
+        }
+        .OpenSearch => {
+            close_all_panels(mut s)
+            s.search_panel_open = true
+            s.search_tab = 2
+        }
+        .LookupPerson(query) => {
+            close_all_panels(mut s)
+            s.search_panel_open = true
+            s.search_tab = 1
+            s.server_search.set(query)
+            return on(mut s, .RunServerSearch, move cmds)
+        }
         .ToggleSearchPanel => {
             let open_next = !s.search_panel_open
             close_all_panels(mut s)
@@ -1094,6 +1185,7 @@ fn on(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth.Mac
             s.search_tab = tab
         }
         .RunServerSearch => {
+            if s.search_tab > 1 { return move cmds }
             let q = s.server_search.value.trim()
             if q.is_empty() { return move cmds }
             if s.auth_ctrl.tier != .Live {
@@ -1113,12 +1205,15 @@ fn on(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth.Mac
                 }
             }
         }
-        .JumpToHit(chat_ref) => {
+        .JumpToHit(chat_ref, message_ref) => {
             for i in 0..s.rooms.len() {
-                if s.rooms[i].remote_id == chat_ref || s.rooms[i].title == chat_ref {
-                    return select_room(mut s, i, move cmds)
+                if !chat_ref.is_empty() && (s.rooms[i].remote_id == chat_ref || s.rooms[i].channel_id == chat_ref) {
+                    cmds = select_room(mut s, i, move cmds)
+                    s.jump_ref = message_ref.clone()
+                    return move cmds
                 }
             }
+            s.status_banner = "Conversation unavailable in this account."
         }
         .StartChatWith(person_id, person_name) => {
             if s.auth_ctrl.tier != .Live {
@@ -1324,14 +1419,16 @@ fn on(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth.Mac
             }
         }
         .OpenThread(mid) => {
-            if s.open_thread_msg_id != .Some(mid) { s.thread_composer.set("") }
-            s.open_thread_msg_id = .Some(mid)
-            s.thread_reply_target_id = .None
+            if s.selected_room < s.rooms.len() {
+                for message in s.rooms[s.selected_room].messages {
+                    if message.id == mid {
+                        switch_thread(mut s, .Some(mid))
+                        break
+                    }
+                }
+            }
         }
-        .CloseThread => {
-            s.open_thread_msg_id = .None
-            s.thread_reply_target_id = .None
-        }
+        .CloseThread => switch_thread(mut s, .None)
         .SetThreadReplyTarget(opt) => {
             s.thread_reply_target_id = opt
         }
@@ -1486,9 +1583,25 @@ fn on(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth.Mac
                 return schedule_write(move cmds, 100u64)
             }
         }
-        .MarkUnread => {
-            if s.selected_room < s.rooms.len() {
-                s.rooms[s.selected_room].unread = 1
+        .MarkRead(id) => {
+            let .Some(ix) = room_index(s, id) else { return move cmds }
+            s.rooms[ix].unread = 0
+            sync_dock_badge(s)
+            persist_cache(s)
+            if s.auth_ctrl.session is .Some(sess) && s.rooms[ix].team_id.is_empty() &&
+                !s.rooms[ix].remote_id.is_empty() && s.rooms[ix].last_arrival_ms > 0 && !s.rooms[ix].last_client_msg_id.is_empty() {
+                let req = teams.MarkReadRequest {
+                    chat_id: s.rooms[ix].remote_id.clone()
+                    arrival_ms: s.rooms[ix].last_arrival_ms
+                    client_msg_id: s.rooms[ix].last_client_msg_id.clone()
+                }
+                if s.sync.start_mark_read(sess, req) { return schedule_sync(move cmds, 150u64) }
+            }
+        }
+        .MarkUnread(id) => {
+            let ix = if id == 0 { s.selected_room } else { room_index(s, id) ?? s.rooms.len() }
+            if ix < s.rooms.len() {
+                s.rooms[ix].unread = 1
                 sync_dock_badge(s)
             }
         }
@@ -1499,27 +1612,29 @@ fn on(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth.Mac
             sync_dock_badge(s)
             s.status_banner = "All read"
         }
-        .TogglePinRoom => {
-            if s.selected_room < s.rooms.len() {
-                let next_pin = !s.rooms[s.selected_room].pinned
-                s.rooms[s.selected_room].pinned = next_pin
-                if s.auth_ctrl.tier == .Live && !s.rooms[s.selected_room].remote_id.is_empty() && s.rooms[s.selected_room].team_id.is_empty() {
+        .TogglePinRoom(id) => {
+            let ix = if id == 0 { s.selected_room } else { room_index(s, id) ?? s.rooms.len() }
+            if ix < s.rooms.len() {
+                let next_pin = !s.rooms[ix].pinned
+                s.rooms[ix].pinned = next_pin
+                if s.auth_ctrl.tier == .Live && !s.rooms[ix].remote_id.is_empty() && s.rooms[ix].team_id.is_empty() {
                     if s.auth_ctrl.session is .Some(sess) {
-                        if s.controls_sync.start_toggle_pin_chat(sess, s.rooms[s.selected_room].remote_id.clone(), next_pin) {
+                        if s.controls_sync.start_toggle_pin_chat(sess, s.rooms[ix].remote_id.clone(), next_pin) {
                             return schedule_controls(move cmds, 150u64)
                         }
                     }
                 }
             }
         }
-        .ToggleMuteRoom => {
-            if s.selected_room < s.rooms.len() {
-                let next_mute = !s.rooms[s.selected_room].muted
-                s.rooms[s.selected_room].muted = next_mute
+        .ToggleMuteRoom(id) => {
+            let ix = if id == 0 { s.selected_room } else { room_index(s, id) ?? s.rooms.len() }
+            if ix < s.rooms.len() {
+                let next_mute = !s.rooms[ix].muted
+                s.rooms[ix].muted = next_mute
                 persist_cache(s)
-                if s.auth_ctrl.tier == .Live && !s.rooms[s.selected_room].remote_id.is_empty() && s.rooms[s.selected_room].team_id.is_empty() {
+                if s.auth_ctrl.tier == .Live && !s.rooms[ix].remote_id.is_empty() && s.rooms[ix].team_id.is_empty() {
                     if s.auth_ctrl.session is .Some(sess) {
-                        if s.controls_sync.start_set_muted(sess, s.rooms[s.selected_room].remote_id.clone(), next_mute) {
+                        if s.controls_sync.start_set_muted(sess, s.rooms[ix].remote_id.clone(), next_mute) {
                             return schedule_controls(move cmds, 150u64)
                         }
                     }
@@ -2139,14 +2254,6 @@ fn on(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth.Mac
                 return schedule_drafts(move cmds, 150u64)
             }
         }
-        .JumpRoomSlot(slot) => return select_room(mut s, slot, move cmds)
-        .StepRoom(delta) => {
-            if !s.rooms.is_empty() {
-                let len_i = s.rooms.len().to_i64()
-                let next_i = (s.selected_room.to_i64() + delta + len_i) % len_i
-                return select_room(mut s, next_i.to_u64(), move cmds)
-            }
-        }
         .PickImage => {
             if s.selected_room >= s.rooms.len() { return move cmds }
             if s.auth_ctrl.tier != .Live || s.rooms[s.selected_room].remote_id.is_empty() || !s.rooms[s.selected_room].team_id.is_empty() {
@@ -2445,11 +2552,13 @@ fn on(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth.Mac
             let open_next = !s.tabs_panel_open
             close_all_panels(mut s)
             s.tabs_panel_open = open_next
+            if s.tabs_panel_open { s.chat_tabs.clear() }
             if s.tabs_panel_open && s.auth_ctrl.tier == .Live && s.selected_room < s.rooms.len() {
                 let rid = s.rooms[s.selected_room].remote_id.clone()
                 if rid.starts_with("19:") {
                     if s.auth_ctrl.session is .Some(sess) {
                         if s.ws_sync.start_list_tabs(sess, rid) {
+                            s.tabs_room = s.rooms[s.selected_room].id
                             return schedule_workspace(move cmds, 150u64)
                         }
                     }
@@ -2470,6 +2579,7 @@ fn on(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth.Mac
             if rid.starts_with("19:") {
                 if s.auth_ctrl.session is .Some(sess) {
                     if s.ws_sync.start_add_tab(sess, rid, app_id) {
+                        s.tabs_room = s.rooms[s.selected_room].id
                         return schedule_workspace(move cmds, 150u64)
                     }
                 }
@@ -2485,6 +2595,7 @@ fn on(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth.Mac
                 if s.auth_ctrl.session is .Some(sess) {
                     s.pending_delete_tab_id = tab_id.clone()
                     if s.ws_sync.start_delete_tab(sess, rid, tab_id) {
+                        s.tabs_room = s.rooms[s.selected_room].id
                         return schedule_workspace(move cmds, 150u64)
                     }
                     s.pending_delete_tab_id = ""
@@ -2544,6 +2655,9 @@ fn on(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth.Mac
                         s.last_invitation = s.ws_sync.invitation.clone()
                         s.invite_email_field.set("")
                         s.status_banner = "Guest invitation created"
+                    } else if (prev_op == .ListTabs || prev_op == .AddTab || prev_op == .DeleteTab) &&
+                        (s.selected_room >= s.rooms.len() || s.rooms[s.selected_room].id != s.tabs_room) {
+                        s.pending_delete_tab_id = ""
                     } else if prev_op == .ListTabs {
                         s.chat_tabs = s.ws_sync.tabs.clone()
                     } else if prev_op == .AddTab {
@@ -2963,15 +3077,15 @@ fn on(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth.Mac
             }
         }
         .EscapeKey => {
-            if s.editing_msg_id.is_some() {
-                s.editing_msg_id = .None
-                s.edit_field.set("")
-            } else if has_open_panel(s) {
+            if has_open_panel(s) {
                 close_all_panels(mut s)
             } else if s.thread_reply_target_id.is_some() {
                 s.thread_reply_target_id = .None
             } else if s.open_thread_msg_id.is_some() {
-                s.open_thread_msg_id = .None
+                switch_thread(mut s, .None)
+            } else if s.editing_msg_id.is_some() {
+                s.editing_msg_id = .None
+                s.edit_field.set("")
             }
         }
         .SignIn => {
@@ -3038,29 +3152,7 @@ fn on(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth.Mac
             if move out.msgs_updated is .Some(new_msgs) {
                 for i in 0..s.rooms.len() {
                     if s.rooms[i].remote_id == out.msgs_room_id {
-                        let open_remote = ""
-                        if i == s.selected_room {
-                            if s.open_thread_msg_id is .Some(oid) {
-                                for j in 0..s.rooms[i].messages.len() {
-                                    if s.rooms[i].messages[j].id == oid {
-                                        open_remote = s.rooms[i].messages[j].remote_id.clone()
-                                        break
-                                    }
-                                }
-                            }
-                        }
-                        s.rooms[i].messages = move new_msgs
-                        s.rooms[i].messages_loaded = true
-                        if i == s.selected_room && !open_remote.is_empty() {
-                            let remapped: Option<u64> = .None
-                            for j in 0..s.rooms[i].messages.len() {
-                                if s.rooms[i].messages[j].remote_id == open_remote {
-                                    remapped = .Some(s.rooms[i].messages[j].id)
-                                    break
-                                }
-                            }
-                            s.open_thread_msg_id = remapped
-                        }
+                        replace_history(mut s, i, move new_msgs)
                         break
                     }
                 }
@@ -3166,6 +3258,12 @@ fn on(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth.Mac
                     s.people_hits = s.search_sync.people.clone()
                 } else if prev_op == .CreateChat && !s.search_sync.chat_id.is_empty() {
                     let cid = s.search_sync.chat_id.clone()
+                    for i in 0..s.rooms.len() {
+                        if s.rooms[i].remote_id == cid {
+                            s.pending_new_chat_name = ""
+                            return select_room(mut s, i, move cmds)
+                        }
+                    }
                     let title = if s.pending_new_chat_name.is_empty() { "New chat" } else { s.pending_new_chat_name.clone() }
                     s.pending_new_chat_name = ""
                     s.rooms.push(teams.Room {

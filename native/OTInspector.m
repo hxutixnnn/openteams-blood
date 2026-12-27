@@ -37,7 +37,7 @@ static BOOL OTFileLink(NSString *link) {
 static const CGFloat OTInset = 16;
 static const CGFloat OTBodyWidth = 292;
 
-@interface OTInspector () <NSSearchFieldDelegate>
+@interface OTInspector () <NSSearchFieldDelegate, NSTableViewDelegate, NSTableViewDataSource>
 @end
 
 @implementation OTInspector {
@@ -53,6 +53,10 @@ static const CGFloat OTBodyWidth = 292;
     NSString *_lastText;
     NSDictionary *_state;
     CGFloat _y;
+    NSBox *_edge;
+    NSButton *_close;
+    NSMutableDictionary *_positions;
+    NSArray *_matches;
 }
 
 - (BOOL)isFlipped { return YES; }
@@ -61,22 +65,27 @@ static const CGFloat OTBodyWidth = 292;
     self = [super initWithFrame:NSMakeRect(0, 0, 340, 500)];
     if (!self) return nil;
     _emit = [emit copy];
-    NSBox *edge = [[NSBox alloc] initWithFrame:NSMakeRect(0,0,1,NSHeight(self.bounds))];
+    _positions = [NSMutableDictionary dictionary];
+    NSBox *edge = _edge = [[NSBox alloc] initWithFrame:NSMakeRect(0,0,1,NSHeight(self.bounds))];
     edge.boxType = NSBoxSeparator;
     edge.autoresizingMask = NSViewHeightSizable;
     [self addSubview:edge];
     _heading = [NSTextField labelWithString:@""];
     _heading.font = [NSFont systemFontOfSize:16 weight:NSFontWeightSemibold];
-    _heading.frame = NSMakeRect(24, 18, 258, 22);
+    _heading.frame = NSMakeRect(50,18,240,22);
+    _heading.alignment = NSTextAlignmentCenter;
     [self addSubview:_heading];
 
-    NSButton *close = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"xmark"
+    NSButton *close = _close = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"chevron.left"
                                                      accessibilityDescription:@"Close inspector"]
                                         target:self action:@selector(closePanel:)];
-    close.frame = NSMakeRect(292, 13, 32, 32);
+    close.frame = NSMakeRect(14, 13, 32, 32);
     close.bezelStyle = NSBezelStyleCircular;
     close.accessibilityLabel = @"Close inspector";
-    close.toolTip = @"Close (Esc)";
+    close.toolTip = @"Back (Esc)";
+    [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(refreshStyle:)
+        name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
+    [self refreshStyle:nil];
     [self addSubview:close];
 
     NSBox *line = [[NSBox alloc] initWithFrame:NSMakeRect(OTInset, 57, 340 - 2 * OTInset, 1)];
@@ -94,12 +103,27 @@ static const CGFloat OTBodyWidth = 292;
     return self;
 }
 
+- (void)setCompact:(BOOL)compact { _compact = compact; _edge.hidden = compact; }
+- (void)refreshStyle:(NSNotification *)note {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if (@available(macOS 26.0,*)) {
+        _close.bezelStyle = OTUseGlass() ? NSBezelStyleGlass : NSBezelStyleCircular;
+        _close.borderShape = NSControlBorderShapeCircle;
+    }
+#endif
+}
+- (void)focusField {
+    if (!_field) return;
+    [_field scrollRectToVisible:_field.bounds];
+    [self.window makeFirstResponder:_field];
+    [_field selectText:nil];
+}
 - (void)closePanel:(id)sender {
     NSString *action = @{
         @"search": @"ToggleSearchPanel", @"status": @"ToggleStatusPanel", @"people": @"TogglePeoplePanel",
         @"meetings": @"ToggleMeetingsPanel", @"tabs": @"ToggleTabsPanel", @"forward": @"CloseForward",
         @"schedule": @"ToggleSchedulePanel", @"manage": @"ToggleManagePanel", @"gif": @"ToggleGifPanel",
-        @"file": @"CloseFilePreview", @"saved": @"ToggleSavedPanel"
+        @"file": @"CloseFilePreview", @"saved": @"ToggleSavedPanel", @"info": @"ToggleInfoPanel"
     }[_state[@"panel"] ?: @""];
     if (action) _emit(action, 0, @"", @"");
 }
@@ -125,6 +149,9 @@ static const CGFloat OTBodyWidth = 292;
 - (OTInspectorButton *)button:(NSString *)title event:(NSString *)event value:(NSString *)value {
     OTInspectorButton *b = [[OTInspectorButton alloc] initWithFrame:NSZeroRect];
     b.title = title;
+    b.cell.lineBreakMode = NSLineBreakByTruncatingTail;
+    b.toolTip = title;
+    b.accessibilityLabel = title;
     b.bezelStyle = NSBezelStylePush;
     b.target = self;
     b.action = @selector(performButton:);
@@ -228,6 +255,14 @@ static const CGFloat OTBodyWidth = 292;
     }
     if (command == @selector(insertNewline:) && _returnEvent.length) {
         _lastText = nil;
+        if ([_returnEvent isEqual:@"SelectRoom"]) {
+            if (_matches.count) {
+                _emit(@"SelectRoom",[_matches.firstObject[@"id"] unsignedLongLongValue],@"",@"");
+                return YES;
+            }
+            NSBeep();
+            return YES;
+        }
         _emit(_returnEvent, 0, @"", @"");
         return YES;
     }
@@ -241,7 +276,7 @@ static const CGFloat OTBodyWidth = 292;
 }
 
 - (void)selectSearchTab:(NSSegmentedControl *)sender {
-    _emit(@"SetSearchTab", sender.selectedSegment, @"", @"");
+    _emit(@"SetSearchTab", (sender.selectedSegment+2)%3, @"", @"");
     [self.window makeFirstResponder:_field];
 }
 
@@ -251,22 +286,73 @@ static const CGFloat OTBodyWidth = 292;
         [self separator];
         [self title:OTJoined(@[item[@"title"] ?: @"", item[@"sender"] ?: @""])];
         [self detail:item[@"preview"]];
-        [self buttons:@[[self button:@"Open conversation" event:@"JumpToHit"
-                              value:item[saved ? @"chat_id" : @"chat"]]]];
+        NSString *identifier = item[saved ? @"message_id" : @"id"];
+        OTInspectorButton *jump = [self button:identifier.length ? @"Go to message" : @"Open conversation"
+                                         event:@"JumpToHit" value:item[saved ? @"chat_id" : @"chat"]];
+        jump.extra = identifier ?: @"";
+        [self buttons:@[jump]];
     }
 }
 
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)table { return _matches.count; }
+- (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
+    OTRoomCell *cell = [table makeViewWithIdentifier:@"result" owner:self];
+    if (!cell) {
+        cell = [[OTRoomCell alloc] initWithFrame:NSMakeRect(0,0,OTBodyWidth,70)];
+        cell.identifier = @"result";
+    }
+    [cell configure:_matches[row]];
+    return cell;
+}
+- (void)tableViewSelectionDidChange:(NSNotification *)notification {
+    NSTableView *table = notification.object;
+    NSInteger row = table.selectedRow;
+    if (row >= 0 && row < (NSInteger)_matches.count) _emit(@"SelectRoom",[_matches[row][@"id"] unsignedLongLongValue],@"",@"");
+}
 - (void)search {
-    BOOL directory = [_state[@"search_tab"] boolValue];
+    NSInteger mode = [_state[@"search_tab"] integerValue];
+    BOOL directory = mode == 1;
     if (!_tabs) {
-        _tabs = [[OTSegmentBar alloc] initWithLabels:@[@"Messages", @"New chat"] target:self action:@selector(selectSearchTab:)];
+        _tabs = [[OTSegmentBar alloc] initWithLabels:@[@"Chats", @"Messages", @"People"] target:self action:@selector(selectSearchTab:)];
         _tabs.control.accessibilityLabel = @"Search type";
         _tabs.control.segmentDistribution = NSSegmentDistributionFillEqually;
         [_body addSubview:_tabs];
     }
-    _tabs.control.selectedSegment = directory ? 1 : 0;
+    _tabs.control.selectedSegment = (mode+1)%3;
     _tabs.frame = NSMakeRect(OTInset, _y, OTBodyWidth, 32);
     _y = NSMaxY(_tabs.frame) + 12;
+    if (mode == 2) {
+        [self field:@"Search chats" key:@"server_search" event:@"ServerSearchChange" submit:@"SelectRoom" title:nil];
+        NSString *query = [_state[@"server_search"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        NSMutableArray *matches = [NSMutableArray array];
+        for (NSDictionary *room in _state[@"rooms"]) {
+            if (query.length && ![room[@"title"] localizedCaseInsensitiveContainsString:query] &&
+                ![room[@"topic"] localizedCaseInsensitiveContainsString:query]) continue;
+            [matches addObject:room];
+        }
+        _matches = matches;
+        if (matches.count) {
+            NSTableView *list = [[NSTableView alloc] initWithFrame:NSMakeRect(OTInset,_y,OTBodyWidth,70*matches.count)];
+            list.headerView = nil;
+            list.style = NSTableViewStylePlain;
+            list.rowHeight = 70;
+            list.intercellSpacing = NSZeroSize;
+            list.backgroundColor = NSColor.clearColor;
+            list.accessibilityLabel = @"Matching chats";
+            NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:@"chat"];
+            column.width = OTBodyWidth;
+            [list addTableColumn:column];
+            list.delegate = self;
+            list.dataSource = self;
+            [_body addSubview:list];
+            [list reloadData];
+            _y += 70*matches.count;
+        } else {
+            [self title:@"No matching chats"];
+            [self buttons:@[[self button:@"Clear filters" event:@"ServerSearchChange"]]];
+        }
+        return;
+    }
     [self field:directory ? @"Search people" : @"Search messages" key:@"server_search"
           event:@"ServerSearchChange" submit:@"RunServerSearch" title:@"Search"];
     if (![_state[@"search_complete"] boolValue]) {
@@ -333,12 +419,13 @@ static const CGFloat OTBodyWidth = 292;
     [self options:@"Work location" titles:@[@"No location", @"Office", @"Remote", @"Time off"]
            values:@[@"", @"Office", @"Remote", @"TimeOff"] active:_state[@"work_location"] event:@"SetWorkLocation"];
     [self separator];
-    [self buttons:@[[self button:@"Saved" event:@"ToggleSavedPanel"],
+    [self buttons:@[[self button:@"Meetings" event:@"ToggleMeetingsPanel"],[self button:@"Saved" event:@"ToggleSavedPanel"],
                     [self button:[_state[@"dark_mode"] boolValue] ? @"Use light theme" : @"Use dark theme"
                            event:@"ToggleTheme"]]];
 }
 
 - (void)people {
+    [self buttons:@[[self button:@"Find people" event:@"OpenNewChat"]]];
     [self field:@"Guest email" key:@"invite_email_field" event:@"InviteEmailChange" submit:@"InviteGuest" title:@"Invite"];
     NSDictionary *invite = _state[@"last_invitation"];
     if ([invite[@"email"] length]) {
@@ -360,7 +447,8 @@ static const CGFloat OTBodyWidth = 292;
     for (NSDictionary *c in _state[@"contacts_list"]) {
         [self title:c[@"display_name"]];
         [self detail:OTJoined(@[c[@"email"] ?: @"", c[@"job_title"] ?: @""])];
-        [self buttons:@[[self button:@"View profile" event:@"ViewPersonProfile" value:c[@"id"]]]];
+        [self buttons:@[[self button:@"View profile" event:@"ViewPersonProfile" value:c[@"id"]],
+                        [self button:@"Message" event:@"LookupPerson" value:[c[@"email"] length] ? c[@"email"] : c[@"display_name"]]]];
     }
 }
 
@@ -494,22 +582,61 @@ static const CGFloat OTBodyWidth = 292;
     }
 }
 
+- (void)info {
+    [self buttons:@[[self button:@"Find in chat" event:@"Find"],[self button:@"Manage" event:@"ToggleManagePanel"]]];
+    if (![_state[@"room_channel"] boolValue])
+        [self buttons:@[[self button:@"Chat tabs" event:@"ToggleTabsPanel"],[self button:@"Scheduled" event:@"ToggleSchedulePanel"]]];
+    for (NSString *section in @[@"Files",@"Links"]) {
+        [self separator];
+        [self title:section];
+        BOOL found = NO;
+        for (NSDictionary *message in [_state[@"messages"] reverseObjectEnumerator]) {
+            if ([message[@"deleted"] boolValue]) continue;
+            BOOL hasItem = NO;
+            if ([section isEqual:@"Files"]) {
+                for (NSDictionary *file in message[@"file_attachments"]) {
+                    if (![file[@"url"] length]) continue;
+                    [self detail:file[@"name"]];
+                    OTInspectorButton *fileButton = [self button:@"Preview" event:@"OpenFilePreview" value:file[@"name"]];
+                    fileButton.extra = file[@"url"];
+                    [self buttons:@[fileButton]];
+                    hasItem = YES;
+                }
+            } else if ([message[@"url"] length]) {
+                [self detail:message[@"url"]];
+                [self links:message[@"url"] title:@"Open link"];
+                hasItem = YES;
+            }
+            if (hasItem) {
+                OTInspectorButton *jump = [self button:@"Go to message" event:@"RevealMessage"];
+                jump.number = [message[@"id"] unsignedLongLongValue];
+                [self buttons:@[jump]];
+                found = YES;
+            }
+        }
+        if (!found) [self detail:@"None in loaded messages."];
+    }
+}
+
 - (void)apply:(NSDictionary *)model {
     NSString *panel = model[@"panel"] ?: @"";
     NSDictionary *titles = @{
-        @"search": @"Search Teams", @"status": @"Status & account", @"people": @"People & guests",
+        @"search": @"Search Teams", @"status": @"Account", @"people": @"People",
         @"meetings": @"Meetings & calendar", @"tabs": @"Chat tabs", @"forward": @"Forward message",
         @"schedule": @"Scheduled messages", @"manage": @"Manage conversation", @"gif": @"GIFs",
-        @"file": @"File preview", @"saved": @"Saved messages"
+        @"file": @"File preview", @"saved": @"Saved Messages", @"info": @"Conversation Info"
     };
-    BOOL roomPanel = [@[@"tabs", @"forward", @"schedule", @"manage", @"gif"] containsObject:panel];
+    BOOL roomPanel = [@[@"info", @"tabs", @"forward", @"schedule", @"manage", @"gif"] containsObject:panel];
     BOOL hasRoom = [model[@"selected_room"] unsignedIntegerValue] < [model[@"rooms"] count];
     BOOL switched = ![panel isEqual:_state[@"panel"]] ||
         (roomPanel && (![_state[@"room_id"] isEqual:model[@"room_id"]] ||
                        [_state[@"hasRoom"] boolValue] != hasRoom));
+    if ([model[@"signed_out"] boolValue]) [_positions removeAllObjects];
+    else if (switched && _state) _positions[_state[@"panel"]] = @(NSMinY(_scroll.documentVisibleRect));
     if (switched) {
         [_tabs removeFromSuperview];
         _tabs = nil;
+        _matches = nil;
         _field.delegate = nil;
         [_field removeFromSuperview];
         _field = nil;
@@ -523,7 +650,8 @@ static const CGFloat OTBodyWidth = 292;
         return;
     }
     NSDictionary *keys = @{
-        @"search": @[@"search_tab", @"search_complete", @"search_hits", @"people_hits"],
+        @"info": @[@"messages"],
+        @"search": @[@"rooms", @"server_search", @"search_tab", @"search_complete", @"search_hits", @"people_hits"],
         @"status": @[@"account_label", @"status_detail", @"signed_out", @"dark_mode", @"own_availability", @"work_location"],
         @"people": @[@"last_invitation", @"contacts_list", @"selected_profile"],
         @"meetings": @[@"last_meeting", @"calendar_events"],
@@ -552,6 +680,7 @@ static const CGFloat OTBodyWidth = 292;
         _y = 16;
         if (roomPanel) [self title:hasRoom ? state[@"room_title"] : @"Select a conversation first."];
         if ([panel isEqual:@"search"]) [self search];
+        if ([panel isEqual:@"info"] && hasRoom) [self info];
         if ([panel isEqual:@"status"]) [self status];
         if ([panel isEqual:@"people"]) [self people];
         if ([panel isEqual:@"meetings"]) [self meetings];
@@ -564,7 +693,8 @@ static const CGFloat OTBodyWidth = 292;
         if ([panel isEqual:@"saved"]) [self messages:state[@"saved_entries"] saved:YES];
         if ([state[@"loading"] boolValue]) [self detail:@"Loading…"];
         [_body setFrameSize:NSMakeSize(OTBodyWidth + 2 * OTInset, _y + 16)];
-        if (resetScroll) [_body scrollPoint:NSZeroPoint];
+        if (resetScroll || ([panel isEqual:@"search"] && _lastText))
+            [_body scrollPoint:NSMakePoint(0,switched ? [_positions[panel] doubleValue] : 0)];
     }
     if (!_field) return;
     NSString *text = model[_fieldKey] ?: @"";

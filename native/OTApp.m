@@ -80,6 +80,8 @@ static const CGFloat OTMinimumConversation = 360;
 @property NSString *renderPath;
 @property BOOL closing, applying, shown, focusFilter;
 @property CGFloat sidebarWidth;
+@property BOOL showList, pendingNavigation, pendingFind, focusGlobal, pendingComposer;
+@property NSMutableArray *backStack, *forwardStack, *parentPanels;
 @end
 
 static OTApp *client;
@@ -103,22 +105,144 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0
         timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
 }
-- (void)enqueue:(NSString *)action number:(uint64_t)number value:(NSString *)value extra:(NSString *)extra {
-    if (_applying || _closing) return;
-    if ([action isEqual:@"ToggleSidebar"] && !_sidebar.superview && !_inspector.hidden && ![self fitsBothPanes]) {
-        [self enqueue:@"ShowConversation" number:0 value:nil extra:nil];
-        if ([_model[@"sidebar_visible"] boolValue]) return;
-    }
+- (BOOL)compact { return NSWidth(_split.bounds) < OTMinimumConversation + OTInspectorWidth; }
+
+- (NSDictionary *)location:(NSDictionary *)model {
+    return @{@"room":model[@"room_id"] ?: @0, @"thread":model[@"open_thread_msg_id"] ?: @0,
+             @"panel":model[@"panel"] ?: @"", @"tab":model[@"search_tab"] ?: @0};
+}
+
+- (void)queue:(NSString *)action number:(uint64_t)number value:(NSString *)value extra:(NSString *)extra {
     NSDictionary *event = @{@"action":action, @"number":@(number), @"value":value ?: @"", @"extra":extra ?: @""};
     NSData *data = [NSJSONSerialization dataWithJSONObject:event options:0 error:nil];
     if (!data) return;
     if (!_events.count) [self wake];
     [_events addObject:data];
 }
+- (void)route:(NSString *)action number:(uint64_t)number {
+    [self queue:action number:number value:nil extra:nil];
+}
+- (void)travel:(BOOL)forward {
+    NSMutableArray *from = forward ? _forwardStack : _backStack;
+    NSMutableArray *to = forward ? _backStack : _forwardStack;
+    while (from.count) {
+        NSDictionary *place = from.lastObject;
+        [from removeLastObject];
+        NSNumber *room = place[@"room"];
+        if (![[_model[@"rooms"] valueForKey:@"id"] containsObject:room]) continue;
+        [to addObject:[self location:_model]];
+        _showList = NO;
+        [self arrange];
+        if (![room isEqual:_model[@"room_id"]]) [self route:@"SelectRoom" number:room.unsignedLongLongValue];
+        else [self route:@"ShowConversation" number:0];
+        if ([place[@"thread"] unsignedLongLongValue]) [self route:@"OpenThread" number:[place[@"thread"] unsignedLongLongValue]];
+        NSString *panel = place[@"panel"];
+        NSString *open = @{@"search":@"OpenSearch", @"saved":@"ToggleSavedPanel", @"people":@"TogglePeoplePanel",
+                           @"status":@"ToggleStatusPanel", @"info":@"ToggleInfoPanel", @"meetings":@"ToggleMeetingsPanel",
+                           @"tabs":@"ToggleTabsPanel", @"manage":@"ToggleManagePanel", @"schedule":@"ToggleSchedulePanel"}[panel];
+        if (open) [self route:open number:0];
+        if ([panel isEqual:@"search"]) [self route:@"SetSearchTab" number:[place[@"tab"] unsignedLongLongValue]];
+        return;
+    }
+}
+- (void)enqueue:(NSString *)action number:(uint64_t)number value:(NSString *)value extra:(NSString *)extra {
+    if (_applying || _closing) return;
+    if ([action isEqual:@"ToggleSidebar"] && !_sidebar.superview && !_inspector.hidden && ![self fitsBothPanes]) {
+        [self enqueue:@"ShowConversation" number:0 value:nil extra:nil];
+        if ([_model[@"sidebar_visible"] boolValue]) return;
+    }
+    BOOL panel = !_inspector.hidden;
+    BOOL thread = [_model[@"open_thread_msg_id"] unsignedLongLongValue] != 0;
+    if (panel && _parentPanels.count) {
+        NSString *close = @{@"file":@"CloseFilePreview", @"saved":@"ToggleSavedPanel", @"search":@"ToggleSearchPanel",
+                            @"tabs":@"ToggleTabsPanel", @"meetings":@"ToggleMeetingsPanel", @"manage":@"ToggleManagePanel",
+                            @"schedule":@"ToggleSchedulePanel"}[_model[@"panel"]];
+        if ([action isEqual:@"Back"] || [action isEqual:@"EscapeKey"] || [action isEqual:close]) {
+            NSString *parent = _parentPanels.lastObject;
+            [_parentPanels removeLastObject];
+            [self route:parent number:0];
+            return;
+        }
+    }
+    if ([action isEqual:@"JumpRoomSlot"] || [action isEqual:@"StepRoom"] || [action isEqual:@"StepUnread"]) {
+        NSNumber *room = [_sidebar roomForCommand:action index:number];
+        if (!room) { NSBeep(); return; }
+        action = @"SelectRoom";
+        number = room.unsignedLongLongValue;
+    }
+    if ([action isEqual:@"Find"]) {
+        _showList = NO;
+        if (panel) { _pendingFind = YES; [self route:@"ShowConversation" number:0]; }
+        else { [self arrange]; [_conversation showFind]; }
+        return;
+    }
+    if ([action isEqual:@"Latest"]) {
+        _showList = NO;
+        [self arrange];
+        [_conversation scrollToLatest];
+        return;
+    }
+    if ([action isEqual:@"RevealMessage"]) {
+        [self route:@"ShowConversation" number:0];
+        if (thread) [self route:@"CloseThread" number:0];
+        _showList = NO;
+        [_conversation revealMessage:@(number)];
+        return;
+    }
+    if ([action isEqual:@"ForwardHistory"]) { [self travel:YES]; return; }
+    if ([action isEqual:@"Back"] || [action isEqual:@"EscapeKey"]) {
+        if (!panel && [_conversation closeFind]) return;
+        if (panel || thread || [_model[@"editing_msg_id"] unsignedLongLongValue]) {
+            [self route:@"EscapeKey" number:0]; return;
+        }
+        if (_sidebar.superview && [_sidebar clearSearch]) return;
+        if (self.compact && !_showList && ![_backStack.lastObject[@"panel"] length]) {
+            _showList = YES;
+            [self arrange];
+        } else if ([action isEqual:@"Back"] || [_backStack.lastObject[@"panel"] length]) [self travel:NO];
+        else [_window makeFirstResponder:nil];
+        return;
+    }
+    if (self.compact && [action isEqual:@"ToggleSidebar"]) {
+        if ([_conversation closeFind]) return;
+        if (thread && !_showList) [self route:@"CloseThread" number:0];
+        else if (!_showList && [_backStack.lastObject[@"panel"] length]) [self travel:NO];
+        else { _showList = !_showList; [self arrange]; }
+        return;
+    }
+    if ([action isEqual:@"OpenSearch"] || [action isEqual:@"OpenNewChat"]) {
+        if ([_model[@"panel"] isEqual:@"search"]) [_inspector focusField];
+        else _focusGlobal = YES;
+    }
+    if ([action isEqual:@"OpenThread"]) _showList = NO;
+    if ([action isEqual:@"SelectRoom"] && number == [_model[@"room_id"] unsignedLongLongValue] && !panel && !thread) {
+        _showList = NO;
+        [self arrange];
+        return;
+    }
+    if ([action isEqual:@"ShowConversation"] && !panel) [_sidebar scrollToTop];
+    if ([action isEqual:@"SelectRoom"] || [action isEqual:@"JumpToHit"] || [action isEqual:@"StartChatWith"]) {
+        _pendingNavigation = YES;
+        _showList = NO;
+        [self arrange];
+    }
+    [self queue:action number:number value:value extra:extra];
+}
 - (void)command:(id)sender {
     NSString *name = [sender representedObject];
-    if ([name isEqual:@"FocusComposer"]) { [_conversation focusComposer]; return; }
+    if ([name isEqual:@"FocusComposer"]) {
+        _showList = NO;
+        if (self.compact && !_inspector.hidden) {
+            _pendingComposer = YES;
+            [self route:@"ShowConversation" number:0];
+            return;
+        }
+        [self arrange];
+        [_conversation focusComposer];
+        return;
+    }
     if ([name isEqual:@"FocusSearch"]) {
+        if (self.compact) { _showList = YES; [self arrange]; }
         if (!_sidebar.superview) {
             _focusFilter = YES;
             if ([_model[@"sidebar_visible"] boolValue])
@@ -147,7 +271,9 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     if ([action isEqual:@"ToggleTheme"]) return YES;
     if ([action isEqual:@"SignIn"]) return [_model[@"signed_out"] boolValue];
     if ([action isEqual:@"SignOut"]) return ![_model[@"signed_out"] boolValue];
-    if (_conversation.hidden) return NO;
+    if (!_welcome.hidden) return NO;
+    if ([action isEqual:@"ToggleTabsPanel"] && [_model[@"room_channel"] boolValue]) return NO;
+    if ([action isEqual:@"ForwardHistory"]) return _forwardStack.count > 0;
     if ([action isEqual:@"TogglePinRoom"]) item.title = [_model[@"room_pinned"] boolValue] ? @"Unpin Conversation" : @"Pin Conversation";
     if ([action isEqual:@"ToggleMuteRoom"]) item.title = [_model[@"room_muted"] boolValue] ? @"Unmute Conversation" : @"Mute Conversation";
     return YES;
@@ -176,8 +302,13 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     NSMenu *view = submenu(bar,@"View");
     [self add:@"Toggle Sidebar" in:view action:@"ToggleSidebar" key:@"\\"];
     [self add:@"Switch Appearance" in:view action:@"ToggleTheme" key:@"L"];
-    [self add:@"Filter Conversations" in:view action:@"FocusSearch" key:@"f"];
-    [self add:@"Search Teams" in:view action:@"ToggleSearchPanel" key:@"k"];
+    [self add:@"Filter Conversations" in:view action:@"FocusSearch" key:@"F"];
+    [self add:@"Search Teams" in:view action:@"OpenSearch" key:@"k"];
+    [self add:@"Find in Conversation" in:view action:@"Find" key:@"f"];
+    [self add:@"Conversation Info" in:view action:@"ToggleInfoPanel" key:@"i"];
+    [self add:@"Back" in:view action:@"Back" key:@"["];
+    [self add:@"Forward" in:view action:@"ForwardHistory" key:@"]"];
+    [self add:@"Latest Message" in:view action:@"Latest" key:@"j"];
     [self add:@"Saved Messages" in:view action:@"ToggleSavedPanel" key:@""];
     [self add:@"People" in:view action:@"TogglePeoplePanel" key:@""];
     [self add:@"Meetings" in:view action:@"ToggleMeetingsPanel" key:@""];
@@ -192,7 +323,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     [self add:@"Chat Tabs" in:chat action:@"ToggleTabsPanel" key:@""];
     [self add:@"Manage Chat" in:chat action:@"ToggleManagePanel" key:@""];
     [chat addItem:NSMenuItem.separatorItem];
-    for (int i=0; i<5; i++) {
+    for (int i=0; i<9; i++) {
         [self add:[NSString stringWithFormat:@"Conversation %d",i+1] in:chat action:@"JumpRoomSlot" key:@(i+1).stringValue].tag = i;
     }
     for (int i=0; i<2; i++) {
@@ -200,6 +331,9 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
             key:[NSString stringWithFormat:@"%C",(unichar)(i ? NSDownArrowFunctionKey : NSUpArrowFunctionKey)]];
         step.tag = i;
         step.keyEquivalentModifierMask = NSEventModifierFlagOption;
+        NSMenuItem *unread = [self add:i ? @"Next Unread" : @"Previous Unread" in:chat action:@"StepUnread" key:step.keyEquivalent];
+        unread.tag = i;
+        unread.keyEquivalentModifierMask = NSEventModifierFlagOption | NSEventModifierFlagShift;
     }
     NSMenu *window = submenu(bar,@"Window");
     [window addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
@@ -210,13 +344,17 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
 - (void)login:(id)sender { [self enqueue:@"SignIn" number:0 value:nil extra:nil]; }
 - (void)setup {
     _events = [NSMutableArray array];
+    _parentPanels = [NSMutableArray array];
+    _backStack = [NSMutableArray array];
+    _forwardStack = [NSMutableArray array];
+    _showList = YES;
     _sidebarWidth = 300;
     NSRect rect = NSMakeRect(0,0,1260,756);
     _window = [[NSWindow alloc] initWithContentRect:rect styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskResizable|NSWindowStyleMaskFullSizeContentView|
         NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:NO];
     _window.title = @"OpenTeams Blood";
     _window.releasedWhenClosed = NO;
-    _window.contentMinSize = NSMakeSize(OTMinimumConversation + OTInspectorWidth,520);
+    _window.contentMinSize = NSMakeSize(390,520);
     _window.delegate = self;
     _window.titleVisibility = NSWindowTitleHidden;
     _window.titlebarAppearsTransparent = YES;
@@ -282,22 +420,33 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     return MIN(400,NSWidth(sv.bounds)-sv.dividerThickness-OTMinimumConversation-(_inspector.hidden ? 0 : OTInspectorWidth));
 }
 - (void)splitViewDidResizeSubviews:(NSNotification *)notification {
-    if (!_applying && _sidebar.superview && NSWidth(_sidebar.frame)>=OTMinimumSidebar) _sidebarWidth = NSWidth(_sidebar.frame);
+    if (!_applying && _detail.superview && _sidebar.superview && !self.compact && NSWidth(_sidebar.frame)>=OTMinimumSidebar) _sidebarWidth = NSWidth(_sidebar.frame);
     [self layoutDetail];
 }
 - (void)windowDidResize:(NSNotification *)notification { [self arrange]; }
 - (void)layoutDetail {
     CGFloat width = NSWidth(_detail.bounds), height = NSHeight(_detail.bounds);
     CGFloat inset = _banner.hidden ? 0 : 26;
+    BOOL onlyPanel = self.compact && !_inspector.hidden;
+    _inspector.compact = onlyPanel;
+    _conversation.hidden = !_welcome.hidden || onlyPanel;
     CGFloat panel = _inspector.hidden ? 0 : OTInspectorWidth;
     CGFloat controls = _sidebar.superview ? 0 : 84;
     _banner.frame = NSMakeRect(controls+10,height-inset,MAX(1,width-controls-20),inset);
     _conversation.sidebarHidden = !_sidebar.superview;
-    _conversation.frame = NSMakeRect(0,0,MAX(1,width-panel),MAX(1,height-inset));
-    _inspector.frame = NSMakeRect(width-panel,0,OTInspectorWidth,MAX(1,height-inset));
+    if (!onlyPanel) _conversation.frame = NSMakeRect(0,0,MAX(1,width-panel),MAX(1,height-inset));
+    _inspector.frame = NSMakeRect(onlyPanel ? floor((width-panel)/2) : width-panel,0,OTInspectorWidth,MAX(1,height-inset-(onlyPanel ? 32 : 0)));
 }
 - (void)arrange {
-    BOOL rail = !_conversation.hidden && [_model[@"sidebar_visible"] boolValue] && (_inspector.hidden || [self fitsBothPanes]);
+    BOOL listOnly = self.compact && _welcome.hidden && _showList && _inspector.hidden;
+    BOOL rail = _welcome.hidden && !self.compact && [_model[@"sidebar_visible"] boolValue] && (_inspector.hidden || [self fitsBothPanes]);
+    if (listOnly) {
+        if (!_sidebar.superview) [_split addSubview:_sidebar];
+        [_detail removeFromSuperview];
+        [_split adjustSubviews];
+        return;
+    }
+    if (!_detail.superview) [_split addSubview:_detail];
     if (rail && !_sidebar.superview) {
         [_split addSubview:_sidebar positioned:NSWindowBelow relativeTo:_detail];
         [_split setHoldingPriority:NSLayoutPriorityDefaultHigh forSubviewAtIndex:0];
@@ -329,13 +478,43 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
         [_conversation apply:next];
         return;
     }
-    if ([_model isEqual:model]) return;
+    NSString *previousPanel = _model[@"panel"] ?: @"";
+    NSString *newPanel = model[@"panel"] ?: @"";
+    if (![previousPanel isEqual:newPanel]) {
+        if (!newPanel.length) [_parentPanels removeAllObjects];
+        else if ([previousPanel isEqual:@"info"] && [@[@"file",@"manage",@"tabs",@"schedule"] containsObject:newPanel])
+            [_parentPanels addObject:@"ToggleInfoPanel"];
+        else if ([previousPanel isEqual:@"people"] && [newPanel isEqual:@"search"])
+            [_parentPanels addObject:@"TogglePeoplePanel"];
+        else if ([previousPanel isEqual:@"status"] && [@[@"saved",@"meetings"] containsObject:newPanel])
+            [_parentPanels addObject:@"ToggleStatusPanel"];
+        else [_parentPanels removeAllObjects];
+    }
+    if (_pendingNavigation && (![_model[@"room_id"] isEqual:model[@"room_id"]] ||
+        ([_model[@"panel"] length] && ![model[@"panel"] length]))) {
+        if (_model[@"room_id"] && ![model[@"signed_out"] boolValue]) {
+            [_backStack addObject:[self location:_model]];
+            if (_backStack.count > 64) [_backStack removeObjectAtIndex:0];
+            [_forwardStack removeAllObjects];
+        }
+        _pendingNavigation = NO;
+    }
+    if (![model[@"panel"] length] || ![model[@"status_banner"] ?: @"" isEqual:_model[@"status_banner"] ?: @""])
+        _pendingNavigation = NO;
+    if ([_model isEqual:model]) {
+        [_conversation updateHistoryBack:_backStack.count>0 forward:_forwardStack.count>0];
+        return;
+    }
     _applying = YES;
     BOOL signedOut = [model[@"signed_out"] boolValue];
     if (signedOut && _model && ![_model[@"signed_out"] boolValue]) {
+        _pendingFind = _focusFilter = _pendingComposer = _focusGlobal = _pendingNavigation = NO;
         [_window makeFirstResponder:nil];
         [_window.undoManager removeAllActions];
         [_events removeAllObjects];
+        [_backStack removeAllObjects];
+        [_forwardStack removeAllObjects];
+        _showList = YES;
     }
     _model = model;
     BOOL welcome = signedOut || (![model[@"live"] boolValue] && ![model[@"rooms"] count]);
@@ -354,6 +533,10 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     [_sidebar apply:model];
     [_conversation apply:model];
     [_inspector apply:model];
+    [_conversation updateHistoryBack:_backStack.count>0 forward:_forwardStack.count>0];
+    if (_focusGlobal && [model[@"panel"] isEqual:@"search"]) { [_inspector focusField]; _focusGlobal = NO; }
+    if (_pendingComposer && _inspector.hidden) { [_conversation focusComposer]; _pendingComposer = NO; }
+    if (_pendingFind && _inspector.hidden) { [_conversation showFind]; _pendingFind = NO; }
     if (_focusFilter && _sidebar.superview) {
         [_sidebar focusSearch];
         _focusFilter = NO;
