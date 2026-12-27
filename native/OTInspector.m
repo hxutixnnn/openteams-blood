@@ -355,6 +355,10 @@ static const CGFloat OTInset = 16;
     NSInteger row = table.selectedRow;
     if (row >= 0 && row < (NSInteger)_matches.count) _emit(@"SelectRoom",[_matches[row][@"id"] unsignedLongLongValue],@"",@"");
 }
+- (NSArray *)matchingChats {
+    if (![_state[@"panel"] isEqual:@"search"] || [_state[@"search_tab"] integerValue] != 2) return nil;
+    return _matches ?: @[];
+}
 - (void)search {
     NSInteger mode = [_state[@"search_tab"] integerValue];
     BOOL directory = mode == 1;

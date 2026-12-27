@@ -29,6 +29,8 @@ struct ReplyRow {
     deleted: bool
     delivery_state: u8
     reply_to_sender: str
+    file_attachments: Vec<teams.FileAttachment>
+    attachments: Vec<str>
 }
 
 @derive(std.Json)
@@ -99,6 +101,7 @@ struct ReactionChoice {
 
 priv fn link_card(value: Option<preview.Preview>) -> LinkCard {
     let .Some(p) = value else { return LinkCard {} }
+    if !p.enabled { return LinkCard {} }
     LinkCard { title: p.title.clone(), description: p.description.clone(), url: p.url.clone() }
 }
 
@@ -116,6 +119,8 @@ priv fn message_row(m: teams.Message, read_through: i64) -> MessageRow {
             deleted: r.deleted
             delivery_state: r.delivery_state
             reply_to_sender: r.reply_to_sender.clone()
+            file_attachments: r.file_attachments.clone()
+            attachments: r.attachments.clone()
         })
     }
     MessageRow {
@@ -143,7 +148,7 @@ priv fn message_row(m: teams.Message, read_through: i64) -> MessageRow {
         liked_by_me: m.liked_by_me
         reactions: m.reactions.clone()
         replies: move replies
-        url: links.extract_first_url(m.body) ?? ""
+        url: teams.message_url(m)
         read: m.from_me && !m.deleted && m.delivery_state == 0u8 && m.arrival_ms > 0 && m.arrival_ms <= read_through
     }
 }
@@ -299,7 +304,7 @@ priv fn populate_rooms(mut model: DesktopView, s: State) {
     model.room_typing = room.typing_who.clone()
     model.room_presence = room.availability.clone()
     model.room_loaded = room.messages_loaded
-    model.show_undo = s.deleted_undo_room == .Some(s.selected_room) && s.deleted_undo_msg_id.is_some()
+    model.show_undo = current_message(s, s.deleted_undo_chat, s.deleted_undo_remote).is_some()
     model.messages = Vec.with_capacity<MessageRow>(room.messages.len())
     for m in room.messages { model.messages.push(message_row(m, room.read_by_peer_ms)) }
 }
@@ -435,8 +440,9 @@ test "desktop snapshot exposes selected messages and keeps private transport fie
         id: 10, title: "Channel", initials: "C", topic: "", kind: .Channel, avatar_rgb: 0
         unread: 1, messages: Vec.new<teams.Message>(), draft: "unselected draft"
     })
-    state.deleted_undo_room = .Some(0)
-    state.deleted_undo_msg_id = .Some(7)
+    state.rooms[0].remote_id = "demo-chat"
+    state.deleted_undo_chat = "demo-chat"
+    state.deleted_undo_remote = "transport-only"
     state.search_panel_open = true
     state.search_sync.pending = .Messages
     let json = view_json(state)

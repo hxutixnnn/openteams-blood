@@ -16,7 +16,14 @@ pub fn availability_rgb(avail: str) -> u32 {
     0x8A8886u32
 }
 
+pub enum Operation {
+    Fetch
+    SetAvailability(str)
+    SetNote(str)
+}
+
 pub struct PresenceSync {
+    pub operation: Operation = .Fetch
     pub entries: Vec<PresenceEntry> = Vec.with_capacity<PresenceEntry>(0)
     pub pending: bool = false
     pub needs_reauth: bool = false
@@ -54,20 +61,25 @@ pub fn PresenceSync.start_fetch_presence(mut s: PresenceSync, sess: openteams_bl
         body.push("{\"mri\":\"${id}\"}")
     }
     if !begin(mut s, sess, "POST", "${base}/v1/presence/getpresence/", "[${body}]") { return false }
+    s.operation = .Fetch
     s.requested = mris.clone()
     true
 }
 
 pub fn PresenceSync.start_set_availability(mut s: PresenceSync, sess: openteams_blood.auth.TeamsSession, base: str, availability: str) -> bool needs { openteams_blood.auth.MacNative } {
     let a = openteams_blood.messaging.json_escape(availability)
-    begin(mut s, sess, "PUT", "${base}/v1/me/forceavailability/", "{\"availability\":\"${a}\"}")
+    if !begin(mut s, sess, "PUT", "${base}/v1/me/forceavailability/", "{\"availability\":\"${a}\"}") { return false }
+    s.operation = .SetAvailability(availability.clone())
+    true
 }
 
 pub fn PresenceSync.start_set_note(mut s: PresenceSync, sess: openteams_blood.auth.TeamsSession, base: str, message: str, expiry: str) -> bool needs { openteams_blood.auth.MacNative } {
     let text = openteams_blood.messaging.json_escape(openteams_blood.messaging.escape_html(message.trim()))
     let until = openteams_blood.messaging.json_escape(expiry)
     let body = if text.is_empty() { "{\"message\":\"\"}" } else { "{\"message\":\"<p>${text}</p>\",\"expiry\":\"${until}\"}" }
-    begin(mut s, sess, "PUT", "${base}/v1/me/publishnote", body)
+    if !begin(mut s, sess, "PUT", "${base}/v1/me/publishnote", body) { return false }
+    s.operation = .SetNote(message.trim().clone())
+    true
 }
 
 priv fn parse_rows(text: str, ids: Vec<str>) -> Vec<PresenceEntry> fails { std.json.Bad } {

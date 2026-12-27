@@ -109,7 +109,8 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
 
 - (NSDictionary *)location:(NSDictionary *)model {
     return @{@"room":model[@"room_id"] ?: @0, @"thread":model[@"open_thread_msg_id"] ?: @0,
-             @"panel":model[@"panel"] ?: @"", @"tab":model[@"search_tab"] ?: @0};
+             @"panel":model[@"panel"] ?: @"", @"tab":model[@"search_tab"] ?: @0,
+             @"query":[model[@"panel"] isEqual:@"search"] ? (model[@"server_search"] ?: @"") : @""};
 }
 
 - (void)queue:(NSString *)action number:(uint64_t)number value:(NSString *)value extra:(NSString *)extra {
@@ -142,7 +143,10 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
                            @"status":@"ToggleStatusPanel", @"info":@"ToggleInfoPanel", @"meetings":@"ToggleMeetingsPanel",
                            @"tabs":@"ToggleTabsPanel", @"manage":@"ToggleManagePanel", @"schedule":@"ToggleSchedulePanel"}[panel];
         if (open) [self route:open number:0];
-        if ([panel isEqual:@"search"]) [self route:@"SetSearchTab" number:[place[@"tab"] unsignedLongLongValue]];
+        if ([panel isEqual:@"search"]) {
+            [self queue:@"ServerSearchChange" number:0 value:place[@"query"] extra:nil];
+            [self route:@"SetSearchTab" number:[place[@"tab"] unsignedLongLongValue]];
+        }
         return;
     }
 }

@@ -395,15 +395,24 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     return YES;
 }
 - (NSNumber *)roomForCommand:(NSString *)command index:(NSInteger)index {
-    NSInteger count = _rows.count, selected = _list.selectedRow;
+    NSArray *matches = _page.hidden ? nil : _page.matchingChats;
+    NSArray *rows = matches ?: _rows;
+    NSInteger count = rows.count, selected = _list.selectedRow;
+    if (matches) {
+        selected = -1;
+        NSNumber *current = _list.selectedRow >= 0 && _list.selectedRow < (NSInteger)_rows.count
+            ? _rows[_list.selectedRow][@"id"] : nil;
+        for (NSInteger i = 0; i < count; i++)
+            if ([rows[i][@"id"] isEqual:current]) { selected = i; break; }
+    }
     NSInteger direction = index ? 1 : -1;
     if ([command isEqual:@"JumpRoomSlot"]) {
-        for (NSDictionary *item in _rows) if (item[@"id"] && index-- == 0) return item[@"id"];
+        for (NSDictionary *item in rows) if (item[@"id"] && index-- == 0) return item[@"id"];
         return nil;
     }
     if (selected < 0 && direction < 0) selected = 0;
     for (NSInteger step=1; step<=count; step++) {
-        NSDictionary *item = _rows[(count+selected+direction*step)%count];
+        NSDictionary *item = rows[(count+selected+direction*step)%count];
         if (item[@"id"] && (![command isEqual:@"StepUnread"] || [item[@"unread"] integerValue]>0)) return item[@"id"];
     }
     return nil;

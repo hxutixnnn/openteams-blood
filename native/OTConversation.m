@@ -686,9 +686,9 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
             NSString *translation = [NSString stringWithFormat:@"Translated (%@)  %@",msg[@"translated_lang"],msg[@"translated_body"]];
             top = paragraph(card,translation,12,top+6,inner,13,NSColor.secondaryLabelColor);
         }
-        top = [self attachments:msg in:card y:top width:inner];
-        top = [self footer:msg in:card y:top width:inner];
     }
+    if (!deleted) top = [self attachments:msg in:card y:top width:inner];
+    if (!deleted && !thread) top = [self footer:msg in:card y:top width:inner];
     [card setFrameSize:NSMakeSize(width,top+8)];
     if (face) avatar(doc,msg[@"initials"],msg[@"sender"],margin,y+top-24,32);
     return y + top + 8 + (thread ? 3 : 7);

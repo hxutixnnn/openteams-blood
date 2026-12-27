@@ -19,6 +19,8 @@ pub struct Reply {
     pub client_message_id: str = ""
     pub reply_to_id: str = ""
     pub reply_to_sender: str = ""
+    pub file_attachments: Vec<FileAttachment> = Vec.new<FileAttachment>()
+    pub attachments: Vec<str> = Vec.new<str>()
     pub initials: str
     pub time: str
     pub arrival_ms: i64 = 0
@@ -56,6 +58,7 @@ pub struct Message {
     pub translated_body: str = ""
     pub translated_lang: str = ""
     pub reminder_due_ms: i64 = 0
+    pub href: str = ""
     pub link_preview: Option<openteams_blood.preview.Preview> = .None
     pub file_attachments: Vec<FileAttachment> = Vec.with_capacity<FileAttachment>(0)
     pub attachments: Vec<str> = Vec.with_capacity<str>(0)
@@ -77,6 +80,7 @@ pub struct Room {
     pub team_id: str = ""
     pub channel_id: str = ""
     pub draft: str = ""
+    pub schedule_draft: str = ""
     pub pinned: bool = false
     pub muted: bool = false
     pub peer_mri: str = ""
@@ -113,6 +117,7 @@ pub struct RawMessage {
     pub deleted: bool = false
     pub importance: u8 = 0
     pub urgent_acked: bool = false
+    pub href: str = ""
     pub link_preview: Option<openteams_blood.preview.Preview> = .None
     pub file_attachments: Vec<FileAttachment> = Vec.with_capacity<FileAttachment>(0)
     pub attachments: Vec<str> = Vec.with_capacity<str>(0)
@@ -124,7 +129,13 @@ pub struct RawMessage {
 pub struct HtmlResult {
     pub text: str
     pub reply_parent_id: str
-    pub has_image: bool = false
+    pub href: str = ""
+    pub media: Vec<str> = Vec.new<str>()
+}
+
+pub fn message_url(m: Message) -> str {
+    if !m.href.is_empty() { return m.href.clone() }
+    openteams_blood.links.extract_first_url(m.body) ?? ""
 }
 
 pub fn url_encode(s: str) -> str {
@@ -396,7 +407,8 @@ priv fn collapse_ws(s: str) -> str {
 
 pub fn parse_html_content(html: str) -> HtmlResult {
     let reply_parent_id = ""
-    let has_image = false
+    let href = ""
+    let media = Vec.new<str>()
     let out = Vec.with_capacity<u8>(html.len())
     let i: u64 = 0
     let quote_depth: u64 = 0
@@ -417,8 +429,19 @@ pub fn parse_html_content(html: str) -> HtmlResult {
                 } else if tag.starts_with("/blockquote") {
                     if quote_depth > 0 { quote_depth -= 1 }
                 } else if quote_depth == 0 {
-                    if tag.starts_with("img") {
-                        has_image = true
+                    if tag == "img" || tag.starts_with("img ") {
+                        let src = push_decoded_entities(find_attr_value(tag, " src"))
+                        let alt = collapse_ws(push_decoded_entities(find_attr_value(tag, " alt")))
+                        let kind = if openteams_blood.gif.media(src) { "GIF" } else { "Image" }
+                        media.push(if alt.is_empty() { kind.clone() } else { "${kind}: ${alt}" })
+                        if href.is_empty() && openteams_blood.preview.web_url(src) && openteams_blood.media.media_access(src) != .Blocked {
+                            href = src
+                        }
+                    } else if tag.starts_with("a ") && href.is_empty() {
+                        let url = push_decoded_entities(find_attr_value(tag, " href"))
+                        if openteams_blood.preview.web_url(url) || openteams_blood.links.parse_teams_link(url).is_some() {
+                            href = url
+                        }
                     } else if tag.starts_with("br") || tag.starts_with("/p") || tag.starts_with("/div") {
                         out.push(32u8)
                     }
@@ -434,7 +457,12 @@ pub fn parse_html_content(html: str) -> HtmlResult {
     }
     let stripped = try { std.text.from_utf8_slice(out)? } catch { std.Malformed { .. } => html.clone() }
     let decoded = push_decoded_entities(stripped)
-    HtmlResult { text: collapse_ws(decoded), reply_parent_id: reply_parent_id, has_image: has_image }
+    HtmlResult { text: collapse_ws(decoded), reply_parent_id: reply_parent_id, href: href, media: move media }
+}
+
+pub fn parse_message_content(mt: str, content: str) -> HtmlResult {
+    if mt == "Text" { return HtmlResult { text: content.clone(), reply_parent_id: "" } }
+    parse_html_content(content)
 }
 
 priv fn is_deleted_props(props_opt: Option<std.json.Cursor>) -> bool {
@@ -519,11 +547,7 @@ priv fn extract_importance(props_opt: Option<std.json.Cursor>) -> u8 {
     }
 }
 
-priv fn extract_attachments(props_opt: Option<std.json.Cursor>, has_image: bool) -> Vec<str> {
-    let out = Vec.with_capacity<str>(2)
-    if has_image {
-        out.push("Image")
-    }
+priv fn extract_attachments(props_opt: Option<std.json.Cursor>, move out: Vec<str>) -> Vec<str> {
     let .Some(props) = props_opt else { return out }
     let parsed_ok = try {
         let .Some(ffield) = props.opt_field("files")? else { return out }
@@ -686,16 +710,21 @@ priv fn is_system_message_type(mt: str) -> bool {
 }
 
 pub fn parse_chats_json(text: str, own_account_id: str) -> Vec<Room> {
+    checked_chats(text, own_account_id) ?? Vec.new<Room>()
+}
+
+priv fn checked_chats(text: str, own_account_id: str) -> Option<Vec<Room>> {
     let rooms = Vec.with_capacity<Room>(16)
     let bytes = std.bytes.of_str(text)
     let root = std.json.Cursor.new(bytes)
     let next_id: u64 = 1
+    let seen = Set.new<str>()
     let parsed_ok = try {
-        let .Some(items) = root.opt_field("items")? else { return rooms }
+        let .Some(items) = root.opt_field("items")? else { return .None }
         loop {
             let .Some(item) = items.next_elem()? else { break }
             let rid = item.str_or("id", "")?
-            if rid.is_empty() { continue }
+            if rid.is_empty() || !seen.insert_str_view(rid) { return .None }
             let ttype = item.str_or("threadType", "")?
             let kind = if ttype == "channel" || ttype == "space" { RoomKind.Channel } else { RoomKind.Direct }
             let title = item.str_or("title", "")?.trim()
@@ -756,7 +785,9 @@ pub fn parse_chats_json(text: str, own_account_id: str) -> Vec<Room> {
                     if is_deleted_props(lm_props) {
                         preview = "This message has been deleted"
                     } else {
-                        let parsed = parse_html_content(lm.str_or("content", "")?)
+                        let mt = lm.str_or("messageType", "")?
+                        if mt.is_empty() { mt = lm.str_or("messagetype", "")? }
+                        let parsed = parse_message_content(mt, lm.str_or("content", "")?)
                         preview = parsed.text
                     }
                     let arr_s = lm.str_or("originalArrivalTime", "")?
@@ -796,26 +827,29 @@ pub fn parse_chats_json(text: str, own_account_id: str) -> Vec<Room> {
     } catch {
         std.json.Bad { .. } => false
     }
-    let _ = parsed_ok
-    rooms
+    if parsed_ok { .Some(move rooms) } else { .None }
 }
 
 pub fn parse_messages_json(text: str, own_account_id: str) -> Vec<RawMessage> {
+    checked_messages(text, own_account_id) ?? Vec.new<RawMessage>()
+}
+
+priv fn checked_messages(text: str, own_account_id: str) -> Option<Vec<RawMessage>> {
     let out = Vec.with_capacity<RawMessage>(32)
     let bytes = std.bytes.of_str(text)
     let root = std.json.Cursor.new(bytes)
     let parsed_ok = try {
-        let .Some(msgs) = root.opt_field("messages")? else { return out }
+        let .Some(msgs) = root.opt_field("messages")? else { return .None }
         loop {
             let .Some(m) = msgs.next_elem()? else { break }
             let rid = m.str_or("id", "")?
-            if rid.is_empty() { continue }
+            if rid.is_empty() { return .None }
             let mt = m.str_or("messageType", "")?
             if mt.is_empty() { mt = m.str_or("messagetype", "")? }
             if is_system_message_type(mt) { continue }
             let props_opt = m.opt_field("properties")?
             let parent_id = m.str_or("parentMessageId", "")?
-            let parsed_html = parse_html_content(m.str_or("content", "")?)
+            let parsed_html = parse_message_content(mt, m.str_or("content", "")?)
             if parent_id.is_empty() {
                 parent_id = extract_qtd_parent(props_opt) ?? ""
             }
@@ -825,7 +859,7 @@ pub fn parse_messages_json(text: str, own_account_id: str) -> Vec<RawMessage> {
             let deleted = is_deleted_props(props_opt)
             let edited = !deleted && is_edited_props(props_opt)
             let importance = if deleted { 0u8 } else { extract_importance(props_opt) }
-            let attachments = if deleted { Vec.with_capacity<str>(0) } else { extract_attachments(props_opt, parsed_html.has_image) }
+            let attachments = if deleted { Vec.with_capacity<str>(0) } else { extract_attachments(props_opt, move parsed_html.media) }
             let file_attachments = if deleted { Vec.with_capacity<FileAttachment>(0) } else { extract_file_attachments(props_opt) }
             let link_preview: Option<openteams_blood.preview.Preview> = if deleted {
                 .None
@@ -868,6 +902,7 @@ pub fn parse_messages_json(text: str, own_account_id: str) -> Vec<RawMessage> {
                 deleted: deleted
                 importance: importance
                 urgent_acked: rstats.urgent_acked
+                href: if deleted { "" } else { parsed_html.href }
                 link_preview: move link_preview
                 file_attachments: move file_attachments
                 attachments: move attachments
@@ -880,8 +915,7 @@ pub fn parse_messages_json(text: str, own_account_id: str) -> Vec<RawMessage> {
     } catch {
         std.json.Bad { .. } => false
     }
-    let _ = parsed_ok
-    out
+    if parsed_ok { .Some(move out) } else { .None }
 }
 
 priv fn find_raw_index(raw: Vec<RawMessage>, remote_id: str) -> Option<u64> {
@@ -993,6 +1027,7 @@ pub fn project_threads(raw: Vec<RawMessage>) -> Vec<Message> {
                 delivery_state: 0u8
                 importance: raw[idx].importance
                 urgent_acked: raw[idx].urgent_acked
+                href: raw[idx].href.clone()
                 link_preview: raw[idx].link_preview.clone()
                 file_attachments: raw[idx].file_attachments.clone()
                 attachments: raw[idx].attachments.clone()
@@ -1023,6 +1058,8 @@ pub fn project_threads(raw: Vec<RawMessage>) -> Vec<Message> {
                         client_message_id: raw[idx].client_message_id.clone()
                         reply_to_id: raw[idx].parent_id.clone()
                         reply_to_sender: parent_sender.clone()
+                        file_attachments: raw[idx].file_attachments.clone()
+                        attachments: raw[idx].attachments.clone()
                         initials: initials_for(raw[idx].sender)
                         time: raw[idx].time_label.clone()
                         arrival_ms: raw[idx].arrival_ms
@@ -1056,6 +1093,7 @@ pub fn project_threads(raw: Vec<RawMessage>) -> Vec<Message> {
                     delivery_state: 0u8
                     importance: raw[idx].importance
                     urgent_acked: raw[idx].urgent_acked
+                    href: raw[idx].href.clone()
                     link_preview: raw[idx].link_preview.clone()
                     file_attachments: raw[idx].file_attachments.clone()
                     attachments: raw[idx].attachments.clone()
@@ -1128,6 +1166,7 @@ pub struct TeamsSync {
     pub msgs_in_flight: bool = false
     pub msgs_target_room: str = ""
     pub mark_read_in_flight: bool = false
+    mark_read_target: Option<MarkReadRequest> = .None
     pub last_sync_unix: i64 = 0
     pub last_error: str = ""
     pub needs_reauth: bool = false
@@ -1138,6 +1177,8 @@ pub struct SyncPollOutcome {
     pub msgs_room_id: str = ""
     pub msgs_updated: Option<Vec<Message>> = .None
     pub mark_read_done: bool = false
+    pub read_confirmed: Option<MarkReadRequest> = .None
+    pub warning: str = ""
     pub auth_401: bool = false
     pub in_flight: bool = false
 }
@@ -1189,7 +1230,7 @@ priv fn start_fetch_messages_raw(mut ts: TeamsSync, base_url: str, token: str, c
 }
 
 priv fn start_mark_read_raw(mut ts: TeamsSync, msg_base: str, msg_token: str, req: MarkReadRequest) -> bool needs { openteams_blood.auth.MacNative } {
-    if msg_base.is_empty() || msg_token.is_empty() || req.arrival_ms <= 0 {
+    if ts.mark_read_in_flight || msg_base.is_empty() || msg_token.is_empty() || req.arrival_ms <= 0 {
         return false
     }
     let suffix = extract_client_suffix(req.client_msg_id)
@@ -1208,6 +1249,7 @@ priv fn start_mark_read_raw(mut ts: TeamsSync, msg_base: str, msg_token: str, re
     })
     if rc == 0i32 {
         ts.mark_read_in_flight = true
+        ts.mark_read_target = .Some(req.clone())
         true
     } else {
         false
@@ -1264,10 +1306,13 @@ pub fn TeamsSync.poll(mut ts: TeamsSync, own_account_id: str) -> SyncPollOutcome
                 ts.needs_reauth = true
                 ts.last_error = "HTTP 401"
             } else if st == 1i32 && code >= 200i32 && code < 300i32 {
-                if body_opt is .Some(text) {
-                    out.rooms_updated = .Some(parse_chats_json(text, own_account_id))
-                    ts.last_sync_unix = openteams_blood.auth.MacNative.now_unix_secs()
+                ts.last_sync_unix = openteams_blood.auth.MacNative.now_unix_secs()
+                out.rooms_updated = checked_chats(body_opt ?? "", own_account_id)
+                if out.rooms_updated.is_some() {
                     ts.last_error = ""
+                } else {
+                    ts.last_error = "Invalid chat list"
+                    out.warning = "Incomplete chat list. Keeping previous chats."
                 }
             } else {
                 ts.last_error = "chats HTTP ${code}"
@@ -1289,11 +1334,13 @@ pub fn TeamsSync.poll(mut ts: TeamsSync, own_account_id: str) -> SyncPollOutcome
                 ts.needs_reauth = true
                 ts.last_error = "HTTP 401"
             } else if st == 1i32 && code >= 200i32 && code < 300i32 {
-                if body_opt is .Some(text) {
-                    let raw = parse_messages_json(text, own_account_id)
+                if checked_messages(body_opt ?? "", own_account_id) is .Some(raw) {
                     out.msgs_room_id = target
                     out.msgs_updated = .Some(project_threads(raw))
                     ts.last_error = ""
+                } else {
+                    ts.last_error = "Invalid message history"
+                    out.warning = "Incomplete history. Keeping previous messages."
                 }
             } else {
                 ts.last_error = "messages HTTP ${code}"
@@ -1314,6 +1361,12 @@ pub fn TeamsSync.poll(mut ts: TeamsSync, own_account_id: str) -> SyncPollOutcome
                 ts.needs_reauth = true
             } else if st == 1i32 && code >= 200i32 && code < 300i32 {
                 out.mark_read_done = true
+                out.read_confirmed = std.mem.replace(mut ts.mark_read_target, .None)
+            }
+            if !out.mark_read_done {
+                ts.mark_read_target = .None
+                ts.last_error = "mark read HTTP ${code}"
+                out.warning = "Could not mark as read. Try again."
             }
         }
     }

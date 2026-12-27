@@ -125,7 +125,9 @@ int main(void) {
         rich[@"file_attachments"] = @[@{@"name":@"Draft.pdf",@"url":@"https://example.org/draft"}];
         rich[@"link_preview"] = @{@"title":@"Design",@"url":@"https://example.org/",@"description":@"A long preview."};
         rich[@"reactions"] = @[@{@"key":@"like",@"count":@2}];
-        rich[@"replies"] = @[message(401,@"Thread response")];
+        NSMutableDictionary *replyWithFile = [message(401,@"Thread response") mutableCopy];
+        replyWithFile[@"file_attachments"] = @[@{@"name":@"Reply.txt",@"url":@"https://example.org/reply"}];
+        rich[@"replies"] = @[replyWithFile];
         NSMutableDictionary *thread = [model(4,@[rich]) mutableCopy];
         thread[@"open_thread_msg_id"] = @400;
         render(view,[thread copy]);
@@ -151,7 +153,8 @@ int main(void) {
         [window setContentSize:NSMakeSize(510,640)];
         [view layoutSubtreeIfNeeded];
         assert(find(view,NSTextField.class,@"Thread response"));
-        assert(!find(view,NSButton.class,@"Draft.pdf"));
+        assert(find(replies,NSButton.class,@"Draft.pdf"));
+        assert(find(replies,NSButton.class,@"Reply.txt"));
         assert(NSWidth(replies.frame)==NSWidth(view.bounds));
         assert(!find(view,NSButton.class,@"Send message"));
         thread[@"thread_composer"] = @"Reply draft";

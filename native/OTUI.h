@@ -86,6 +86,7 @@ static inline BOOL OTInSidebar(NSString *panel) {
 }
 
 @interface OTInspector : NSView
+@property(readonly) NSArray *matchingChats;
 @property(nonatomic) BOOL compact;
 @property(nonatomic) BOOL inSidebar, showsChild;
 - (void)focusField;

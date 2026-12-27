@@ -22,6 +22,7 @@ pub struct CachedRoom {
     pub draft: str = ""
     pub unread: u64 = 0
     pub muted: bool = false
+    pub pinned: bool = false
 }
 
 @derive(std.Json)

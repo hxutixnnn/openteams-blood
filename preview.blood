@@ -92,11 +92,8 @@ pub fn parse_received_preview_cursor(root: std.json.Cursor) -> Option<Preview> {
             let url = item.str_or("url", "")?.trim()
             if !web_url(url) { return .None }
             let enabled = item.opt_bool("previewenabled")? ?? false
-            if item.opt_field("preview")? is .Some(data) {
-                if card(data, url, false, enabled)? is .Some(value) { return .Some(move value) }
-            }
-            if enabled { return .None }
-            return .Some(Preview { url: move url, enabled: false })
+            if !enabled { return .Some(Preview { url: move url, enabled: false }) }
+            return card(item.field("preview")?, url, false, true)?
         }
     } catch { std.json.Bad { .. } => .None }
 }
@@ -107,6 +104,9 @@ pub fn parse_received_preview(properties: str) -> Option<Preview> {
 
 pub fn build_preview_links_json(p: Preview) -> str {
     if !web_url(p.url) { return "[]" }
+    if !p.enabled {
+        return "[{\"@type\":\"http://schema.skype.com/HyperLink\",\"itemid\":\"0\",\"url\":${std.json.encode(p.url)},\"previewenabled\":false}]"
+    }
     let thumbnail = if proxy_url(p.thumbnail, true) { p.thumbnail.clone() } else { "" }
     if p.enabled && !enough_content(p.title, p.description, thumbnail) { return "[]" }
     let fields = Vec.with_capacity<str>(4)

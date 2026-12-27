@@ -728,9 +728,7 @@ pub fn AuthController.sign_out(mut c: AuthController) needs { MacNative } {
     MacNative.renew_cancel()
     MacNative.silent_web_stop()
     MacNative.visible_signin_stop()
-    if c.live_mode {
-        let _ = keychain_clear()
-    }
+    let cleared = c.live_mode && keychain_clear()
     c.session = .None
     c.tier = .SignedOut
     c.auth_failed = false
@@ -738,7 +736,13 @@ pub fn AuthController.sign_out(mut c: AuthController) needs { MacNative } {
     c.renewing = false
     c.next_periodic_renew_unix = 0
     c.account_label = "Not signed in"
-    c.status_detail = "Session cleared from Keychain"
+    c.status_detail = if !c.live_mode {
+        "Signed out"
+    } else if cleared {
+        "Session cleared from Keychain"
+    } else {
+        "Signed out locally. Could not remove the saved session from Keychain."
+    }
 }
 
 pub fn write_line(msg: str) needs { std.sys.Stdio } {

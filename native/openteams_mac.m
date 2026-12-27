@@ -280,14 +280,14 @@ int32_t ot_http_async_start(
         } else if (extra_hdr_name && strcmp(extra_hdr_name, "x-ms-teams-file-invite") == 0) {
             [req setValue:@"TeamsFiles" forHTTPHeaderField:@"Scenario"];
             [req setValue:@"ReturnSpecificErrorCode,getDefaultLink" forHTTPHeaderField:@"Prefer"];
-        } else if (extra_hdr_name && extra_hdr_name[0] != '\0' && extra_hdr_val && extra_hdr_val[0] != '\0') {
+        } else if (extra_hdr_name && strcmp(extra_hdr_name, "x-ms-graph-file-upload") != 0 && extra_hdr_name[0] != '\0' && extra_hdr_val && extra_hdr_val[0] != '\0') {
             NSString *k = [NSString stringWithUTF8String:extra_hdr_name];
             NSString *v = [NSString stringWithUTF8String:extra_hdr_val];
             [req setValue:v forHTTPHeaderField:k];
         }
         if (body && body_len > 0) {
             req.HTTPBody = [NSData dataWithBytes:body length:(NSUInteger)body_len];
-            NSString *ct = (extra_hdr_name && (strcmp(extra_hdr_name, "x-ms-teams-ams-upload") == 0 || strcmp(extra_hdr_name, "x-ms-teams-file-upload") == 0))
+            NSString *ct = (extra_hdr_name && (strcmp(extra_hdr_name, "x-ms-teams-ams-upload") == 0 || strcmp(extra_hdr_name, "x-ms-teams-file-upload") == 0 || strcmp(extra_hdr_name, "x-ms-graph-file-upload") == 0))
                 ? @"application/octet-stream"
                 : @"application/json";
             [req setValue:ct forHTTPHeaderField:@"Content-Type"];

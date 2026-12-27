@@ -7,7 +7,7 @@ pub enum RealtimeEvent {
     Connected
     Disconnected
     Refresh { chat_id: str }
-    Incoming { chat_id: str, msg_id: str, sender: str, sender_id: str, preview: str, kind: str }
+    Incoming { chat_id: str, msg_id: str, sender: str, sender_id: str, preview: str, kind: str, arrival_ms: i64, client_id: str }
     Typing { chat_id: str, who: str }
     ReadReceipt { chat_id: str, by_me: bool, through_ms: i64 }
     PresenceUpdate { person_id: str, availability: str }
@@ -204,9 +204,16 @@ priv fn notification(body: str, account: str) -> Option<RealtimeEvent> fails { s
         return .Some(RealtimeEvent.ReadReceipt { chat_id: move chat, by_me: mine(user, account), through_ms: through })
     }
     if typ == "NewMessage" && (mt == "Text" || mt == "RichText/Html") && !sender.is_empty() && !mine(sender, account) {
-        let preview = one_line(openteams_blood.teams.parse_html_content(content).text)
+        let preview = one_line(openteams_blood.teams.parse_message_content(mt, content).text)
         let kind = try { message_kind(r, account)? } catch { std.json.Bad { .. } => "message" }
-        return .Some(RealtimeEvent.Incoming { chat_id: move chat, msg_id: r.str_or("id", "")?, sender: move name, sender_id: move sender, preview: move preview, kind: move kind })
+        let id = r.str_or("id", "")?
+        if id.is_empty() { return .Some(RealtimeEvent.Refresh { chat_id: move chat }) }
+        let arrival = openteams_blood.teams.parse_arrival_ms(r.str_or("originalArrivalTime", "")?)
+        let client_id = r.str_or("clientmessageid", r.str_or("clientMessageId", "")?)?
+        return .Some(RealtimeEvent.Incoming {
+            chat_id: move chat, msg_id: move id, sender: move name, sender_id: move sender
+            preview: move preview, kind: move kind, arrival_ms: arrival, client_id: move client_id
+        })
     }
     .Some(RealtimeEvent.Refresh { chat_id: move chat })
 }
@@ -313,7 +320,7 @@ pub fn run_e2e_realtime(ws_url: str, reg_url: str) -> u8 needs { openteams_blood
         if c.poll() is .Some(event) {
             let valid = match event {
                 RealtimeEvent.Connected => step == 0
-                RealtimeEvent.Incoming { chat_id, msg_id, sender, sender_id, preview, kind } => ((step == 1 && kind == "message") || (step == 7 && kind == "mention")) && chat_id == "19:room" && msg_id == "123" && sender == "Ada" && sender_id == "8:orgid:ada" && preview == "Hello"
+                RealtimeEvent.Incoming { chat_id, msg_id, sender, sender_id, preview, kind, arrival_ms: _, client_id: _ } => ((step == 1 && kind == "message") || (step == 7 && kind == "mention")) && chat_id == "19:room" && msg_id == "123" && sender == "Ada" && sender_id == "8:orgid:ada" && preview == "Hello"
                 RealtimeEvent.Typing { chat_id, who } => step == 2 && chat_id == "19:room" && who == "Ada"
                 RealtimeEvent.ReadReceipt { chat_id, by_me, through_ms } => chat_id == "19:room" && through_ms == 1712345678901i64 && ((step == 3 && by_me) || (step == 4 && !by_me))
                 RealtimeEvent.PresenceUpdate { person_id, availability } => step == 5 && person_id == "8:orgid:ada" && availability == "Busy"

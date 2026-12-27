@@ -142,17 +142,22 @@ struct State {
     edit_field: TextInput = TextInput {}
     server_search: TextInput = TextInput {}
     editing_msg_id: Option<u64> = .None
-    deleted_undo_room: Option<u64> = .None
-    deleted_undo_msg_id: Option<u64> = .None
+    editing_chat: str = ""
+    editing_remote: str = ""
+    deleted_undo_chat: str = ""
+    deleted_undo_remote: str = ""
     deleted_undo_prev_body: str = ""
     status_banner: str = ""
     auth_ctrl: auth.AuthController = auth.AuthController.signed_out()
     sync: teams.TeamsSync = teams.TeamsSync {}
     outbox: messaging.WriteQueue = messaging.WriteQueue {}
     chan_sync: channels.ChannelSync = channels.ChannelSync {}
+    pending_post_room: str = ""
+    pending_post_text: str = ""
     search_sync: search.SearchSync = search.SearchSync {}
     controls_sync: controls.ControlsSync = controls.ControlsSync {}
     rt: realtime.RealtimeClient = realtime.RealtimeClient {}
+    realtime_seen: Set<str> = Set.new<str>()
     rt_connected: bool = false
     rt_retry_after_ms: i64 = 0
     rt_backoff_ms: i64 = 2000
@@ -178,17 +183,20 @@ struct State {
     forward_msg_id: Option<u64> = .None
     forward_note: TextInput = TextInput {}
     schedule_panel_open: bool = false
+    scheduling_room: str = ""
+    scheduling_text: str = ""
+    deleting_draft: str = ""
     schedule_field: TextInput = TextInput {}
     manage_panel_open: bool = false
     rename_field: TextInput = TextInput {}
     cache_hydrated: bool = false
-    pending_delete_room: Option<u64> = .None
+    pending_delete_room: Option<str> = .None
     media_sync: media.MediaSync = media.MediaSync {}
     extras_sync: extras.ExtrasSync = extras.ExtrasSync {}
-    pending_image_room: Option<u64> = .None
+    pending_image_room: Option<str> = .None
     pending_image_name: str = ""
-    pending_extras_room: Option<u64> = .None
-    pending_extras_msg_id: Option<u64> = .None
+    pending_extras_room: Option<str> = .None
+    pending_extras_msg_id: Option<str> = .None
     people_sync: people.PeopleSync = people.PeopleSync {}
     ws_sync: workspace.WorkspaceSync = workspace.WorkspaceSync {}
     work_location: Option<people.WorkLocation> = .None
@@ -225,8 +233,8 @@ struct State {
     file_sync: files.FileSync = files.FileSync {}
     composer_preview: Option<preview.Preview> = .None
     composer_preview_url: str = ""
-    pending_preview_msg_room: Option<u64> = .None
-    pending_preview_msg_id: Option<u64> = .None
+    pending_preview_room: str = ""
+    pending_preview_message: Option<str> = .None
     gif_panel_open: bool = false
     gif_query_field: TextInput = TextInput {}
     gif_results: Vec<gif.Gif> = Vec.with_capacity<gif.Gif>(0)
@@ -244,8 +252,7 @@ struct State {
     preview_file_text: str = ""
     preview_file_bytes: u64 = 0
     preview_file_error: str = ""
-    drive_access: Option<files.DriveAccess> = .None
-    pending_upload_room: Option<u64> = .None
+    pending_upload_room: Option<str> = .None
     pending_upload_name: str = ""
     next_id: u64 = 200
     next_room_id: u64 = 1
@@ -686,14 +693,22 @@ fn hydrate_cache(mut s: State, sess: auth.TeamsSession) needs { auth.MacNative, 
     let .Some(snap) = rc.load() else { return }
     if !snap.rooms_snapshot.is_empty() {
         let hydrated = Vec.with_capacity<teams.Room>(snap.rooms_snapshot.len())
+        let seen = Set.new<str>()
         for i in 0..snap.rooms_snapshot.len() {
             let cr = snap.rooms_snapshot[i]
+            if cr.remote_id.is_empty() || !seen.insert_str_view(cr.remote_id) { continue }
+            // channels_to_rooms encodes both Graph identifiers in this key, including in v1 snapshots.
+            let parts = cr.remote_id.split("|")
+            let graph = parts.len() == 3 && parts[0] == "ch" && !parts[1].is_empty() && !parts[2].is_empty()
             hydrated.push(teams.Room {
                 id: s.next_room_id
                 remote_id: cr.remote_id.clone()
                 draft: cr.draft.clone()
                 muted: cr.muted
-                kind: .Direct
+                pinned: cr.pinned
+                team_id: if graph { parts[1].clone() } else { "" }
+                channel_id: if graph { parts[2].clone() } else { "" }
+                kind: if graph { .Channel } else { .Direct }
                 title: cr.title.clone()
                 initials: teams.initials_for(cr.title)
                 topic: cr.preview.clone()
@@ -727,6 +742,7 @@ fn persist_cache(s: State) needs { auth.MacNative, std.sys.Env, std.sys.Fs } {
             draft: s.rooms[i].draft.clone()
             unread: s.rooms[i].unread
             muted: s.rooms[i].muted
+            pinned: s.rooms[i].pinned
         })
     }
     let _ = rc.save(cache.Snapshot {
@@ -737,6 +753,18 @@ fn persist_cache(s: State) needs { auth.MacNative, std.sys.Env, std.sys.Fs } {
         drafts: s.scheduled_drafts.clone()
         prefs: cache.PanePrefs {}
     })
+}
+
+fn unique_chat(s: State, key: str) -> Option<u64> {
+    if key.is_empty() { return .None }
+    let found: Option<u64> = .None
+    for i in 0..s.rooms.len() {
+        if s.rooms[i].remote_id == key {
+            if found.is_some() { return .None }
+            found = .Some(i)
+        }
+    }
+    found
 }
 
 fn room_index(s: State, id: u64) -> Option<u64> {
@@ -811,6 +839,7 @@ fn restore_room(mut s: State, index: u64) {
     s.jump_ref = ""
     s.jump_id = 0
     s.selected_room = index
+    s.schedule_field.set(if index < s.rooms.len() { s.rooms[index].schedule_draft.clone() } else { "" })
     s.composer.set(if index < s.rooms.len() { s.rooms[index].draft.clone() } else { "" })
     s.thread_composer.set("")
     s.edit_field.set("")
@@ -850,6 +879,7 @@ fn merge_rooms(mut s: State, move incoming: Vec<teams.Room>) {
             if !room.remote_id.is_empty() && room.remote_id == s.rooms[j].remote_id {
                 room.id = s.rooms[j].id
                 room.draft = s.rooms[j].draft.clone()
+                room.schedule_draft = s.rooms[j].schedule_draft.clone()
                 room.pinned = s.rooms[j].pinned
                 room.muted = s.rooms[j].muted
                 if room.peer_mri.is_empty() {
@@ -860,9 +890,15 @@ fn merge_rooms(mut s: State, move incoming: Vec<teams.Room>) {
                 room.typing_who = s.rooms[j].typing_who.clone()
                 room.typing_until_ms = s.rooms[j].typing_until_ms
                 room.read_by_peer_ms = s.rooms[j].read_by_peer_ms
-                if s.rooms[j].messages_loaded {
+                if s.rooms[j].last_arrival_ms > room.last_arrival_ms {
+                    room.last_arrival_ms = s.rooms[j].last_arrival_ms
+                    room.last_client_msg_id = s.rooms[j].last_client_msg_id.clone()
+                    room.preview = s.rooms[j].preview.clone()
+                    room.unread = s.rooms[j].unread
+                }
+                if s.rooms[j].messages_loaded || !s.rooms[j].messages.is_empty() {
                     room.messages = s.rooms[j].messages.clone()
-                    room.messages_loaded = true
+                    room.messages_loaded = s.rooms[j].messages_loaded
                 }
                 break
             }
@@ -885,14 +921,19 @@ fn merge_channel_rooms(mut s: State, incoming: Vec<teams.Room>) {
         ""
     }
     let combined = Vec.with_capacity<teams.Room>(incoming.len() + s.rooms.len())
+    let seen = Set.new<str>()
     for i in 0..incoming.len() {
         let r = incoming[i].clone()
+        if !seen.insert_str_view(r.remote_id) { continue }
         r.id = s.next_room_id
         s.next_room_id += 1
         for j in 0..s.rooms.len() {
             if s.rooms[j].remote_id == r.remote_id {
                 r.id = s.rooms[j].id
                 r.draft = s.rooms[j].draft.clone()
+                r.schedule_draft = s.rooms[j].schedule_draft.clone()
+                r.muted = s.rooms[j].muted
+                r.pinned = s.rooms[j].pinned
                 if s.rooms[j].messages_loaded {
                     r.messages = s.rooms[j].messages.clone()
                     r.messages_loaded = true
@@ -996,9 +1037,29 @@ fn maybe_start_live_sync(mut s: State, move cmds: Timers) -> Timers needs { auth
     move cmds
 }
 
+fn current_message(s: State, chat: str, remote: str) -> Option<u64> {
+    if chat.is_empty() || remote.is_empty() || s.selected_room >= s.rooms.len() { return .None }
+    let r = s.rooms[s.selected_room]
+    if r.remote_id != chat { return .None }
+    for j in 0..r.messages.len() {
+        if r.messages[j].remote_id == remote { return .Some(j) }
+    }
+    .None
+}
+
+fn can_modify(s: State, mid: u64) -> bool {
+    if s.auth_ctrl.tier != .Live || s.selected_room >= s.rooms.len() { return false }
+    let r = s.rooms[s.selected_room]
+    if !r.team_id.is_empty() || r.remote_id.is_empty() { return false }
+    for m in r.messages {
+        if m.id == mid { return !m.deleted && !m.remote_id.is_empty() }
+    }
+    false
+}
+
 fn set_msg_delivery(mut s: State, remote_chat: str, local_id: u64, is_reply: bool, parent_id: u64, state: u8, remote_id: str) {
     for i in 0..s.rooms.len() {
-        if s.rooms[i].remote_id == remote_chat || (remote_chat.is_empty() && i == s.selected_room) {
+        if !remote_chat.is_empty() && s.rooms[i].remote_id == remote_chat {
             if is_reply {
                 for j in 0..s.rooms[i].messages.len() {
                     if s.rooms[i].messages[j].id == parent_id {
@@ -1018,6 +1079,13 @@ fn set_msg_delivery(mut s: State, remote_chat: str, local_id: u64, is_reply: boo
                     if s.rooms[i].messages[j].id == local_id {
                         s.rooms[i].messages[j].delivery_state = state
                         if !remote_id.is_empty() {
+                            if s.rooms[i].messages[j].remote_id.is_empty() {
+                                let room = s.rooms[i].id
+                                let key = "local-${local_id}"
+                                for draft in mut s.reply_drafts {
+                                    if draft.room == room && draft.parent == key { draft.parent = remote_id.clone() }
+                                }
+                            }
                             s.rooms[i].messages[j].remote_id = remote_id.clone()
                         }
                         return
@@ -1058,11 +1126,13 @@ fn select_room(mut s: State, ix: u64, move cmds: Timers) -> Timers needs { auth.
                 } else if !rid.is_empty() {
                     let started = s.sync.start_fetch_messages(sess, rid)
                     if was_unread && lms > 0 && !cmid.is_empty() {
-                        let _ = s.sync.start_mark_read(sess, teams.MarkReadRequest {
+                        let marking = s.sync.start_mark_read(sess, teams.MarkReadRequest {
                             chat_id: rid
                             arrival_ms: lms
                             client_msg_id: cmid
                         })
+                        if marking { started = true }
+                        else { s.status_banner = "Could not mark as read. Try again." }
                     }
                     if started {
                         return schedule_sync(move cmds, 150u64)
@@ -1074,11 +1144,78 @@ fn select_room(mut s: State, ix: u64, move cmds: Timers) -> Timers needs { auth.
     move cmds
 }
 
+fn preserve_writes(mut s: State, ix: u64, mut messages: Vec<teams.Message>) {
+    for m in messages {
+        if m.id >= s.next_id { s.next_id = m.id + 1 }
+        for r in m.replies {
+            if r.id >= s.next_id { s.next_id = r.id + 1 }
+        }
+    }
+    if s.outbox.jobs.is_empty() { return }
+    for job in s.outbox.jobs {
+        if job.chat_id != s.rooms[ix].remote_id { continue }
+        for m in mut messages {
+            if m.id == job.local_msg_id || (job.is_reply && m.id == job.parent_local_msg_id) {
+                m.id = s.next_id
+                s.next_id += 1
+            }
+            for r in mut m.replies {
+                if r.id == job.local_msg_id || (job.is_reply && r.id == job.parent_local_msg_id) {
+                    r.id = s.next_id
+                    s.next_id += 1
+                }
+            }
+        }
+    }
+    for old in s.rooms[ix].messages {
+        let pending = for job in s.outbox.jobs {
+            let root = if job.is_reply { job.parent_local_msg_id } else { job.local_msg_id }
+            if job.chat_id == s.rooms[ix].remote_id && root == old.id { break true }
+        } else { false }
+        if !pending { continue }
+        let index = for i in 0..messages.len() {
+            if !old.remote_id.is_empty() && messages[i].remote_id == old.remote_id { break Option.Some(i) }
+            if old.remote_id.is_empty() && messages[i].from_me && !old.client_message_id.is_empty() &&
+                messages[i].client_message_id == old.client_message_id { break Option.Some(i) }
+        } else { .None }
+        if index is .Some(k) {
+            let row = old.clone()
+            row.replies = messages[k].replies.clone()
+            for r in old.replies {
+                if r.delivery_state == 0u8 { continue }
+                let echoed = for n in 0..row.replies.len() {
+                    if row.replies[n].from_me && !r.client_message_id.is_empty() &&
+                        row.replies[n].client_message_id == r.client_message_id { break Option.Some(n) }
+                } else { .None }
+                if echoed is .Some(n) { row.replies[n] = r.clone() }
+                else { row.replies.push(r.clone()) }
+            }
+            messages[k] = move row
+        } else {
+            messages.push(old.clone())
+        }
+    }
+}
+
 fn replace_history(mut s: State, ix: u64, move messages: Vec<teams.Message>) {
+    preserve_writes(mut s, ix, mut messages)
+    if ix == s.selected_room && s.editing_msg_id.is_some() {
+        let next = for m in messages {
+            if m.remote_id == s.editing_remote { break Option.Some(m.id) }
+        } else { .None }
+        if next.is_some() { s.editing_msg_id = next }
+        else {
+            s.editing_msg_id = .Some(s.next_id)
+            s.next_id += 1
+            s.status_banner = "Original message unavailable. Your edit was kept."
+        }
+    }
     if ix == s.selected_room && s.open_thread_msg_id is .Some(mid) {
         let key = parent_key(s, mid)
         let next = for m in messages {
-            if m.remote_id == key { break Option.Some(m.id) }
+            if m.remote_id == key || (m.remote_id.is_empty() && m.id == mid && key == "local-${mid}") {
+                break Option.Some(m.id)
+            }
         } else { .None }
         if next.is_none() { switch_thread(mut s, .None) }
         else { s.open_thread_msg_id = next }
@@ -1146,8 +1283,70 @@ fn on(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth.Mac
     move cmds
 }
 
+fn send_custom_reaction(mut s: State, msg_id: u64, ce_idx: u64, move cmds: Timers) -> Timers needs { auth.MacNative, std.sys.Env, std.sys.Fs } {
+    let ix = s.selected_room
+    if ix >= s.rooms.len() || ce_idx >= s.custom_emojis.len() { return move cmds }
+    if s.auth_ctrl.tier != .Live || !s.rooms[ix].team_id.is_empty() {
+        s.status_banner = "Custom reactions require a connected chat."
+        return move cmds
+    }
+    for j in 0..s.rooms[ix].messages.len() {
+        if s.rooms[ix].messages[j].id != msg_id { continue }
+        let remote = s.rooms[ix].messages[j].remote_id.clone()
+        if remote.is_empty() || s.rooms[ix].messages[j].deleted || s.rooms[ix].messages[j].delivery_state != 0u8 {
+            s.status_banner = "Wait for the message to be sent before reacting."
+            return move cmds
+        }
+        let ce = s.custom_emojis[ce_idx].clone()
+        let key = ce.display_name.clone()
+        let add = !reaction_by_me(s.rooms[ix].messages[j], key)
+        if s.auth_ctrl.session is .Some(sess) {
+            if s.custom_emoji_sync.start_reaction(sess, s.rooms[ix].remote_id.clone(), remote, ce, add) {
+                let _ = toggle_reaction_local(mut s.rooms[ix].messages[j], key)
+                record_recent_emoji(mut s, key)
+                return schedule_custom_emoji(move cmds, 150u64)
+            }
+        }
+        s.status_banner = "Custom reaction unavailable or busy. Try again."
+        return move cmds
+    }
+    s.status_banner = "Message no longer available."
+    move cmds
+}
+
+fn apply_preview(mut s: State, lp: preview.Preview) -> bool {
+    if s.pending_preview_room.is_empty() { return false }
+    if s.pending_preview_message is .Some(remote) {
+        for i in 0..s.rooms.len() {
+            if s.rooms[i].remote_id != s.pending_preview_room { continue }
+            for m in mut s.rooms[i].messages {
+                if m.remote_id == remote && !m.deleted && teams.message_url(m) == lp.url {
+                    m.link_preview = .Some(lp.clone())
+                    return true
+                }
+            }
+        }
+        return false
+    }
+    if s.selected_room >= s.rooms.len() || s.rooms[s.selected_room].remote_id != s.pending_preview_room ||
+       s.composer_preview_url != lp.url || links.extract_first_url(s.composer.value) != .Some(lp.url.clone()) { return false }
+    s.composer_preview = .Some(lp.clone())
+    true
+}
+
 fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth.MacNative, std.sys.Env, std.sys.Fs } {
     s.now_ms = auth.MacNative.now_unix_ms()
+    let target: Option<u64> = match msg {
+        .React(mid, _) => .Some(mid)
+        .ReactCustom(mid, _) => .Some(mid)
+        .StartEdit(mid) => .Some(mid)
+        .DeleteMsg(mid) => .Some(mid)
+        _ => .None
+    }
+    if target is .Some(mid) && !can_modify(s, mid) {
+        s.status_banner = "Message unavailable. Wait for delivery, then try again."
+        return move cmds
+    }
     match msg {
         .ToggleSidebar => {
             s.sidebar_visible = !s.sidebar_visible
@@ -1182,7 +1381,7 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
         }
         .ComposerChange(ch) => {
             s.composer.set(ch)
-            if !s.composer_preview_url.is_empty() && !s.composer.value.contains(s.composer_preview_url) {
+            if !s.composer_preview_url.is_empty() && links.extract_first_url(s.composer.value) != .Some(s.composer_preview_url.clone()) {
                 s.composer_preview = .None
                 s.composer_preview_url = ""
             }
@@ -1269,18 +1468,34 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
             if s.auth_ctrl.session is .Some(sess) {
                 let recips = Vec.with_capacity<search.PersonHit>(1)
                 recips.push(search.PersonHit { id: person_id, name: person_name.clone(), email: "" })
-                s.pending_new_chat_name = person_name
                 if s.search_sync.start_create_chat(sess, recips) {
+                    s.pending_new_chat_name = person_name
                     s.submitted_search = ""
                     return schedule_search(move cmds, 150u64)
                 }
             }
+            s.status_banner = "Could not start another chat. Try again shortly."
         }
         .SendMessage => {
-            let body = emoji.expand_shortcodes(s.composer.value.trim())
+            let body = emoji.expand_with_catalog(s.composer.value.trim(), s.custom_emojis)
             if !body.is_empty() && s.selected_room < s.rooms.len() {
                 if s.auth_ctrl.tier != .Live || s.rooms[s.selected_room].remote_id.is_empty() {
                     s.status_banner = "Sign in to send messages"
+                    return move cmds
+                }
+                let room = s.rooms[s.selected_room]
+                if !room.team_id.is_empty() && !room.channel_id.is_empty() {
+                    let entry = channels.ChannelEntry { team_id: room.team_id.clone(), team_name: "", id: room.channel_id.clone(), name: room.title.clone() }
+                    let html = "<p>${messaging.escape_html(body)}</p>"
+                    if s.auth_ctrl.session is .Some(sess) {
+                        if s.chan_sync.start_create_post(sess, entry, html, "") {
+                            s.pending_post_room = room.remote_id.clone()
+                            s.pending_post_text = s.composer.value.clone()
+                            s.status_banner = "Sending channel post…"
+                            return schedule_channel(move cmds, 150u64)
+                        }
+                    }
+                    s.status_banner = "Channel unavailable or busy. Draft kept. Try again."
                     return move cmds
                 }
                 let id = s.next_id
@@ -1288,16 +1503,15 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                 let now_ms = auth.MacNative.now_unix_ms()
                 let cmid = messaging.new_client_message_id(now_ms, s.seq)
                 s.seq += 1
-                let tid = s.rooms[s.selected_room].team_id.clone()
-                let cid = s.rooms[s.selected_room].channel_id.clone()
-                let is_chan = !tid.is_empty() && !cid.is_empty()
                 let own_id = match s.auth_ctrl.session {
                     .Some(sess) => "8:orgid:${sess.account_id}"
                     .None => ""
                 }
                 let imp_num = s.composer_importance
                 let imp_str = if imp_num == 1u8 { "high" } else if imp_num == 2u8 { "urgent" } else { "" }
-                let attached_preview = s.composer_preview.clone()
+                let attached_preview: Option<preview.Preview> = if !s.composer_preview_url.is_empty() && links.extract_first_url(body) == .Some(s.composer_preview_url.clone()) {
+                    s.composer_preview.clone()
+                } else { .None }
                 let links_json = match attached_preview {
                     .Some(lp) => if lp.enabled { preview.build_preview_links_json(lp) } else { "" }
                     .None => ""
@@ -1324,28 +1538,18 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                 s.rooms[s.selected_room].draft = ""
                 s.composer.set("")
                 s.composer_importance = 0u8
-                if is_chan {
-                    if s.auth_ctrl.session is .Some(sess) {
-                        let entry = channels.ChannelEntry { team_id: tid, team_name: "", id: cid, name: s.rooms[s.selected_room].title.clone() }
-                        let html = "<p>${messaging.escape_html(body)}</p>"
-                        if s.chan_sync.start_create_post(sess, entry, html, "") {
-                            return schedule_channel(move cmds, 150u64)
-                        }
-                    }
-                } else {
-                    let chat_id = s.rooms[s.selected_room].remote_id.clone()
-                    let _ = s.outbox.enqueue(messaging.WriteJob {
-                        job_id: 0
-                        kind: .SendRoot
-                        chat_id: chat_id
-                        local_msg_id: id
-                        client_msg_id: cmid
-                        text: body
-                        importance: imp_str
-                        links_json: links_json
-                    })
-                    return schedule_write(move cmds, 150u64)
-                }
+                let chat_id = s.rooms[s.selected_room].remote_id.clone()
+                let _ = s.outbox.enqueue(messaging.WriteJob {
+                    job_id: 0
+                    kind: .SendRoot
+                    chat_id: chat_id
+                    local_msg_id: id
+                    client_msg_id: cmid
+                    text: body
+                    importance: imp_str
+                    links_json: links_json
+                })
+                return schedule_write(move cmds, 150u64)
             }
         }
         .SendThreadReply => {
@@ -1373,10 +1577,13 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                     let parent_sender_id = ""
                     let parent_arr_ms = 0i64
                     let parent_preview = ""
-                    let matched = false
-                    for j in 0..s.rooms[s.selected_room].messages.len() {
+                    let matched = for j in 0..s.rooms[s.selected_room].messages.len() {
                         if s.rooms[s.selected_room].messages[j].id == mid {
                             parent_remote = s.rooms[s.selected_room].messages[j].remote_id.clone()
+                            if parent_remote.is_empty() || s.rooms[s.selected_room].messages[j].deleted {
+                                s.status_banner = "Wait for the original message to arrive before replying."
+                                return move cmds
+                            }
                             parent_sender = s.rooms[s.selected_room].messages[j].sender.clone()
                             parent_sender_id = s.rooms[s.selected_room].messages[j].sender_id.clone()
                             parent_arr_ms = s.rooms[s.selected_room].messages[j].arrival_ms
@@ -1397,6 +1604,10 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                                         }
                                     }
                                 }
+                                if !picked && s.thread_reply_target_id.is_some() {
+                                    s.status_banner = "Reply target unavailable. Wait or choose another message."
+                                    return move cmds
+                                }
                                 if !picked {
                                     let rlen = s.rooms[s.selected_room].messages[j].replies.len()
                                     let idx_back = rlen
@@ -1414,6 +1625,18 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                                     }
                                 }
                             }
+                            if is_chan {
+                                let .Some(sess) = s.auth_ctrl.session else {
+                                    s.status_banner = "Sign in to reply"
+                                    return move cmds
+                                }
+                                let entry = channels.ChannelEntry { team_id: tid.clone(), team_name: "", id: cid.clone(), name: s.rooms[s.selected_room].title.clone() }
+                                let html = "<p>${messaging.escape_html(body)}</p>"
+                                if !s.chan_sync.start_create_reply(sess, entry, parent_remote, html) {
+                                    s.status_banner = "Channel unavailable. Your reply was kept. Try again."
+                                    return move cmds
+                                }
+                            }
                             s.rooms[s.selected_room].messages[j].replies.push(teams.Reply {
                                 id: rep_id
                                 client_message_id: cmid.clone()
@@ -1428,39 +1651,32 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                                 from_me: true
                                 delivery_state: 1u8
                             })
-                            matched = true
+                            break true
                         }
+                    } else { false }
+                    if !matched {
+                        s.status_banner = "Original message unavailable. Your reply was kept."
+                        return move cmds
                     }
                     s.thread_composer.set("")
                     s.thread_reply_target_id = .None
-                    if matched && !parent_remote.is_empty() {
-                        if is_chan {
-                            if s.auth_ctrl.session is .Some(sess) {
-                                let entry = channels.ChannelEntry { team_id: tid, team_name: "", id: cid, name: s.rooms[s.selected_room].title.clone() }
-                                let html = "<p>${messaging.escape_html(body)}</p>"
-                                if s.chan_sync.start_create_reply(sess, entry, parent_remote, html) {
-                                    return schedule_channel(move cmds, 150u64)
-                                }
-                            }
-                        } else {
-                            let _ = s.outbox.enqueue(messaging.WriteJob {
-                                job_id: 0
-                                kind: .SendReply
-                                chat_id: s.rooms[s.selected_room].remote_id.clone()
-                                local_msg_id: rep_id
-                                is_reply: true
-                                parent_local_msg_id: mid
-                                client_msg_id: cmid
-                                text: body
-                                parent_remote_id: parent_remote
-                                parent_sender: parent_sender
-                                parent_sender_id: parent_sender_id
-                                parent_arrival_ms: parent_arr_ms
-                                parent_preview: parent_preview
-                            })
-                            return schedule_write(move cmds, 150u64)
-                        }
-                    }
+                    if is_chan { return schedule_channel(move cmds, 150u64) }
+                    let _ = s.outbox.enqueue(messaging.WriteJob {
+                        job_id: 0
+                        kind: .SendReply
+                        chat_id: s.rooms[s.selected_room].remote_id.clone()
+                        local_msg_id: rep_id
+                        is_reply: true
+                        parent_local_msg_id: mid
+                        client_msg_id: cmid
+                        text: body
+                        parent_remote_id: parent_remote
+                        parent_sender: parent_sender
+                        parent_sender_id: parent_sender_id
+                        parent_arrival_ms: parent_arr_ms
+                        parent_preview: parent_preview
+                    })
+                    return schedule_write(move cmds, 150u64)
                 }
             }
         }
@@ -1479,6 +1695,11 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
             s.thread_reply_target_id = opt
         }
         .React(msg_id, key) => {
+            for ci in 0..s.custom_emojis.len() {
+                if s.custom_emojis[ci].display_name == key {
+                    return send_custom_reaction(mut s, msg_id, ci, move cmds)
+                }
+            }
             if s.selected_room < s.rooms.len() {
                 let remote_msg_id = ""
                 let added = false
@@ -1491,149 +1712,121 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                 }
                 record_recent_emoji(mut s, key.clone())
                 if s.auth_ctrl.tier == .Live && !remote_msg_id.is_empty() && s.rooms[s.selected_room].team_id.is_empty() {
-                    let ce_ix: Option<u64> = .None
-                    for ci in 0..s.custom_emojis.len() {
-                        if s.custom_emojis[ci].display_name == key {
-                            ce_ix = .Some(ci)
-                            break
-                        }
-                    }
-                    if ce_ix is .Some(idx) {
-                        if s.auth_ctrl.session is .Some(sess) {
-                            let ce = s.custom_emojis[idx].clone()
-                            if s.custom_emoji_sync.start_reaction(sess, s.rooms[s.selected_room].remote_id.clone(), remote_msg_id, ce, added) {
-                                return schedule_custom_emoji(move cmds, 150u64)
-                            }
-                        }
-                    } else {
-                        let kind = if added { messaging.WriteKind.AddReaction } else { messaging.WriteKind.RemoveReaction }
-                        let _ = s.outbox.enqueue(messaging.WriteJob {
-                            job_id: 0
-                            kind: kind
-                            chat_id: s.rooms[s.selected_room].remote_id.clone()
-                            local_msg_id: msg_id
-                            remote_msg_id: remote_msg_id
-                            reaction_key: key
-                        })
-                        return schedule_write(move cmds, 150u64)
-                    }
+                    let kind = if added { messaging.WriteKind.AddReaction } else { messaging.WriteKind.RemoveReaction }
+                    let _ = s.outbox.enqueue(messaging.WriteJob {
+                        job_id: 0
+                        kind: kind
+                        chat_id: s.rooms[s.selected_room].remote_id.clone()
+                        local_msg_id: msg_id
+                        remote_msg_id: remote_msg_id
+                        reaction_key: key
+                    })
+                    return schedule_write(move cmds, 150u64)
                 }
             }
         }
         .StartEdit(msg_id) => {
-            if s.selected_room < s.rooms.len() {
-                for j in 0..s.rooms[s.selected_room].messages.len() {
-                    if s.rooms[s.selected_room].messages[j].id == msg_id {
-                        s.editing_msg_id = .Some(msg_id)
-                        s.edit_field.set(s.rooms[s.selected_room].messages[j].body.clone())
-                        break
-                    }
+            let r = s.rooms[s.selected_room]
+            for m in r.messages {
+                if m.id == msg_id {
+                    s.editing_msg_id = .Some(msg_id)
+                    s.editing_chat = r.remote_id.clone()
+                    s.editing_remote = m.remote_id.clone()
+                    s.edit_field.set(m.body.clone())
+                    break
                 }
             }
         }
         .CommitEdit => {
             let next_text = s.edit_field.value.trim()
-            if !next_text.is_empty() && s.selected_room < s.rooms.len() {
-                if s.editing_msg_id is .Some(eid) {
-                    let remote_msg_id = ""
-                    let cmid = ""
-                    for j in 0..s.rooms[s.selected_room].messages.len() {
-                        if s.rooms[s.selected_room].messages[j].id == eid {
-                            s.rooms[s.selected_room].messages[j].body = next_text.clone()
-                            s.rooms[s.selected_room].messages[j].edited = true
-                            remote_msg_id = s.rooms[s.selected_room].messages[j].remote_id.clone()
-                            cmid = s.rooms[s.selected_room].messages[j].client_message_id.clone()
-                            break
-                        }
-                    }
-                    s.editing_msg_id = .None
-                    s.edit_field.set("")
-                    if s.auth_ctrl.tier == .Live && !remote_msg_id.is_empty() && s.rooms[s.selected_room].team_id.is_empty() {
-                        let _ = s.outbox.enqueue(messaging.WriteJob {
-                            job_id: 0
-                            kind: .EditMsg
-                            chat_id: s.rooms[s.selected_room].remote_id.clone()
-                            local_msg_id: eid
-                            remote_msg_id: remote_msg_id
-                            client_msg_id: cmid
-                            text: next_text
-                        })
-                        return schedule_write(move cmds, 150u64)
-                    }
-                }
+            if s.editing_msg_id.is_none() || next_text.is_empty() { return move cmds }
+            let ix = s.selected_room
+            let .Some(j) = current_message(s, s.editing_chat, s.editing_remote) else {
+                s.status_banner = "The original message is unavailable. Your edit was kept."
+                return move cmds
             }
+            if s.rooms[ix].messages[j].deleted {
+                s.status_banner = "This message was deleted. Your edit was kept."
+                return move cmds
+            }
+            let _ = s.outbox.enqueue(messaging.WriteJob {
+                job_id: 0
+                kind: .EditMsg
+                chat_id: s.editing_chat.clone()
+                local_msg_id: s.rooms[ix].messages[j].id
+                remote_msg_id: s.editing_remote.clone()
+                client_msg_id: s.rooms[ix].messages[j].client_message_id.clone()
+                text: next_text.clone()
+            })
+            s.rooms[ix].messages[j].body = next_text
+            s.rooms[ix].messages[j].link_preview = .None
+            s.rooms[ix].messages[j].href = ""
+            s.rooms[ix].messages[j].edited = true
+            s.editing_msg_id = .None
+            s.edit_field.set("")
+            return schedule_write(move cmds, 150u64)
         }
         .CancelEdit => {
             s.editing_msg_id = .None
             s.edit_field.set("")
         }
         .DeleteMsg(msg_id) => {
-            if s.selected_room < s.rooms.len() {
-                let remote_msg_id = ""
-                for j in 0..s.rooms[s.selected_room].messages.len() {
-                    if s.rooms[s.selected_room].messages[j].id == msg_id {
-                        s.deleted_undo_room = .Some(s.selected_room)
-                        s.deleted_undo_msg_id = .Some(msg_id)
-                        s.deleted_undo_prev_body = s.rooms[s.selected_room].messages[j].body.clone()
-                        s.rooms[s.selected_room].messages[j].deleted = true
-                        s.rooms[s.selected_room].messages[j].body = "This message has been deleted"
-                        remote_msg_id = s.rooms[s.selected_room].messages[j].remote_id.clone()
-                        break
-                    }
-                }
-                if s.auth_ctrl.tier == .Live && !remote_msg_id.is_empty() && s.rooms[s.selected_room].team_id.is_empty() {
-                    let _ = s.outbox.enqueue(messaging.WriteJob {
-                        job_id: 0
-                        kind: .DeleteMsg
-                        chat_id: s.rooms[s.selected_room].remote_id.clone()
-                        local_msg_id: msg_id
-                        remote_msg_id: remote_msg_id
-                    })
-                    return schedule_write(move cmds, 150u64)
-                }
+            let ix = s.selected_room
+            for j in 0..s.rooms[ix].messages.len() {
+                if s.rooms[ix].messages[j].id != msg_id { continue }
+                s.deleted_undo_chat = s.rooms[ix].remote_id.clone()
+                s.deleted_undo_remote = s.rooms[ix].messages[j].remote_id.clone()
+                s.deleted_undo_prev_body = s.rooms[ix].messages[j].body.clone()
+                s.rooms[ix].messages[j].deleted = true
+                s.rooms[ix].messages[j].body = "This message has been deleted"
+                let _ = s.outbox.enqueue(messaging.WriteJob {
+                    job_id: 0
+                    kind: .DeleteMsg
+                    chat_id: s.deleted_undo_chat.clone()
+                    local_msg_id: msg_id
+                    remote_msg_id: s.deleted_undo_remote.clone()
+                })
+                return schedule_write(move cmds, 150u64)
             }
         }
         .UndoDeleteMsg => {
-            if s.deleted_undo_room is .Some(ur) {
-                if s.deleted_undo_msg_id is .Some(um) {
-                    if ur < s.rooms.len() {
-                        let remote_msg_id = ""
-                        for j in 0..s.rooms[ur].messages.len() {
-                            if s.rooms[ur].messages[j].id == um {
-                                s.rooms[ur].messages[j].deleted = false
-                                s.rooms[ur].messages[j].body = s.deleted_undo_prev_body.clone()
-                                remote_msg_id = s.rooms[ur].messages[j].remote_id.clone()
-                                break
-                            }
-                        }
-                        s.deleted_undo_room = .None
-                        s.deleted_undo_msg_id = .None
-                        s.deleted_undo_prev_body = ""
-                        if s.auth_ctrl.tier == .Live && !remote_msg_id.is_empty() && s.rooms[ur].team_id.is_empty() {
-                            let _ = s.outbox.enqueue(messaging.WriteJob {
-                                job_id: 0
-                                kind: .UndoDelete
-                                chat_id: s.rooms[ur].remote_id.clone()
-                                local_msg_id: um
-                                remote_msg_id: remote_msg_id
-                            })
-                            return schedule_write(move cmds, 150u64)
-                        }
-                    }
-                }
+            let .Some(j) = current_message(s, s.deleted_undo_chat, s.deleted_undo_remote) else {
+                s.status_banner = "Open the original conversation to undo this deletion."
+                return move cmds
             }
+            let ix = s.selected_room
+            let plan = s.outbox.prepare_undo(s.deleted_undo_chat, s.deleted_undo_remote)
+            if plan == .Busy {
+                s.status_banner = "Deletion in progress. Try Undo again when it finishes."
+                return move cmds
+            }
+            s.rooms[ix].messages[j].deleted = false
+            s.rooms[ix].messages[j].body = s.deleted_undo_prev_body.clone()
+            if plan == .Remote {
+                let _ = s.outbox.enqueue(messaging.WriteJob {
+                    job_id: 0
+                    kind: .UndoDelete
+                    chat_id: s.deleted_undo_chat.clone()
+                    local_msg_id: s.rooms[ix].messages[j].id
+                    remote_msg_id: s.deleted_undo_remote.clone()
+                })
+            }
+            s.deleted_undo_chat = ""
+            s.deleted_undo_remote = ""
+            s.deleted_undo_prev_body = ""
+            return schedule_write(move cmds, 150u64)
         }
         .RetryFailed(msg_id) => {
-            if s.outbox.retry_failed_for_msg(msg_id) {
-                set_msg_delivery(mut s, "", msg_id, false, 0, 1u8, "")
-                return schedule_write(move cmds, 100u64)
+            if s.selected_room < s.rooms.len() {
+                let chat = s.rooms[s.selected_room].remote_id.clone()
+                if s.outbox.retry_failed_for_msg(chat, msg_id) is .Some(job) {
+                    set_msg_delivery(mut s, chat, msg_id, job.is_reply, job.parent_local_msg_id, 1u8, "")
+                    return schedule_write(move cmds, 100u64)
+                }
             }
         }
         .MarkRead(id) => {
             let .Some(ix) = room_index(s, id) else { return move cmds }
-            s.rooms[ix].unread = 0
-            sync_dock_badge(s)
-            persist_cache(s)
             if s.auth_ctrl.session is .Some(sess) && s.rooms[ix].team_id.is_empty() &&
                 !s.rooms[ix].remote_id.is_empty() && s.rooms[ix].last_arrival_ms > 0 && !s.rooms[ix].last_client_msg_id.is_empty() {
                 let req = teams.MarkReadRequest {
@@ -1642,7 +1835,12 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                     client_msg_id: s.rooms[ix].last_client_msg_id.clone()
                 }
                 if s.sync.start_mark_read(sess, req) { return schedule_sync(move cmds, 150u64) }
+                s.status_banner = "Could not mark as read. Try again."
+                return move cmds
             }
+            s.rooms[ix].unread = 0
+            sync_dock_badge(s)
+            persist_cache(s)
         }
         .MarkUnread(id) => {
             let ix = if id == 0 { s.selected_room } else { room_index(s, id) ?? s.rooms.len() }
@@ -1660,102 +1858,90 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
         }
         .TogglePinRoom(id) => {
             let ix = if id == 0 { s.selected_room } else { room_index(s, id) ?? s.rooms.len() }
-            if ix < s.rooms.len() {
-                let next_pin = !s.rooms[ix].pinned
-                s.rooms[ix].pinned = next_pin
-                if s.auth_ctrl.tier == .Live && !s.rooms[ix].remote_id.is_empty() && s.rooms[ix].team_id.is_empty() {
-                    if s.auth_ctrl.session is .Some(sess) {
-                        if s.controls_sync.start_toggle_pin_chat(sess, s.rooms[ix].remote_id.clone(), next_pin) {
-                            return schedule_controls(move cmds, 150u64)
-                        }
-                    }
+            if ix >= s.rooms.len() { return move cmds }
+            let value = !s.rooms[ix].pinned
+            if s.rooms[ix].team_id.is_empty() && s.auth_ctrl.tier == .Live {
+                let .Some(sess) = s.auth_ctrl.session else { return move cmds }
+                if !s.controls_sync.start_toggle_pin_chat(sess, s.rooms[ix].remote_id.clone(), value) {
+                    s.status_banner = "Unable to change pin. Try again shortly."
+                    return move cmds
                 }
+                cmds = schedule_controls(move cmds, 150u64)
             }
+            s.rooms[ix].pinned = value
+            persist_cache(s)
         }
         .ToggleMuteRoom(id) => {
             let ix = if id == 0 { s.selected_room } else { room_index(s, id) ?? s.rooms.len() }
-            if ix < s.rooms.len() {
-                let next_mute = !s.rooms[ix].muted
-                s.rooms[ix].muted = next_mute
-                persist_cache(s)
-                if s.auth_ctrl.tier == .Live && !s.rooms[ix].remote_id.is_empty() && s.rooms[ix].team_id.is_empty() {
-                    if s.auth_ctrl.session is .Some(sess) {
-                        if s.controls_sync.start_set_muted(sess, s.rooms[ix].remote_id.clone(), next_mute) {
-                            return schedule_controls(move cmds, 150u64)
-                        }
-                    }
+            if ix >= s.rooms.len() { return move cmds }
+            let value = !s.rooms[ix].muted
+            if s.rooms[ix].team_id.is_empty() && s.auth_ctrl.tier == .Live {
+                let .Some(sess) = s.auth_ctrl.session else { return move cmds }
+                if !s.controls_sync.start_set_muted(sess, s.rooms[ix].remote_id.clone(), value) {
+                    s.status_banner = "Unable to change mute. Try again shortly."
+                    return move cmds
                 }
+                cmds = schedule_controls(move cmds, 150u64)
             }
+            s.rooms[ix].muted = value
+            persist_cache(s)
         }
         .TogglePinMessage(msg_id) => {
-            if s.selected_room < s.rooms.len() {
-                let remote_msg_id = ""
-                let next_pin = false
-                for j in 0..s.rooms[s.selected_room].messages.len() {
-                    if s.rooms[s.selected_room].messages[j].id == msg_id {
-                        next_pin = !s.rooms[s.selected_room].messages[j].pinned
-                        s.rooms[s.selected_room].messages[j].pinned = next_pin
-                        remote_msg_id = s.rooms[s.selected_room].messages[j].remote_id.clone()
-                        break
+            let ix = s.selected_room
+            if ix >= s.rooms.len() { return move cmds }
+            for j in 0..s.rooms[ix].messages.len() {
+                if s.rooms[ix].messages[j].id != msg_id { continue }
+                let value = !s.rooms[ix].messages[j].pinned
+                let key = s.rooms[ix].messages[j].remote_id.clone()
+                if s.rooms[ix].team_id.is_empty() && s.auth_ctrl.tier == .Live {
+                    let .Some(sess) = s.auth_ctrl.session else { return move cmds }
+                    if key.is_empty() || !s.controls_sync.start_toggle_pin_message(sess, s.rooms[ix].remote_id.clone(), key, value) {
+                        s.status_banner = "Unable to change pin. Try again shortly."
+                        return move cmds
                     }
+                    cmds = schedule_controls(move cmds, 150u64)
                 }
-                if s.auth_ctrl.tier == .Live && !remote_msg_id.is_empty() && s.rooms[s.selected_room].team_id.is_empty() {
-                    if s.auth_ctrl.session is .Some(sess) {
-                        if s.controls_sync.start_toggle_pin_message(sess, s.rooms[s.selected_room].remote_id.clone(), remote_msg_id, next_pin) {
-                            return schedule_controls(move cmds, 150u64)
-                        }
-                    }
-                }
+                s.rooms[ix].messages[j].pinned = value
+                break
             }
         }
         .ToggleSaveMessage(msg_id) => {
-            if s.selected_room < s.rooms.len() {
-                let remote_msg_id = ""
-                let next_save = false
-                let preview = ""
-                let sender = ""
-                let room_title = s.rooms[s.selected_room].title.clone()
-                for j in 0..s.rooms[s.selected_room].messages.len() {
-                    if s.rooms[s.selected_room].messages[j].id == msg_id {
-                        next_save = !s.rooms[s.selected_room].messages[j].saved
-                        s.rooms[s.selected_room].messages[j].saved = next_save
-                        remote_msg_id = s.rooms[s.selected_room].messages[j].remote_id.clone()
-                        preview = s.rooms[s.selected_room].messages[j].body.clone()
-                        sender = s.rooms[s.selected_room].messages[j].sender.clone()
-                        break
-                    }
+            let ix = s.selected_room
+            if ix >= s.rooms.len() { return move cmds }
+            let chat = s.rooms[ix].remote_id.clone()
+            for j in 0..s.rooms[ix].messages.len() {
+                if s.rooms[ix].messages[j].id != msg_id { continue }
+                let value = !s.rooms[ix].messages[j].saved
+                let key = s.rooms[ix].messages[j].remote_id.clone()
+                if chat.is_empty() || key.is_empty() {
+                    s.status_banner = "Wait for the message to send before saving."
+                    return move cmds
                 }
-                if next_save {
-                    s.saved_entries.push(controls.SavedEntry {
-                        chat_id: if s.rooms[s.selected_room].remote_id.is_empty() { room_title.clone() } else { s.rooms[s.selected_room].remote_id.clone() }
-                        message_id: "${msg_id}"
-                        root_id: "${msg_id}"
-                        sender: sender
-                        title: room_title
-                        preview: preview
+                if s.rooms[ix].team_id.is_empty() && s.auth_ctrl.tier == .Live {
+                    let .Some(sess) = s.auth_ctrl.session else { return move cmds }
+                    if s.controls_sync.saved_in_flight || !s.controls_sync.start_set_saved(sess, controls.SaveRequest {
+                        chat_id: chat.clone(), root_id: key.clone(), message_id: key.clone(), save: value
+                    }) {
+                        s.status_banner = "Unable to update Saved. Try again shortly."
+                        return move cmds
+                    }
+                    cmds = schedule_controls(move cmds, 150u64)
+                }
+                s.rooms[ix].messages[j].saved = value
+                let kept = Vec.with_capacity<controls.SavedEntry>(s.saved_entries.len()+1)
+                for entry in s.saved_entries {
+                    if entry.chat_id != chat || entry.message_id != key { kept.push(entry.clone()) }
+                }
+                if value {
+                    kept.push(controls.SavedEntry {
+                        chat_id: chat.clone(), message_id: key.clone(), root_id: key.clone()
+                        sender: s.rooms[ix].messages[j].sender.clone()
+                        title: s.rooms[ix].title.clone()
+                        preview: s.rooms[ix].messages[j].body.clone()
                     })
-                } else {
-                    let kept = Vec.with_capacity<controls.SavedEntry>(s.saved_entries.len())
-                    let id_str = "${msg_id}"
-                    for k in 0..s.saved_entries.len() {
-                        if s.saved_entries[k].message_id != id_str {
-                            kept.push(s.saved_entries[k].clone())
-                        }
-                    }
-                    s.saved_entries = move kept
                 }
-                if s.auth_ctrl.tier == .Live && !remote_msg_id.is_empty() && s.rooms[s.selected_room].team_id.is_empty() {
-                    if s.auth_ctrl.session is .Some(sess) {
-                        if s.controls_sync.start_set_saved(sess, controls.SaveRequest {
-                            chat_id: s.rooms[s.selected_room].remote_id.clone()
-                            root_id: remote_msg_id.clone()
-                            message_id: remote_msg_id
-                            save: next_save
-                        }) {
-                            return schedule_controls(move cmds, 150u64)
-                        }
-                    }
-                }
+                s.saved_entries = move kept
+                break
             }
         }
         .ToggleSavedPanel => {
@@ -1764,7 +1950,7 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
             s.saved_panel_open = open_next
             if s.saved_panel_open && s.auth_ctrl.tier == .Live {
                 if s.auth_ctrl.session is .Some(sess) {
-                    if s.controls_sync.start_fetch_saved(sess) {
+                    if s.controls_sync.op != .SaveMsg && s.controls_sync.start_fetch_saved(sess) {
                         return schedule_controls(move cmds, 150u64)
                     }
                 }
@@ -1802,7 +1988,6 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
             }
         }
         .SetOwnAvailability(avail) => {
-            s.own_availability = avail.clone()
             if s.auth_ctrl.tier == .Live {
                 if s.auth_ctrl.session is .Some(sess) {
                     s.pres_sync.presence_token = sess.presence_token.clone()
@@ -1812,14 +1997,13 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                     }
                 }
             }
+            s.status_banner = "Could not change availability. Try again."
         }
         .StatusNoteChange(ch) => {
             s.status_note_field.set(ch)
         }
         .SaveOwnStatusNote => {
             let note = s.status_note_field.value.trim()
-            s.own_status_note = note.clone()
-            s.status_panel_open = false
             if s.auth_ctrl.tier == .Live {
                 if s.auth_ctrl.session is .Some(sess) {
                     s.pres_sync.presence_token = sess.presence_token.clone()
@@ -1830,6 +2014,7 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                     }
                 }
             }
+            s.status_banner = "Could not save status. Try again."
         }
         .PresenceTick => {
             if s.pres_sync.poll() {
@@ -1837,7 +2022,18 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                     let ms = s.auth_ctrl.trigger_refresh()
                     return schedule_tick(move cmds, ms)
                 }
-                if s.pres_sync.ok {
+                if s.pres_sync.operation is .SetAvailability(accepted) {
+                    if s.pres_sync.ok {
+                        s.own_availability = accepted.clone()
+                        s.status_banner = "Availability updated"
+                    } else { s.status_banner = "Could not change availability. Try again." }
+                } else if s.pres_sync.operation is .SetNote(accepted) {
+                    if s.pres_sync.ok {
+                        s.own_status_note = accepted.clone()
+                        if s.status_note_field.value.trim() == accepted { s.status_panel_open = false }
+                        s.status_banner = "Status updated"
+                    } else { s.status_banner = "Could not save status. Try again." }
+                } else if s.pres_sync.ok {
                     let own_id = match s.auth_ctrl.session {
                         .Some(sess) => sess.account_id.clone()
                         .None => ""
@@ -1912,7 +2108,7 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                         let doubled = s.rt_backoff_ms * 2
                         s.rt_backoff_ms = if doubled > 30000 { 30000 } else { doubled }
                     }
-                    realtime.RealtimeEvent.Incoming { chat_id, msg_id, sender, sender_id: _, preview, kind } => {
+                    realtime.RealtimeEvent.Incoming { chat_id, msg_id, sender, sender_id: _, preview, kind, arrival_ms, client_id } => {
                         let matched_ix: Option<u64> = .None
                         for i in 0..s.rooms.len() {
                             if s.rooms[i].remote_id == chat_id {
@@ -1921,12 +2117,19 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                             }
                         }
                         if matched_ix is .Some(ri) {
+                            let key = "${chat_id.len()}:${chat_id}${msg_id}"
+                            if !s.realtime_seen.insert(move key) { continue }
                             let is_sel = ri == s.selected_room
                             s.rooms[ri].typing_who = ""
                             s.rooms[ri].typing_until_ms = 0
-                            s.rooms[ri].preview = preview.clone()
+                            let stamp = if arrival_ms > 0 { arrival_ms } else { now_ms }
+                            if stamp >= s.rooms[ri].last_arrival_ms {
+                                s.rooms[ri].preview = preview.clone()
+                                s.rooms[ri].last_arrival_ms = stamp
+                                s.rooms[ri].last_client_msg_id = client_id.clone()
+                            }
                             if !is_sel {
-                                s.rooms[ri].unread += 1
+                                s.rooms[ri].unread = s.rooms[ri].unread.saturating_add(1)
                                 sync_dock_badge(s)
                             }
                             if !s.rooms[ri].muted && (!is_sel || kind == "mention") {
@@ -2047,11 +2250,12 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                     }
                     let _ = open_external_url(url)
                 }
-                .Some(links.TeamsLink.Message { chat_id, msg_id: _ }) => {
+                .Some(links.TeamsLink.Message { chat_id, msg_id }) => {
                     for i in 0..s.rooms.len() {
-                        if s.rooms[i].remote_id == chat_id || s.rooms[i].title == chat_id {
-                            s.status_banner = "Opened message link"
-                            return select_room(mut s, i, move cmds)
+                        if s.rooms[i].remote_id == chat_id || s.rooms[i].channel_id == chat_id {
+                            cmds = select_room(mut s, i, move cmds)
+                            s.jump_ref = msg_id
+                            return move cmds
                         }
                     }
                     let _ = open_external_url(url)
@@ -2150,7 +2354,10 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
             }
         }
         .ScheduleDraftFieldChange(ch) => {
-            s.schedule_field.set(ch)
+            if s.selected_room < s.rooms.len() {
+                s.rooms[s.selected_room].schedule_draft = ch.clone()
+                s.schedule_field.set(ch)
+            }
         }
         .CreateScheduledDraft(offset_ms) => {
             let text = s.schedule_field.value.trim()
@@ -2169,31 +2376,27 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                 send_at_ms: now_ms + offset_ms
                 content: text
             }
-            s.schedule_field.set("")
             if s.auth_ctrl.session is .Some(sess) {
                 if s.sched_sync.start_save(sess, draft) {
+                    s.scheduling_room = draft.chat_id.clone()
+                    s.scheduling_text = s.schedule_field.value.clone()
                     return schedule_drafts(move cmds, 150u64)
                 }
             }
+            s.status_banner = "Unable to schedule now. Your text is here to retry."
         }
         .DeleteScheduledDraft(draft_id) => {
             if s.auth_ctrl.tier != .Live {
                 s.status_banner = "Sign in to manage scheduled drafts"
                 return move cmds
             }
-            let kept = Vec.with_capacity<schedule.Draft>(s.scheduled_drafts.len())
-            for i in 0..s.scheduled_drafts.len() {
-                if s.scheduled_drafts[i].id != draft_id {
-                    kept.push(s.scheduled_drafts[i].clone())
-                }
-            }
-            s.scheduled_drafts = move kept
-            persist_cache(s)
             if s.auth_ctrl.session is .Some(sess) {
                 if s.sched_sync.start_delete(sess, draft_id) {
+                    s.deleting_draft = draft_id.clone()
                     return schedule_drafts(move cmds, 150u64)
                 }
             }
+            s.status_banner = "Unable to delete right now. Try again shortly."
         }
         .ToggleManagePanel => {
             let open_next = !s.manage_panel_open
@@ -2225,10 +2428,11 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
             s.manage_panel_open = false
             if s.auth_ctrl.tier == .Live && !rid.is_empty() && s.rooms[s.selected_room].team_id.is_empty() {
                 if s.auth_ctrl.session is .Some(sess) {
-                    s.pending_delete_room = .Some(s.selected_room)
                     if s.action_sync.start_leave(sess, rid) {
+                        s.pending_delete_room = .Some(rid.clone())
                         return schedule_actions(move cmds, 150u64)
                     }
+                    s.status_banner = "Chat action unavailable. Try again shortly."
                 }
             }
         }
@@ -2238,28 +2442,35 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
             s.manage_panel_open = false
             if s.auth_ctrl.tier == .Live && !rid.is_empty() && s.rooms[s.selected_room].team_id.is_empty() {
                 if s.auth_ctrl.session is .Some(sess) {
-                    s.pending_delete_room = .Some(s.selected_room)
                     if s.action_sync.start_delete_chat(sess, rid) {
+                        s.pending_delete_room = .Some(rid.clone())
                         return schedule_actions(move cmds, 150u64)
                     }
+                    s.status_banner = "Chat action unavailable. Try again shortly."
                 }
             }
         }
         .ActionsTick => {
             if s.action_sync.poll() {
                 if s.action_sync.needs_reauth {
+                    s.pending_delete_room = .None
                     let ms = s.auth_ctrl.trigger_refresh()
                     return schedule_tick(move cmds, ms)
                 }
                 if s.action_sync.ok {
-                    if s.pending_delete_room is .Some(del_ix) {
+                    if s.pending_delete_room is .Some(key) {
+                        let target = unique_chat(s, key)
                         s.pending_delete_room = .None
+                        let .Some(del_ix) = target else {
+                            s.status_banner = "Chat no longer available"
+                            return move cmds
+                        }
+                        let selected = if s.selected_room < s.rooms.len() { s.rooms[s.selected_room].remote_id.clone() } else { "" }
                         let kept = Vec.with_capacity<teams.Room>(s.rooms.len())
                         for i in 0..s.rooms.len() {
                             if i != del_ix { kept.push(s.rooms[i].clone()) }
                         }
-                        s.rooms = move kept
-                        restore_room(mut s, 0)
+                        install_rooms(mut s, move kept, selected)
                         sync_dock_badge(s)
                         persist_cache(s)
                     }
@@ -2283,7 +2494,22 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                 if s.sched_sync.ok {
                     if prev_op == .List {
                         s.scheduled_drafts = s.sched_sync.drafts.clone()
+                    } else if prev_op == .Delete {
+                        let kept = Vec.with_capacity<schedule.Draft>(s.scheduled_drafts.len())
+                        for d in s.scheduled_drafts {
+                            if d.id != s.deleting_draft { kept.push(d.clone()) }
+                        }
+                        s.scheduled_drafts = move kept
+                        s.deleting_draft = ""
                     } else if prev_op == .Create || prev_op == .Update {
+                        if unique_chat(s, s.scheduling_room) is .Some(ix) {
+                            if s.rooms[ix].schedule_draft == s.scheduling_text {
+                                s.rooms[ix].schedule_draft = ""
+                                if ix == s.selected_room { s.schedule_field.set("") }
+                            }
+                        }
+                        s.scheduling_room = ""
+                        s.scheduling_text = ""
                         s.status_banner = "Scheduled draft saved"
                         if s.auth_ctrl.session is .Some(sess) {
                             if s.sched_sync.start_list(sess) {
@@ -2319,7 +2545,7 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
             let name = file_basename(path)
             if s.auth_ctrl.session is .Some(sess) {
                 if s.media_sync.start_upload(sess, s.rooms[s.selected_room].remote_id.clone(), move bytes) {
-                    s.pending_image_room = .Some(s.selected_room)
+                    s.pending_image_room = .Some(s.rooms[s.selected_room].remote_id.clone())
                     s.pending_image_name = name
                     s.status_banner = "Uploading image..."
                     return schedule_media(move cmds, 150u64)
@@ -2339,8 +2565,9 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                     let name = s.pending_image_name.clone()
                     let html = media.build_image_html(s.media_sync.image_id, s.media_sync.image_url, name)
                     if !html.is_empty() {
-                        if s.pending_image_room is .Some(rix) {
-                            if rix < s.rooms.len() {
+                        s.status_banner = "Original target unavailable. Operation skipped."
+                        if s.pending_image_room is .Some(key) {
+                            if unique_chat(s, key) is .Some(rix) {
                                 let id = s.next_id
                                 s.next_id += 1
                                 let now_ms = auth.MacNative.now_unix_ms()
@@ -2424,8 +2651,8 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
             }
             if s.auth_ctrl.session is .Some(sess) {
                 if s.extras_sync.start_translate(sess, extras.TranslateRequest { chat: room_rid, message_id: msg_rid, language: "en", plain: true }) {
-                    s.pending_extras_room = .Some(s.selected_room)
-                    s.pending_extras_msg_id = .Some(mid)
+                    s.pending_extras_room = .Some(s.rooms[s.selected_room].remote_id.clone())
+                    s.pending_extras_msg_id = .Some(s.rooms[s.selected_room].messages[idx].remote_id.clone())
                     s.status_banner = "Translating..."
                     return schedule_extras(move cmds, 150u64)
                 }
@@ -2474,11 +2701,13 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                     if prev_op == .Translate {
                         if s.extras_sync.translation is .Some(tr) {
                             let plain = teams.parse_html_content(tr.body).text
-                            if s.pending_extras_room is .Some(rix) {
+                            s.status_banner = "Original target unavailable. Operation skipped."
+                            if s.pending_extras_room is .Some(key) {
                                 if s.pending_extras_msg_id is .Some(mid) {
-                                    if rix < s.rooms.len() {
+                                    if unique_chat(s, key) is .Some(rix) {
                                         for j in 0..s.rooms[rix].messages.len() {
-                                            if s.rooms[rix].messages[j].id == mid {
+                                            if s.rooms[rix].messages[j].remote_id == mid {
+                                                s.status_banner = "Translated (${tr.detected_language} -> ${tr.target_language})"
                                                 s.rooms[rix].messages[j].translated_body = plain
                                                 s.rooms[rix].messages[j].translated_lang = tr.target_language.clone()
                                                 break
@@ -2487,7 +2716,6 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                                     }
                                 }
                             }
-                            s.status_banner = "Translated (${tr.detected_language} -> ${tr.target_language})"
                         }
                     } else if prev_op == .Reminder {
                         s.status_banner = "Reminder updated"
@@ -2503,28 +2731,24 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
             }
         }
         .SetWorkLocation(loc) => {
-            s.work_location = .Some(loc)
             if s.auth_ctrl.tier == .Live {
                 if s.auth_ctrl.session is .Some(sess) {
                     if s.people_sync.start_set_location(sess, loc) {
                         return schedule_people(move cmds, 150u64)
                     }
                 }
-                return move cmds
             }
-            s.status_banner = "Work location updated"
+            s.status_banner = "Could not change work location. Try again."
         }
         .ClearWorkLocation => {
-            s.work_location = .None
             if s.auth_ctrl.tier == .Live {
                 if s.auth_ctrl.session is .Some(sess) {
                     if s.people_sync.start_clear_location(sess) {
                         return schedule_people(move cmds, 150u64)
                     }
                 }
-                return move cmds
             }
-            s.status_banner = "Work location cleared"
+            s.status_banner = "Could not clear work location. Try again."
         }
         .TogglePeoplePanel => {
             let open_next = !s.people_panel_open
@@ -2639,12 +2863,12 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
             let rid = s.rooms[s.selected_room].remote_id.clone()
             if rid.starts_with("19:") {
                 if s.auth_ctrl.session is .Some(sess) {
-                    s.pending_delete_tab_id = tab_id.clone()
                     if s.ws_sync.start_delete_tab(sess, rid, tab_id) {
+                        s.pending_delete_tab_id = tab_id.clone()
                         s.tabs_room = s.rooms[s.selected_room].id
                         return schedule_workspace(move cmds, 150u64)
                     }
-                    s.pending_delete_tab_id = ""
+                    s.status_banner = "Tab change unavailable. Try again shortly."
                 }
             }
         }
@@ -2734,20 +2958,22 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
             }
         }
         .FetchComposerPreview(url) => {
-            if !preview.web_url(url) { return move cmds }
+            if s.selected_room >= s.rooms.len() || !preview.web_url(url) || links.extract_first_url(s.composer.value) != .Some(url.clone()) { return move cmds }
             if s.auth_ctrl.tier != .Live {
                 s.status_banner = "Sign in to load link previews"
                 return move cmds
             }
             if s.auth_ctrl.session is .Some(sess) {
                 if s.preview_sync.start_lookup(sess, url.clone()) {
-                    s.pending_preview_msg_room = .None
-                    s.pending_preview_msg_id = .None
+                    s.pending_preview_room = s.rooms[s.selected_room].remote_id.clone()
+                    s.pending_preview_message = .None
+                    s.composer_preview = .None
                     s.composer_preview_url = url
                     s.status_banner = "Fetching preview..."
                     return schedule_preview(move cmds, 150u64)
                 }
             }
+            s.status_banner = "Preview unavailable or busy. Try again."
         }
         .ClearComposerPreview => {
             s.composer_preview = .None
@@ -2759,45 +2985,41 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                 s.status_banner = "Sign in to load link previews"
                 return move cmds
             }
+            let target = for m in s.rooms[s.selected_room].messages {
+                if m.id == mid && !m.remote_id.is_empty() && !m.deleted && teams.message_url(m) == url {
+                    break Option.Some(m.remote_id.clone())
+                }
+            } else { .None }
+            if target.is_none() {
+                s.status_banner = "Message changed or still sending. Try again."
+                return move cmds
+            }
             if s.auth_ctrl.session is .Some(sess) {
                 if s.preview_sync.start_lookup(sess, url) {
-                    s.pending_preview_msg_room = .Some(s.selected_room)
-                    s.pending_preview_msg_id = .Some(mid)
+                    s.pending_preview_room = s.rooms[s.selected_room].remote_id.clone()
+                    s.pending_preview_message = move target
                     s.status_banner = "Fetching preview..."
                     return schedule_preview(move cmds, 150u64)
                 }
             }
+            s.status_banner = "Preview unavailable or busy. Try again."
         }
         .PreviewTick => {
             if s.preview_sync.poll() {
                 if s.preview_sync.needs_reauth {
-                    s.pending_preview_msg_room = .None
-                    s.pending_preview_msg_id = .None
+                    s.pending_preview_room = ""
+                    s.pending_preview_message = .None
                     let ms = s.auth_ctrl.trigger_refresh()
                     return schedule_tick(move cmds, ms)
                 }
                 if s.preview_sync.preview is .Some(lp) {
-                    if s.pending_preview_msg_room is .Some(rix) {
-                        if s.pending_preview_msg_id is .Some(mid) {
-                            if rix < s.rooms.len() {
-                                for j in 0..s.rooms[rix].messages.len() {
-                                    if s.rooms[rix].messages[j].id == mid {
-                                        s.rooms[rix].messages[j].link_preview = .Some(lp.clone())
-                                        break
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        s.composer_preview_url = lp.url.clone()
-                        s.composer_preview = .Some(lp.clone())
-                    }
-                    s.status_banner = "Link preview loaded"
+                    let loaded = apply_preview(mut s, lp.clone())
+                    s.status_banner = if loaded { "Link preview loaded" } else { "Preview discarded because its source changed." }
                 } else {
                     s.status_banner = "No link preview available"
                 }
-                s.pending_preview_msg_room = .None
-                s.pending_preview_msg_id = .None
+                s.pending_preview_room = ""
+                s.pending_preview_message = .None
             }
             if s.preview_sync.phase != .Idle {
                 return schedule_preview(move cmds, 150u64)
@@ -2923,26 +3145,7 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
             record_recent_emoji(mut s, name)
         }
         .ReactCustom(msg_id, ce_idx) => {
-            if ce_idx >= s.custom_emojis.len() || s.selected_room >= s.rooms.len() { return move cmds }
-            let ce = s.custom_emojis[ce_idx].clone()
-            let key = ce.display_name.clone()
-            let remote_msg_id = ""
-            let added = false
-            for j in 0..s.rooms[s.selected_room].messages.len() {
-                if s.rooms[s.selected_room].messages[j].id == msg_id {
-                    added = toggle_reaction_local(mut s.rooms[s.selected_room].messages[j], key)
-                    remote_msg_id = s.rooms[s.selected_room].messages[j].remote_id.clone()
-                    break
-                }
-            }
-            record_recent_emoji(mut s, key)
-            if s.auth_ctrl.tier == .Live && !remote_msg_id.is_empty() && s.rooms[s.selected_room].team_id.is_empty() {
-                if s.auth_ctrl.session is .Some(sess) {
-                    if s.custom_emoji_sync.start_reaction(sess, s.rooms[s.selected_room].remote_id.clone(), remote_msg_id, ce, added) {
-                        return schedule_custom_emoji(move cmds, 150u64)
-                    }
-                }
-            }
+            return send_custom_reaction(mut s, msg_id, ce_idx, move cmds)
         }
         .CustomEmojiTick => {
             let prev_phase = s.custom_emoji_sync.phase
@@ -2963,6 +3166,10 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                 } else {
                     s.status_banner = "Preview supports text and image files"
                 }
+                return move cmds
+            }
+            if s.file_sync.phase != .Idle {
+                s.status_banner = "A file operation is in progress. Try again when it finishes."
                 return move cmds
             }
             close_all_panels(mut s)
@@ -3015,7 +3222,7 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
             if s.auth_ctrl.session is .Some(sess) {
                 if files.kind_for(name) == .Image {
                     if s.media_sync.start_upload(sess, s.rooms[s.selected_room].remote_id.clone(), move bytes) {
-                        s.pending_image_room = .Some(s.selected_room)
+                        s.pending_image_room = .Some(s.rooms[s.selected_room].remote_id.clone())
                         s.pending_image_name = name
                         s.status_banner = "Uploading image..."
                         return schedule_media(move cmds, 150u64)
@@ -3023,18 +3230,14 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                     s.status_banner = "Image upload busy or unavailable"
                     return move cmds
                 }
-                if s.drive_access is .Some(access) {
-                    let members = s.rooms[s.selected_room].member_mris.clone()
-                    if s.file_sync.start_upload(sess, access, members, name.clone(), move bytes) {
-                        s.pending_upload_room = .Some(s.selected_room)
-                        s.pending_upload_name = name
-                        s.status_banner = "Uploading file..."
-                        return schedule_files(move cmds, 150u64)
-                    }
-                    s.status_banner = "File upload unavailable or busy"
-                    return move cmds
+                let members = s.rooms[s.selected_room].member_mris.clone()
+                if s.file_sync.start_chat_file(sess, members, name.clone(), move bytes) {
+                    s.pending_upload_room = .Some(s.rooms[s.selected_room].remote_id.clone())
+                    s.pending_upload_name = name
+                    s.status_banner = "Uploading file..."
+                    return schedule_files(move cmds, 150u64)
                 }
-                s.status_banner = "SharePoint drive access required for file upload"
+                s.status_banner = "Cannot upload now. Check drive access and chat members, then retry."
             }
         }
         .FileTick => {
@@ -3062,8 +3265,9 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                 } else {
                     if s.file_sync.ok {
                         if s.file_sync.uploaded is .Some(card) {
-                            if s.pending_upload_room is .Some(rix) {
-                                if rix < s.rooms.len() {
+                            s.status_banner = "Original target unavailable. Operation skipped."
+                            if s.pending_upload_room is .Some(key) {
+                                if unique_chat(s, key) is .Some(rix) {
                                     let cards = Vec.with_capacity<files.FileCard>(1)
                                     cards.push(card.clone())
                                     let files_json = files.build_file_cards_json(cards)
@@ -3184,6 +3388,7 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                 .None => ""
             }
             let out = s.sync.poll(own_id)
+            if !out.warning.is_empty() { s.status_banner = out.warning.clone() }
             if out.auth_401 {
                 let ms = s.auth_ctrl.trigger_refresh()
                 return schedule_tick(move cmds, ms)
@@ -3208,6 +3413,15 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                         }
                     }
                 }
+            }
+            if out.read_confirmed is .Some(req) {
+                for r in mut s.rooms {
+                    if r.remote_id == req.chat_id && r.last_arrival_ms <= req.arrival_ms {
+                        r.unread = 0
+                    }
+                }
+                sync_dock_badge(s)
+                persist_cache(s)
             }
             if move out.msgs_updated is .Some(new_msgs) {
                 for i in 0..s.rooms.len() {
@@ -3241,6 +3455,28 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                     return schedule_channel(move cmds, 150u64)
                 }
                 return move cmds
+            }
+            if prev_op == .CreatePost {
+                if s.chan_sync.ok {
+                    for i in 0..s.rooms.len() {
+                        if s.rooms[i].remote_id == s.pending_post_room && s.rooms[i].draft == s.pending_post_text {
+                            s.rooms[i].draft = ""
+                            if i == s.selected_room && s.composer.value == s.pending_post_text {
+                                s.composer.set("")
+                                s.composer_importance = 0u8
+                                s.composer_preview = .None
+                                s.composer_preview_url = ""
+                            }
+                            persist_cache(s)
+                            break
+                        }
+                    }
+                    s.status_banner = "Channel post sent"
+                } else {
+                    s.status_banner = "Channel post not confirmed. Check the conversation before retrying."
+                }
+                s.pending_post_room = ""
+                s.pending_post_text = ""
             }
             if s.chan_sync.needs_reauth {
                 let ms = s.auth_ctrl.trigger_refresh()
