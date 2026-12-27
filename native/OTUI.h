@@ -1,5 +1,15 @@
 #import <AppKit/AppKit.h>
 
+static inline BOOL OTUseGlass(void) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if (@available(macOS 26.0, *)) {
+        NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+        return !workspace.accessibilityDisplayShouldIncreaseContrast && !workspace.accessibilityDisplayShouldReduceTransparency;
+    }
+#endif
+    return NO;
+}
+
 typedef void (^OTEmit)(NSString *action, unsigned long long number, NSString *value, NSString *extra);
 
 @interface OTConversation : NSView

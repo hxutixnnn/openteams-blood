@@ -199,6 +199,8 @@ struct State {
     saved_panel_open: bool = false
     saved_entries: Vec<controls.SavedEntry> = Vec.with_capacity<controls.SavedEntry>(0)
     search_tab: u64 = 0
+    submitted_search: str = ""
+    submitted_tab: u64 = 0
     search_hits: Vec<search.SearchHit> = Vec.with_capacity<search.SearchHit>(0)
     people_hits: Vec<search.PersonHit> = Vec.with_capacity<search.PersonHit>(0)
     pending_new_chat_name: str = ""
@@ -1105,6 +1107,8 @@ fn on(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth.Mac
                     s.search_sync.start_directory(sess, q)
                 }
                 if started {
+                    s.submitted_search = q.clone()
+                    s.submitted_tab = s.search_tab
                     return schedule_search(move cmds, 150u64)
                 }
             }
@@ -1126,6 +1130,7 @@ fn on(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth.Mac
                 recips.push(search.PersonHit { id: person_id, name: person_name.clone(), email: "" })
                 s.pending_new_chat_name = person_name
                 if s.search_sync.start_create_chat(sess, recips) {
+                    s.submitted_search = ""
                     return schedule_search(move cmds, 150u64)
                 }
             }

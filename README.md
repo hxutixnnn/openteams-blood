@@ -12,7 +12,9 @@ scripts/build_app_bundle.sh --skip-build --sign-identity -
 "build/OpenTeams Blood.app/Contents/MacOS/openteams-blood" --signed-out
 ```
 
-The conversation controls and the editors for messages, replies and edits use Liquid Glass when both the SDK and macOS are version 26 or later. Older builds and systems use solid controls. Turning on Reduce Transparency or Increase Contrast also switches to solid controls without restarting the app.
+On macOS 26 or later, builds made with the macOS 26 SDK or later use Liquid Glass for sign-in, the sidebar, all 11 inspectors, conversation actions and editors. AppKit groups the toolbar buttons. Message bubbles stay solid. Reduce Transparency and Increase Contrast switch the custom surfaces to solid backgrounds without restarting the app. Older systems and SDKs use the solid layout.
+
+If an inspector would leave less than 600 points for the conversation, the window temporarily hides the sidebar. Close the inspector to restore it. Narrow conversations put extra actions in the More menu.
 
 A normal launch attempts to resume your saved session. Use `--signed-out` to skip automatic login. Use `--headless-render /tmp/openteams.png --theme light` to capture the signed-out content without opening a visible window. Both modes leave the saved session in place.
 
@@ -56,6 +58,16 @@ mkdir -p build
 clang -fobjc-arc -Wall -Werror -framework AppKit -I native \
   scripts/test_conversation.m native/OTConversation.m -o build/test_conversation
 build/test_conversation
+```
+
+Run the navigation test to check all inspector close actions, a full repaint with Search open, keyboard focus across material changes, compact widths, empty filters and sign-in. It uses local sample data.
+
+```sh
+mkdir -p build
+clang -fobjc-arc -Wall -Werror -framework AppKit -I native \
+  scripts/test_navigation.m native/OTSidebar.m native/OTInspector.m \
+  native/OTConversation.m -o build/test_navigation
+build/test_navigation
 ```
 
 After building the binary, run the integration scripts from the repository root on a Mac with a window session. They use mock services. The authentication script opens temporary WebKit windows and tests a disposable Keychain entry. Render checks write local PNG files.

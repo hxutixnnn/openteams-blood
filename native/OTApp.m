@@ -1,20 +1,90 @@
 #import "OTUI.h"
 #include <time.h>
 
+static const CGFloat OTPaneInset = 10;
+static const CGFloat OTPaneRadius = 22;
+static const CGFloat OTMinimumSidebar = 250 + 2 * OTPaneInset;
+static const CGFloat OTInspectorWidth = 340 + 2 * OTPaneInset;
+static const CGFloat OTMinimumConversation = 600;
+
+@interface OTSplitView : NSSplitView
+@end
+@implementation OTSplitView
+- (NSColor *)dividerColor { return NSColor.clearColor; }
+@end
+
+// Keep the field editor and scrolling content attached when the material changes.
+@interface OTNavigationPane : NSView
+- (instancetype)initWithContent:(NSView *)content;
+- (void)useGlass:(BOOL)enabled;
+@end
+
+@implementation OTNavigationPane {
+    NSView *_content;
+    NSView *_glass;
+}
+- (instancetype)initWithContent:(NSView *)content {
+    NSSize size = content.frame.size;
+    if ((self = [super initWithFrame:NSMakeRect(0,0,size.width+2*OTPaneInset,size.height+2*OTPaneInset)])) {
+        _content = content;
+        [self addSubview:content];
+    }
+    return self;
+}
+- (void)layout {
+    [super layout];
+    NSRect frame = NSInsetRect(self.bounds,OTPaneInset,OTPaneInset);
+    frame.size.width = MAX(1,frame.size.width);
+    frame.size.height = MAX(1,frame.size.height);
+    _content.frame = frame;
+    _glass.frame = frame;
+}
+- (void)useGlass:(BOOL)enabled {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if (@available(macOS 26.0, *)) {
+        if (enabled && !_glass) {
+            NSGlassEffectView *glass = [[NSGlassEffectView alloc] initWithFrame:_content.frame];
+            glass.cornerRadius = OTPaneRadius;
+            glass.style = NSGlassEffectViewStyleRegular;
+            [self addSubview:glass positioned:NSWindowBelow relativeTo:_content];
+            _glass = glass;
+        }
+    }
+#endif
+    if (!enabled) {
+        [_glass removeFromSuperview];
+        _glass = nil;
+    }
+    self.needsDisplay = YES;
+}
+- (void)drawRect:(NSRect)rect {
+    [NSColor.textBackgroundColor setFill];
+    NSRectFill(self.bounds);
+    if (_glass) return;
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,OTPaneInset,OTPaneInset)
+                                                       xRadius:OTPaneRadius yRadius:OTPaneRadius];
+    [NSColor.windowBackgroundColor setFill];
+    [path fill];
+    NSColor *border = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast ? NSColor.labelColor : NSColor.separatorColor;
+    [border setStroke];
+    [path stroke];
+}
+@end
+
 @interface OTDetail : NSView
 @end
 
 @implementation OTDetail
 - (void)drawRect:(NSRect)rect {
     [NSColor.windowBackgroundColor setFill];
-    NSRectFill(rect);
+    NSRectFill(self.bounds);
 }
 @end
 
 @interface OTApp : NSObject <NSWindowDelegate, NSApplicationDelegate, NSToolbarDelegate, NSSplitViewDelegate, NSMenuItemValidation>
 @property NSWindow *window;
 @property NSSplitView *split;
-@property NSVisualEffectView *rail;
+@property OTNavigationPane *rail, *panel;
 @property OTSidebar *sidebar;
 @property NSView *detail;
 @property OTConversation *conversation;
@@ -60,7 +130,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
 }
 - (void)command:(id)sender {
     NSString *name = [sender isKindOfClass:NSToolbarItem.class] ? [sender itemIdentifier] : [sender representedObject];
-    if ([name isEqual:@"ToggleSidebar"] && !_rail.superview && !_inspector.hidden && NSWidth(_split.bounds)<1200) {
+    if ([name isEqual:@"ToggleSidebar"] && !_rail.superview && !_panel.hidden && ![self fitsBothPanes]) {
         [self enqueue:@"ShowConversation" number:0 value:nil extra:nil];
         if ([_model[@"sidebar_visible"] boolValue]) return;
     }
@@ -69,7 +139,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
         if (!_rail.superview) {
             _focusFilter = YES;
             if (![_model[@"sidebar_visible"] boolValue]) [self enqueue:@"ToggleSidebar" number:0 value:nil extra:nil];
-            if (!_inspector.hidden) [self enqueue:@"ShowConversation" number:0 value:nil extra:nil];
+            if (!_panel.hidden) [self enqueue:@"ShowConversation" number:0 value:nil extra:nil];
         }
         else [_sidebar focusSearch];
         return;
@@ -154,7 +224,8 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
 }
 - (NSArray *)toolbarDefaultItemIdentifiers:(NSToolbar *)toolbar {
     return @[@"ToggleSidebar",@"OpenNewChat",NSToolbarFlexibleSpaceItemIdentifier,@"ToggleSearchPanel",
-        @"TogglePeoplePanel",@"ToggleMeetingsPanel",@"ToggleSavedPanel",@"ToggleTheme",@"ToggleStatusPanel"];
+        @"TogglePeoplePanel",@"ToggleMeetingsPanel",@"ToggleSavedPanel",@"ToggleTheme",
+        NSToolbarSpaceItemIdentifier,@"ToggleStatusPanel"];
 }
 - (NSArray *)toolbarAllowedItemIdentifiers:(NSToolbar *)toolbar { return [self toolbarDefaultItemIdentifiers:toolbar]; }
 - (NSToolbarItem *)toolbar:(NSToolbar *)toolbar itemForItemIdentifier:(NSString *)name willBeInsertedIntoToolbar:(BOOL)flag {
@@ -164,6 +235,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
         @"ToggleTheme":@[@"Switch Appearance",@"circle.lefthalf.filled"],@"ToggleStatusPanel":@[@"Account & Status",@"person.crop.circle"]}[name];
     if (!spec) return nil;
     NSToolbarItem *item = [[NSToolbarItem alloc] initWithItemIdentifier:name];
+    item.bordered = YES;
     item.label = item.toolTip = spec[0];
     item.image = [NSImage imageWithSystemSymbolName:spec[1] accessibilityDescription:spec[0]];
     item.target = self;
@@ -173,7 +245,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
 - (void)login:(id)sender { [self enqueue:@"SignIn" number:0 value:nil extra:nil]; }
 - (void)setup {
     _events = [NSMutableArray array];
-    _sidebarWidth = 282;
+    _sidebarWidth = 300;
     NSRect rect = NSMakeRect(0,0,1260,756);
     _window = [[NSWindow alloc] initWithContentRect:rect styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskResizable|
         NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:NO];
@@ -192,24 +264,22 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     OTEmit emit = ^(NSString *action, unsigned long long number, NSString *value, NSString *extra) {
         [weak enqueue:action number:number value:value extra:extra];
     };
-    _split = [[NSSplitView alloc] initWithFrame:rect];
+    _split = [[OTSplitView alloc] initWithFrame:rect];
     _split.vertical = YES;
     _split.dividerStyle = NSSplitViewDividerStyleThin;
     _split.delegate = self;
-    _rail = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0,0,_sidebarWidth,756)];
-    _rail.material = NSVisualEffectMaterialSidebar;
-    _rail.blendingMode = NSVisualEffectBlendingModeBehindWindow;
     _sidebar = [[OTSidebar alloc] initWithEmit:emit];
-    _sidebar.frame = _rail.bounds;
-    _sidebar.autoresizingMask = NSViewWidthSizable|NSViewHeightSizable;
-    [_rail addSubview:_sidebar];
-    _detail = [[OTDetail alloc] initWithFrame:NSMakeRect(283,0,977,756)];
+    _rail = [[OTNavigationPane alloc] initWithContent:_sidebar];
+    _rail.frame = NSMakeRect(0,0,_sidebarWidth,NSHeight(rect));
+    _detail = [[OTDetail alloc] initWithFrame:NSMakeRect(_sidebarWidth+1,0,NSWidth(rect)-_sidebarWidth-1,NSHeight(rect))];
     _conversation = [[OTConversation alloc] initWithEmit:emit];
     _inspector = [[OTInspector alloc] initWithEmit:emit];
+    _panel = [[OTNavigationPane alloc] initWithContent:_inspector];
+    _panel.hidden = YES;
     _banner = caption(@"",12,NSFontWeightMedium);
     _banner.textColor = NSColor.secondaryLabelColor;
     _banner.selectable = YES;
-    for (NSView *v in @[_conversation,_inspector,_banner]) [_detail addSubview:v];
+    for (NSView *v in @[_conversation,_panel,_banner]) [_detail addSubview:v];
     [_split addSubview:_rail];
     [_split addSubview:_detail];
     [_split setHoldingPriority:NSLayoutPriorityDefaultHigh forSubviewAtIndex:0];
@@ -223,7 +293,11 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     _authDetail.textColor = NSColor.secondaryLabelColor;
     _signIn = [NSButton buttonWithTitle:@"Sign in with Microsoft" target:self action:@selector(login:)];
     _signIn.controlSize = NSControlSizeLarge;
+    [_signIn.widthAnchor constraintGreaterThanOrEqualToConstant:214].active = YES;
     _signIn.keyEquivalent = @"\r";
+    [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(updateMaterials:)
+        name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
+    [self updateMaterials:nil];
     _welcome = [NSStackView stackViewWithViews:@[image,caption(@"OpenTeams Blood",24,NSFontWeightSemibold),_authDetail,_signIn]];
     _welcome.orientation = NSUserInterfaceLayoutOrientationVertical;
     _welcome.alignment = NSLayoutAttributeCenterX;
@@ -233,32 +307,42 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     [NSLayoutConstraint activateConstraints:@[[_welcome.centerXAnchor constraintEqualToAnchor:_detail.centerXAnchor],
         [_welcome.centerYAnchor constraintEqualToAnchor:_detail.centerYAnchor],[_authDetail.widthAnchor constraintLessThanOrEqualToConstant:560]]];
 }
-- (CGFloat)splitView:(NSSplitView *)sv constrainMinCoordinate:(CGFloat)x ofSubviewAt:(NSInteger)i { return 245; }
+- (void)updateMaterials:(NSNotification *)notification {
+    BOOL glass = OTUseGlass();
+    [_rail useGlass:glass];
+    [_panel useGlass:glass];
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if (@available(macOS 26.0, *)) _signIn.bezelStyle = glass ? NSBezelStyleGlass : NSBezelStylePush;
+#endif
+}
+- (BOOL)fitsBothPanes {
+    return NSWidth(_split.bounds) >= OTMinimumSidebar + _split.dividerThickness + OTMinimumConversation + OTInspectorWidth;
+}
+- (CGFloat)splitView:(NSSplitView *)sv constrainMinCoordinate:(CGFloat)x ofSubviewAt:(NSInteger)i { return OTMinimumSidebar; }
 - (CGFloat)splitView:(NSSplitView *)sv constrainMaxCoordinate:(CGFloat)x ofSubviewAt:(NSInteger)i {
-    return MIN(400,NSWidth(sv.bounds)-(_inspector.hidden ? 605 : 950));
+    return MIN(400,NSWidth(sv.bounds)-sv.dividerThickness-OTMinimumConversation-(_panel.hidden ? 0 : OTInspectorWidth));
 }
 - (void)splitViewDidResizeSubviews:(NSNotification *)notification {
-    if (!_applying && _rail.superview && NSWidth(_rail.frame)>=245) _sidebarWidth = NSWidth(_rail.frame);
+    if (!_applying && _rail.superview && NSWidth(_rail.frame)>=OTMinimumSidebar) _sidebarWidth = NSWidth(_rail.frame);
     [self layoutDetail];
 }
 - (void)windowDidResize:(NSNotification *)notification { [self arrange]; }
 - (void)layoutDetail {
     CGFloat width = NSWidth(_detail.bounds), height = NSHeight(_detail.bounds);
     CGFloat inset = _banner.hidden ? 0 : 26;
-    CGFloat panel = _inspector.hidden ? 0 : 340;
+    CGFloat panel = _panel.hidden ? 0 : OTInspectorWidth;
     _banner.frame = NSMakeRect(12,height-inset,MAX(1,width-24),inset);
     _conversation.frame = NSMakeRect(0,0,MAX(1,width-panel),MAX(1,height-inset));
-    _inspector.frame = NSMakeRect(width-panel,0,340,MAX(1,height-inset));
+    _panel.frame = NSMakeRect(width-panel,0,OTInspectorWidth,MAX(1,height-inset));
 }
 - (void)arrange {
-    CGFloat width = NSWidth(_split.bounds);
-    BOOL rail = !_conversation.hidden && [_model[@"sidebar_visible"] boolValue] && (_inspector.hidden || width>=1200);
+    BOOL rail = !_conversation.hidden && [_model[@"sidebar_visible"] boolValue] && (_panel.hidden || [self fitsBothPanes]);
     if (rail && !_rail.superview) {
         [_split addSubview:_rail positioned:NSWindowBelow relativeTo:_detail];
         [_split setHoldingPriority:NSLayoutPriorityDefaultHigh forSubviewAtIndex:0];
     } else if (!rail && _rail.superview) [_rail removeFromSuperview];
     if (rail) {
-        CGFloat desired = MAX(245,MIN(_sidebarWidth,[self splitView:_split constrainMaxCoordinate:width ofSubviewAt:0]));
+        CGFloat desired = MAX(OTMinimumSidebar,MIN(_sidebarWidth,[self splitView:_split constrainMaxCoordinate:NSWidth(_split.bounds) ofSubviewAt:0]));
         if (fabs(NSWidth(_rail.frame)-desired) > 0.5) [_split setPosition:desired ofDividerAtIndex:0];
     }
     [_split adjustSubviews];
@@ -305,7 +389,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     _banner.toolTip = _banner.stringValue;
     _banner.hidden = !_banner.stringValue.length;
     _conversation.hidden = welcome;
-    _inspector.hidden = welcome || ![model[@"panel"] length];
+    _panel.hidden = welcome || ![model[@"panel"] length];
     [self arrange];
     [_sidebar apply:model];
     [_conversation apply:model];

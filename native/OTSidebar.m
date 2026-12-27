@@ -95,14 +95,14 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
         _filter = [NSSegmentedControl segmentedControlWithLabels:@[@"All",@"Unread",@"Chats",@"Channels"]
             trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(filterChanged:)];
         _filter.controlSize = NSControlSizeSmall;
-        _filter.segmentDistribution = NSSegmentDistributionFillEqually;
+        _filter.segmentDistribution = NSSegmentDistributionFill;
         _filter.accessibilityLabel = @"Conversation type";
         _list = [[NSTableView alloc] initWithFrame:self.bounds];
         NSTableColumn *col = [[NSTableColumn alloc] initWithIdentifier:@"conversations"];
         col.resizingMask = NSTableColumnAutoresizingMask;
         [_list addTableColumn:col];
         _list.headerView = nil;
-        _list.style = NSTableViewStyleSourceList;
+        _list.style = NSTableViewStyleInset;
         _list.backgroundColor = NSColor.clearColor;
         _list.dataSource = self;
         _list.delegate = self;
@@ -125,10 +125,11 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 - (void)layout {
     [super layout];
     CGFloat width = self.bounds.size.width;
-    CGFloat top = self.safeAreaInsets.top + 10;
-    _search.frame = NSMakeRect(13,top,width-26,25);
-    _filter.frame = NSMakeRect(10,top+32,width-20,24);
-    _scroll.frame = NSMakeRect(0,top+62,width,MAX(1,NSHeight(self.bounds)-top-62));
+    CGFloat top = self.safeAreaInsets.top + 14;
+    _search.frame = NSMakeRect(12,top,width-24,28);
+    _filter.frame = NSMakeRect(10,NSMaxY(_search.frame)+8,width-20,24);
+    CGFloat listTop = NSMaxY(_filter.frame)+8;
+    _scroll.frame = NSMakeRect(0,listTop,width,MAX(1,NSHeight(self.bounds)-listTop-14));
     _empty.frame = NSMakeRect(5,top+106,width-10,22);
     _clear.frame = NSMakeRect((width-126)/2,top+136,126,30);
 }

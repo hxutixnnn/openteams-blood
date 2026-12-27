@@ -37,7 +37,7 @@ static BOOL OTFileLink(NSString *link) {
 static const CGFloat OTInset = 16;
 static const CGFloat OTBodyWidth = 292;
 
-@interface OTInspector () <NSTextFieldDelegate>
+@interface OTInspector () <NSSearchFieldDelegate>
 @end
 
 @implementation OTInspector {
@@ -62,28 +62,24 @@ static const CGFloat OTBodyWidth = 292;
     _emit = [emit copy];
     _heading = [NSTextField labelWithString:@""];
     _heading.font = [NSFont systemFontOfSize:16 weight:NSFontWeightSemibold];
-    _heading.frame = NSMakeRect(OTInset, 15, 263, 22);
+    _heading.frame = NSMakeRect(24, 18, 258, 22);
     [self addSubview:_heading];
 
-    NSButton *close = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"xmark.circle.fill"
+    NSButton *close = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"xmark"
                                                      accessibilityDescription:@"Close inspector"]
                                         target:self action:@selector(closePanel:)];
-    close.frame = NSMakeRect(294, 12, 28, 28);
-    close.bordered = NO;
-    close.contentTintColor = NSColor.secondaryLabelColor;
+    close.frame = NSMakeRect(292, 13, 32, 32);
+    close.bezelStyle = NSBezelStyleCircular;
+    close.accessibilityLabel = @"Close inspector";
     close.toolTip = @"Close (Esc)";
     [self addSubview:close];
 
-    NSBox *line = [[NSBox alloc] initWithFrame:NSMakeRect(0, 50, 340, 1)];
+    NSBox *line = [[NSBox alloc] initWithFrame:NSMakeRect(OTInset, 57, 340 - 2 * OTInset, 1)];
     line.boxType = NSBoxSeparator;
     line.autoresizingMask = NSViewWidthSizable;
     [self addSubview:line];
 
-    NSBox *divider = [[NSBox alloc] initWithFrame:NSMakeRect(0, 0, 1, NSHeight(self.bounds))];
-    divider.boxType = NSBoxSeparator;
-    divider.autoresizingMask = NSViewHeightSizable;
-    [self addSubview:divider];
-    _scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 51, 340, 449)];
+    _scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(8, 58, 332, NSHeight(self.bounds) - 58 - 16)];
     _scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     _scroll.hasVerticalScroller = YES;
     _scroll.drawsBackground = NO;
@@ -124,7 +120,7 @@ static const CGFloat OTBodyWidth = 292;
 - (OTInspectorButton *)button:(NSString *)title event:(NSString *)event value:(NSString *)value {
     OTInspectorButton *b = [[OTInspectorButton alloc] initWithFrame:NSZeroRect];
     b.title = title;
-    b.bezelStyle = NSBezelStyleRounded;
+    b.bezelStyle = NSBezelStylePush;
     b.target = self;
     b.action = @selector(performButton:);
     b.event = event;
@@ -191,7 +187,9 @@ static const CGFloat OTBodyWidth = 292;
     _returnEvent = submit;
     _fieldKey = key;
     if (!_field) {
-        _field = [NSTextField textFieldWithString:@""];
+        BOOL search = [key isEqual:@"server_search"] || [key isEqual:@"gif_query_field"];
+        _field = search ? [NSSearchField new] : [NSTextField textFieldWithString:@""];
+        if (!search) _field.bezelStyle = NSTextFieldRoundedBezel;
         _field.delegate = self;
         _field.usesSingleLineMode = YES;
         _field.lineBreakMode = NSLineBreakByTruncatingTail;
@@ -204,11 +202,11 @@ static const CGFloat OTBodyWidth = 292;
         OTInspectorButton *button = [self button:title event:submit];
         CGFloat w = ceil(button.intrinsicContentSize.width) + 4;
         width -= w + 6;
-        button.frame = NSMakeRect(OTInset + width + 6, _y - 3, w, 32);
+        button.frame = NSMakeRect(OTInset + width + 6, _y - 2, w, 32);
         [_body addSubview:button];
     }
-    _field.frame = NSMakeRect(OTInset, _y, width, 25);
-    _y += 38;
+    _field.frame = NSMakeRect(OTInset, _y, width, 28);
+    _y += 40;
 }
 
 - (void)controlTextDidChange:(NSNotification *)note {
@@ -243,8 +241,7 @@ static const CGFloat OTBodyWidth = 292;
 }
 
 - (void)messages:(NSArray *)items saved:(BOOL)saved {
-    if (!items.count && ![_state[@"loading"] boolValue])
-        [self detail:saved ? @"No saved messages yet." : @"Search messages across Teams."];
+    if (saved && !items.count && ![_state[@"loading"] boolValue]) [self detail:@"No saved messages yet."];
     for (NSDictionary *item in items) {
         [self separator];
         [self title:OTJoined(@[item[@"title"] ?: @"", item[@"sender"] ?: @""])];
@@ -265,13 +262,22 @@ static const CGFloat OTBodyWidth = 292;
     _y += 38;
     [self field:directory ? @"Search people" : @"Search messages" key:@"server_search"
           event:@"ServerSearchChange" submit:@"RunServerSearch" title:@"Search"];
-    if (!directory) {
-        [self messages:_state[@"search_hits"] saved:NO];
+    if (![_state[@"search_complete"] boolValue]) {
+        if (![_state[@"loading"] boolValue])
+            [self detail:directory ? @"Find someone to start a one-on-one chat." : @"Search messages across Teams."];
         return;
     }
-    NSArray *people = _state[@"people_hits"];
-    if (!people.count && ![_state[@"loading"] boolValue]) [self detail:@"Find someone to start a one-on-one chat."];
-    for (NSDictionary *p in people) {
+    NSArray *results = _state[directory ? @"people_hits" : @"search_hits"];
+    if (!results.count) {
+        [self title:@"No results"];
+        [self buttons:@[[self button:@"Clear filters" event:@"ServerSearchChange"]]];
+        return;
+    }
+    if (!directory) {
+        [self messages:results saved:NO];
+        return;
+    }
+    for (NSDictionary *p in results) {
         [self separator];
         [self title:p[@"name"]];
         [self detail:p[@"email"]];
@@ -484,7 +490,7 @@ static const CGFloat OTBodyWidth = 292;
 - (void)apply:(NSDictionary *)model {
     NSString *panel = model[@"panel"] ?: @"";
     NSDictionary *titles = @{
-        @"search": @"Search", @"status": @"Status & account", @"people": @"People & guests",
+        @"search": @"Search Teams", @"status": @"Status & account", @"people": @"People & guests",
         @"meetings": @"Meetings & calendar", @"tabs": @"Chat tabs", @"forward": @"Forward message",
         @"schedule": @"Scheduled messages", @"manage": @"Manage conversation", @"gif": @"GIFs",
         @"file": @"File preview", @"saved": @"Saved messages"
@@ -508,7 +514,7 @@ static const CGFloat OTBodyWidth = 292;
         return;
     }
     NSDictionary *keys = @{
-        @"search": @[@"search_tab", @"search_hits", @"people_hits"],
+        @"search": @[@"search_tab", @"search_complete", @"search_hits", @"people_hits"],
         @"status": @[@"account_label", @"status_detail", @"signed_out", @"dark_mode", @"own_availability", @"work_location"],
         @"people": @[@"last_invitation", @"contacts_list", @"selected_profile"],
         @"meetings": @[@"last_meeting", @"calendar_events"],

@@ -267,7 +267,7 @@ static NSString *replyCount(NSArray *replies) {
 
 - (void)drawRect:(NSRect)dirty {
     [NSColor.textBackgroundColor setFill];
-    NSRectFill(dirty);
+    NSRectFill(self.bounds);
 }
 
 - (void)sync:(OTChatInput *)input text:(NSString *)text reset:(BOOL)reset {
@@ -732,15 +732,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     [table scrollPoint:NSMakePoint(0,(changed || atBottom) ? bottom : MIN(oldY,bottom))];
 }
 
-- (BOOL)useGlass {
-#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
-    if (@available(macOS 26.0, *)) {
-        NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
-        return !workspace.accessibilityDisplayShouldIncreaseContrast && !workspace.accessibilityDisplayShouldReduceTransparency;
-    }
-#endif
-    return NO;
-}
+- (BOOL)useGlass { return OTUseGlass(); }
 
 - (OTChatSurface *)controlGroup:(NSRect)frame radius:(CGFloat)radius interactive:(BOOL)interactive {
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
@@ -817,19 +809,20 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     line(_chrome,0,y,width,1);
     for (NSDictionary *msg in _model[@"messages"]) {
         if ([msg[@"pinned"] boolValue] && ![msg[@"deleted"] boolValue]) {
-            NSButton *pin = [self button:_chrome frame:NSMakeRect(16,y+4,width-32,24) title:msg[@"body"] icon:nil event:action(@"OpenThread",msg[@"id"],nil)];
+            OTChatSurface *pinnedGroup = [self controlGroup:NSMakeRect(14,y+6,width-28,32) radius:16 interactive:YES];
+            NSButton *pin = [self button:pinnedGroup frame:NSMakeRect(12,0,width-52,32) title:msg[@"body"] icon:nil event:action(@"OpenThread",msg[@"id"],nil)];
             pin.image = [NSImage imageWithSystemSymbolName:@"pin.fill" accessibilityDescription:@"Pinned"];
             pin.imagePosition = NSImageLeading;
             pin.alignment = NSTextAlignmentLeft;
-            y+=32;
-            line(_chrome,0,y,width,1);
+            y+=44;
             break;
         }
     }
     if ([_model[@"show_undo"] boolValue]) {
-        label(_chrome,@"Message deleted",NSMakeRect(16,y+7,width-100,18),13,NSFontWeightRegular,NSColor.labelColor);
-        [self button:_chrome frame:NSMakeRect(width-73,y+4,60,24) title:@"Undo" icon:nil event:action(@"UndoDeleteMsg",nil,nil)];
-        y+=32;
+        label(_chrome,@"Message deleted",NSMakeRect(16,y+13,width-100,18),13,NSFontWeightRegular,NSColor.labelColor);
+        OTChatSurface *undo = [self controlGroup:NSMakeRect(width-78,y+6,64,32) radius:16 interactive:YES];
+        [self button:undo frame:NSMakeRect(0,0,64,32) title:@"Undo" icon:nil event:action(@"UndoDeleteMsg",nil,nil)];
+        y+=44;
     }
     return y+1;
 }
@@ -983,7 +976,8 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
         icon.imageScaling = NSImageScaleProportionallyUpOrDown;
         icon.frame = NSMakeRect((width-48)/2,height/2-72,48,48);
         label(_chrome,@"No conversation selected",NSMakeRect(0,height/2-8,width,24),17,NSFontWeightSemibold,NSColor.labelColor).alignment = NSTextAlignmentCenter;
-        [self button:_chrome frame:NSMakeRect(width/2-90,height/2+22,180,30) title:@"Start a new chat" icon:nil event:action(@"OpenNewChat",nil,nil)];
+        OTChatSurface *start = [self controlGroup:NSMakeRect(width/2-76,height/2+30,152,38) radius:19 interactive:YES];
+        [self button:start frame:NSMakeRect(0,0,152,38) title:@"Start a new chat" icon:nil event:action(@"OpenNewChat",nil,nil)];
         [_chrome finish];
         return;
     }
@@ -996,9 +990,10 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     }
     if (_parent) {
         line(_chrome,mainWidth,0,1,height);
-        label(_chrome,@"Thread",NSMakeRect(mainWidth+16,9,threadWidth-68,21),16,NSFontWeightSemibold,NSColor.labelColor);
-        label(_chrome,_model[@"room_title"],NSMakeRect(mainWidth+16,31,threadWidth-68,18),12,NSFontWeightRegular,NSColor.secondaryLabelColor);
-        [self button:_chrome frame:NSMakeRect(width-40,14,28,28) title:@"Close thread" icon:@"xmark" event:action(@"CloseThread",nil,nil)];
+        label(_chrome,@"Thread",NSMakeRect(mainWidth+16,9,threadWidth-76,21),16,NSFontWeightSemibold,NSColor.labelColor);
+        label(_chrome,_model[@"room_title"],NSMakeRect(mainWidth+16,31,threadWidth-76,18),12,NSFontWeightRegular,NSColor.secondaryLabelColor);
+        OTChatSurface *close = [self controlGroup:NSMakeRect(width-52,10,38,38) radius:19 interactive:YES];
+        [self button:close frame:NSMakeRect(2,2,34,34) title:@"Close thread" icon:@"xmark" event:action(@"CloseThread",nil,nil)];
         line(_chrome,mainWidth,57,threadWidth,1);
         CGFloat bottom = [self compose:_reply x:mainWidth width:threadWidth];
         [self timeline:_threadScroll frame:NSMakeRect(mainWidth+1,58,threadWidth-1,MAX(1,bottom-58)) thread:YES];

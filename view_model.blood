@@ -232,6 +232,7 @@ struct DesktopView {
     panel: str
     server_search: str
     search_tab: u64
+    search_complete: bool
     search_hits: Vec<search.SearchHit>
     people_hits: Vec<search.PersonHit>
     contacts_list: Vec<people.Person>
@@ -342,6 +343,8 @@ fn view_json(s: State) -> str {
         panel: panel.clone()
         server_search: s.server_search.value.clone()
         search_tab: s.search_tab
+        search_complete: s.search_sync.ok && s.search_sync.pending == .Idle && s.submitted_tab == s.search_tab &&
+            !s.submitted_search.is_empty() && s.submitted_search == s.server_search.value.trim()
         search_hits: s.search_hits.clone()
         people_hits: s.people_hits.clone()
         contacts_list: s.contacts_list.clone()
@@ -474,4 +477,23 @@ test "catalog denial stays in the picker and reaction failures still reach the c
     s.custom_emoji_sync.ok = false
     assert !finish_emoji(mut s, .Reaction)
     assert s.status_banner == "Custom reaction failed (403)" && s.custom_emojis.len() == 1
+}
+
+test "empty search results belong to a successful query on the current tab" {
+    let s = empty_state()
+    s.search_panel_open = true
+    s.server_search.set("review")
+    s.submitted_search = "review"
+    let failed = std.json.decode<DesktopView>(view_json(s))?
+    assert !failed.search_complete
+    s.search_sync.ok = true
+    let done = std.json.decode<DesktopView>(view_json(s))?
+    assert done.search_complete && done.search_hits.is_empty()
+    s.search_tab = 1
+    let directory = std.json.decode<DesktopView>(view_json(s))?
+    assert !directory.search_complete
+    s.search_tab = 0
+    s.server_search.set("revised")
+    let edited = std.json.decode<DesktopView>(view_json(s))?
+    assert !edited.search_complete
 }

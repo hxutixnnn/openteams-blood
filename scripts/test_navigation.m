@@ -1,0 +1,161 @@
+#import "OTApp.m"
+#include <assert.h>
+
+static id control(NSView *root, Class type, NSString *name) {
+    if (root.hidden) return nil;
+    if ([root isKindOfClass:type] && (!name || [root.accessibilityLabel isEqual:name])) return root;
+    for (NSView *child in root.subviews) {
+        id match = control(child,type,name);
+        if (match) return match;
+    }
+    return nil;
+}
+
+static NSDictionary *room(int index, NSString *name, NSString *initials, NSString *preview) {
+    return @{@"index":@(index), @"id":@(index+1), @"title":name, @"initials":initials, @"preview":preview,
+             @"pinned":@(index==0), @"channel":@(index>=4), @"unread":@(index==1 ? 3 : 0)};
+}
+
+static NSDictionary *message(int index, NSString *body) {
+    return @{@"id":@(index), @"sender":index==2 ? @"You" : @"Avery", @"initials":@"AV", @"body":body,
+             @"from_me":@(index==2), @"time":[NSString stringWithFormat:@"10:%02d",14+index],
+             @"arrival_ms":@1798340400000, @"reactions":@[], @"replies":@[]};
+}
+
+static NSMutableDictionary *sample(void) {
+    return [@{@"live":@YES, @"sidebar_visible":@YES, @"search":@"", @"panel":@"search",
+              @"status_banner":@"", @"collapsed_pinned":@NO, @"collapsed_chats":@NO, @"collapsed_channels":@NO,
+              @"rooms":@[room(0,@"Design review",@"DR",@"Let’s check the new icon."),
+                         room(1,@"Jordan Lee",@"JL",@"The slides are ready."),
+                         room(2,@"Morgan Chen",@"MC",@"See you at ten."),
+                         room(3,@"Planning",@"PL",@"I moved the review to Friday."),
+                         room(4,@"Mac client",@"MC",@"New build available"),
+                         room(5,@"Announcements",@"AN",@"Welcome to the team!")],
+              @"room_title":@"Design review", @"room_topic":@"Mac client", @"room_loaded":@YES,
+              @"room_id":@1, @"selected_room":@0, @"open_thread_msg_id":@0,
+              @"messages":@[message(1,@"Is the icon ready for review?"),
+                            message(2,@"Yes, I added the light and dark versions."),
+                            message(3,@"Could we check it at Dock size, too?")],
+              @"composer":@"I’ll add a screenshot.", @"thread_composer":@"", @"edit_field":@"",
+              @"server_search":@"review", @"search_complete":@YES, @"search_tab":@0,
+              @"search_hits":@[@{@"sender":@"Avery",@"title":@"Design review",@"preview":@"Is the icon ready for review?",@"chat":@"1"},
+                                @{@"sender":@"Morgan",@"title":@"Planning",@"preview":@"I moved the review to Friday.",@"chat":@"4"}]}
+            mutableCopy];
+}
+
+static void present(OTApp *app, NSDictionary *state) {
+    [app apply:[state copy]];
+    [app.split layoutSubtreeIfNeeded];
+    [app.window displayIfNeeded];
+}
+
+// A visible editor can still be painted over by a sibling during a full repaint.
+static void checkConversationTitle(OTApp *app) {
+    NSView *root = app.split;
+    NSBitmapImageRep *image = [root bitmapImageRepForCachingDisplayInRect:root.bounds];
+    [root cacheDisplayInRect:root.bounds toBitmapImageRep:image];
+    NSRect title = [app.conversation convertRect:NSMakeRect(60,8,150,22) toView:root];
+    CGFloat scale = image.pixelsWide / NSWidth(root.bounds);
+    NSUInteger ink = 0;
+    for (NSInteger x=NSMinX(title)*scale; x<NSMaxX(title)*scale; x++)
+        for (NSInteger y=NSMinY(title)*scale; y<NSMaxY(title)*scale; y++) {
+            NSColor *color = [[image colorAtX:x y:y] colorUsingColorSpace:NSColorSpace.genericGrayColorSpace];
+            if (color && color.whiteComponent<0.5 && color.alphaComponent>0.5) ink++;
+        }
+    assert(ink>0);
+}
+
+static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
+    NSArray *panels = @[@"search",@"status",@"people",@"meetings",@"tabs",@"forward",@"schedule",@"manage",@"gif",@"file",@"saved"];
+    NSArray *actions = @[@"ToggleSearchPanel",@"ToggleStatusPanel",@"TogglePeoplePanel",@"ToggleMeetingsPanel",
+        @"ToggleTabsPanel",@"CloseForward",@"ToggleSchedulePanel",@"ToggleManagePanel",@"ToggleGifPanel",
+        @"CloseFilePreview",@"ToggleSavedPanel"];
+    for (NSInteger i=0; i<(NSInteger)panels.count; i++) {
+        state[@"panel"] = panels[i];
+        state[@"dark_mode"] = @(i%2);
+        present(app,state);
+        assert(app.rail.superview && !app.panel.hidden);
+        if (i==0) checkConversationTitle(app);
+        assert(NSWidth(app.inspector.frame)==340 && NSWidth(app.conversation.frame)>=600);
+        assert(!NSIntersectsRect(app.panel.frame,app.conversation.frame));
+        NSButton *close = control(app.inspector,NSButton.class,@"Close inspector");
+        assert(close && !NSIsEmptyRect(close.visibleRect));
+        [app.events removeAllObjects];
+        [NSApp sendAction:close.action to:close.target from:close];
+        NSDictionary *event = [NSJSONSerialization JSONObjectWithData:app.events.lastObject options:0 error:nil];
+        assert([event[@"action"] isEqual:actions[i]]);
+    }
+    puts("PASS 11 inspectors, bounds and close actions");
+    state[@"panel"] = @"search";
+    present(app,state);
+    NSSearchField *search = control(app.panel,NSSearchField.class,@"Search messages");
+    assert(search && [app.window makeFirstResponder:search]);
+    NSTextView *editor = (NSTextView *)search.currentEditor;
+    editor.selectedRange = NSMakeRange(1,3);
+    for (OTNavigationPane *pane in @[app.rail,app.panel]) {
+        [pane useGlass:NO];
+        [app.split layoutSubtreeIfNeeded];
+        assert(!control(pane,NSClassFromString(@"NSGlassEffectView"),nil));
+        [pane useGlass:OTUseGlass()];
+        [app.split layoutSubtreeIfNeeded];
+        if (OTUseGlass()) assert(control(pane,NSClassFromString(@"NSGlassEffectView"),nil));
+        assert(editor && editor==search.currentEditor && NSEqualRanges(editor.selectedRange,NSMakeRange(1,3)));
+        assert([search.stringValue isEqual:@"review"]);
+    }
+    [app.events removeAllObjects];
+    [editor doCommandBySelector:@selector(insertNewline:)];
+    NSDictionary *event = [NSJSONSerialization JSONObjectWithData:app.events.lastObject options:0 error:nil];
+    assert([event[@"action"] isEqual:@"RunServerSearch"]);
+    state[@"search_hits"] = @[];
+    state[@"search_complete"] = @NO;
+    present(app,state);
+    assert(!control(app.inspector,NSButton.class,@"Clear filters"));
+    state[@"search_complete"] = @YES;
+    present(app,state);
+    NSButton *clear = control(app.inspector,NSButton.class,@"Clear filters");
+    assert(clear);
+    [NSApp sendAction:clear.action to:clear.target from:clear];
+    event = [NSJSONSerialization JSONObjectWithData:app.events.lastObject options:0 error:nil];
+    assert([event[@"action"] isEqual:@"ServerSearchChange"] && [event[@"value"] isEqual:@""]);
+    state[@"server_search"] = @"";
+    state[@"search_complete"] = @NO;
+    present(app,state);
+    assert(search.stringValue.length==0);
+    CGFloat threshold = OTMinimumSidebar+OTInspectorWidth+OTMinimumConversation+app.split.dividerThickness;
+    for (NSNumber *width in @[@960,@(threshold-1),@(threshold),@1260,@1440,@960]) {
+        [app.window setContentSize:NSMakeSize(width.doubleValue,640)];
+        [app arrange];
+        [app.split layoutSubtreeIfNeeded];
+        assert((app.rail.superview!=nil)==(width.doubleValue>=threshold));
+        assert(NSWidth(app.conversation.frame)>=600);
+        assert(!NSIntersectsRect(app.panel.frame,app.conversation.frame));
+        if (app.rail.superview) assert(NSWidth(app.sidebar.frame)>=250);
+    }
+    state[@"panel"] = @"";
+    state[@"search"] = @"missing";
+    present(app,state);
+    assert(app.rail.superview && app.panel.hidden);
+    assert(control(app.sidebar,NSButton.class,@"Clear filters"));
+    puts("PASS compact layout, search, solid fallback, selection and focus");
+    present(app,@{@"signed_out":@YES,@"search":@"",@"status_banner":@""});
+    assert(!app.rail.superview && app.panel.hidden && !app.welcome.hidden && app.signIn.enabled);
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if (@available(macOS 26.0, *)) {
+        if (OTUseGlass()) assert(app.signIn.bezelStyle==NSBezelStyleGlass);
+    }
+#endif
+    puts("PASS signed-out view");
+}
+
+int main(void) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+        OTApp *app = [OTApp new];
+        app.renderPath = @"offline";
+        [app setup];
+        [NSApp finishLaunching];
+        checkNavigation(app,sample());
+        return 0;
+    }
+}
