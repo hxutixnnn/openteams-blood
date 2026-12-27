@@ -99,6 +99,8 @@ build/render_workspace build/previews
 
 Check both appearances and include the window width in your report. The previews show an inactive window with gray window buttons. Round buttons such as Back use a solid background in offline renders. Check the colors, hover symbols, click targets and glass effects in a running window.
 
+Hide the sidebar before entering full screen. Back should use the left margin as soon as the window expands and stay there through a theme change. When you leave full screen, Back should clear the green window button. Repeat with the sidebar visible and hide it after entering full screen.
+
 - Below 700 points, the window shows one destination at a time.
 - Below 671 points of conversation width, a thread replaces the chat.
 - If an inspector leaves less than 360 points for the chat, the sidebar hides.

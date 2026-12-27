@@ -12,6 +12,7 @@ static const CGFloat OTActionRadius = 22;
 static const CGFloat OTChatMargin = 10;
 
 static inline CGFloat OTWindowControlsInset(NSView *view) {
+    if (view.window.styleMask & NSWindowStyleMaskFullScreen) return 0;
     NSButton *zoom = [view.window standardWindowButton:NSWindowZoomButton];
     if (!zoom || zoom.window != view.window || zoom.hiddenOrHasHiddenAncestor) return 0;
     NSRect button = [view convertRect:zoom.bounds fromView:zoom];
