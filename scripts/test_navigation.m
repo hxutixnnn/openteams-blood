@@ -97,20 +97,27 @@ static void checkWindowControls(OTApp *app) {
             state[@"panel"] = @"";
             present(app,state);
         }
-        if (compact) {
-            state[@"status_banner"] = @"Offline";
+        state[@"status_banner"] = @"Offline";
+        for (NSNumber *retry in @[@YES, @NO]) {
+            state[@"reconnect"] = retry;
             present(app,state);
             NSRect banner = [app.banner convertRect:app.banner.bounds toView:nil];
             assert(NSMinY(green) >= NSMaxY(app.conversation.frame));
             assert(NSMinX(banner) > NSMaxX(green));
-            if (@available(macOS 26.0,*)) assert(fabs(NSMidY(banner)-NSMidY(green)) <= 2);
-            state[@"status_banner"] = @"";
+            if (!compact) assert(NSMinX(app.banner.frame)==12);
+            if (retry.boolValue) {
+                NSRect reconnect = buttonRect(app.reconnect);
+                assert(NSMidY(reconnect)==NSMidY(neighbor));
+                assert(NSMaxX(banner)<=NSMinX(reconnect));
+            }
+            assert(fabs(NSMidY(banner)-NSMidY(neighbor)) <= 1);
         }
+        state[@"status_banner"] = @"";
     }
     NSApplicationPresentationOptions proposed = NSApplicationPresentationFullScreen|NSApplicationPresentationAutoHideDock;
     NSApplicationPresentationOptions options = [window.delegate window:window willUseFullScreenPresentationOptions:proposed];
     assert((options & proposed) == proposed && (options & NSApplicationPresentationAutoHideToolbar));
-    puts("PASS native window buttons align with chat actions, clear compact banners and hide in full screen");
+    puts("PASS native window buttons align with chat actions and offline controls and hide in full screen");
 }
 
 // AppKit only lets the window server set the full-screen bit. Model the first
@@ -184,6 +191,8 @@ static void checkFixedPaneInsets(OTApp *app) {
     }
     state[@"panel"] = @"saved";
     state[@"sidebar_visible"] = @YES;
+    state[@"status_banner"] = @"Offline · Saved chats";
+    state[@"reconnect"] = @YES;
     for (NSNumber *width in @[@270,@300]) {
         [window setContentSize:NSMakeSize(1260,760)];
         present(app,state);
@@ -192,13 +201,16 @@ static void checkFixedPaneInsets(OTApp *app) {
         NSTextField *title = control(app.sidebar.page,NSTextField.class,nil);
         assert([title.stringValue isEqual:@"Saved Messages"]);
         NSRect pane = app.sidebar.page.bounds, original = title.frame;
+        CGFloat retryY = NSMidY(buttonRect(app.reconnect));
         assert(NSWidth(pane)==width.doubleValue);
         setWindowControls(app,NO,NSWindowDidEnterFullScreenNotification);
         assert(fabs(NSMidX(title.frame)-NSMidX(pane)) <= 1);
+        assert(NSMidY(buttonRect(app.reconnect)) > retryY);
         [window setContentSize:NSMakeSize(1160,760)];
         setWindowControls(app,YES,NSWindowDidExitFullScreenNotification);
         assert(NSEqualRects(pane,app.sidebar.page.bounds));
         assert(NSEqualRects(title.frame,original));
+        assert(NSMidY(buttonRect(app.reconnect))==retryY);
         NSRect green = buttonRect([window standardWindowButton:NSWindowZoomButton]);
         assert(NSMinX([title convertRect:title.bounds toView:nil]) >= NSMaxX(green)+10);
     }

@@ -101,7 +101,7 @@ Check both appearances and include the window width in your report. The previews
 
 Hide the sidebar before entering full screen. Back should use the left margin as soon as the window expands and stay there through a theme change. When you leave full screen, Back should clear the green button as soon as it appears. Repeat with the sidebar visible and hide it after entering full screen. Also try starting with a window that already fills the screen.
 
-Open Saved Messages with a 270-point sidebar. Enter and leave full screen without changing the sidebar width. The heading should recenter when the window buttons hide and clear the green button when they return. Try the same transition with an offline banner.
+Open Saved Messages with a 270-point sidebar. Enter and leave full screen without changing the sidebar width. The heading should recenter when the window buttons hide and clear the green button when they return. Repeat with an offline banner. Reconnect should line up with the window buttons with the sidebar open or closed.
 
 In a wide window, toggle the sidebar. The chat title, Find and Close thread should stay level with the window buttons. In a compact window, return to Chats and check that Search and the filters keep their side margins throughout the transition.
 

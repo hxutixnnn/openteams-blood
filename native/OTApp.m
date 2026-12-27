@@ -558,9 +558,9 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
 }
 - (void)layoutDetail {
     CGFloat width = NSWidth(_detail.bounds), height = NSHeight(_detail.bounds);
-    CGFloat controls = OTWindowControlsInset(_detail);
+    CGFloat titlebarInset = OTWindowControlsInset(_split);
     CGFloat bannerHeight = _reconnect.hidden ? 28 : 38;
-    CGFloat inset = _banner.hidden ? 0 : (controls ? OTTitlebarHeight : bannerHeight);
+    CGFloat inset = _banner.hidden ? 0 : (titlebarInset ? OTTitlebarHeight : bannerHeight);
     if (_detail.statusHeight != inset) {
         _detail.statusHeight = inset;
         _detail.needsDisplay = YES;
@@ -570,7 +570,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     _conversation.hidden = !_welcome.hidden || onlyPanel;
     CGFloat panel = onlyPanel ? width : OTInspectorWidth;
     CGFloat button = _reconnect.hidden ? 0 : 110;
-    CGFloat left = MAX(controls,12);
+    CGFloat left = MAX(titlebarInset-NSMinX(_detail.frame),12);
     _banner.frame = NSMakeRect(left,height-inset+floor((inset-18)/2),MAX(1,width-left-12-button),18);
     _reconnect.frame = NSMakeRect(width-116,height-(inset+30)/2,108,30);
     _conversation.sidebarHidden = !_sidebar.superview;
