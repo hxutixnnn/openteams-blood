@@ -80,6 +80,7 @@ static NSObject *ot_renew_lock(void) {
 }
 
 static int32_t g_renew_state = 0;
+static uint64_t g_renew_generation;
 static NSData *g_renew_payload = nil;
 static NSString *g_renew_error = @"";
 
@@ -496,6 +497,15 @@ int64_t ot_https_request(
     }
 }
 
+void ot_renew_cancel(void) {
+    @synchronized (ot_renew_lock()) {
+        ++g_renew_generation;
+        g_renew_state = 0;
+        g_renew_payload = nil;
+        g_renew_error = @"";
+    }
+}
+
 int32_t ot_renew_start(
     const char *token_base_url,
     const char *tenant_id,
@@ -517,8 +527,10 @@ int32_t ot_renew_start(
         }
         NSString *tokenURL = [NSString stringWithFormat:@"%@/%@/oauth2/v2.0/token", baseStr, tenantStr];
 
+        uint64_t generation;
         @synchronized (ot_renew_lock()) {
             if (g_renew_state == 1) return 1;
+            generation = ++g_renew_generation;
             g_renew_state = 1;
             g_renew_payload = nil;
             g_renew_error = @"";
@@ -537,6 +549,7 @@ int32_t ot_renew_start(
                 );
                 if (!csa) {
                     @synchronized (ot_renew_lock()) {
+                        if (generation != g_renew_generation) return;
                         g_renew_error = err ? err : @"CSA refresh failed";
                         g_renew_payload = nil;
                         g_renew_state = -1;
@@ -642,6 +655,7 @@ int32_t ot_renew_start(
                 NSError *serErr = nil;
                 NSData *jsonData = [NSJSONSerialization dataWithJSONObject:outDict options:0 error:&serErr];
                 @synchronized (ot_renew_lock()) {
+                    if (generation != g_renew_generation) return;
                     if (serErr || !jsonData) {
                         g_renew_error = @"failed to serialize renew payload";
                         g_renew_payload = nil;
@@ -846,7 +860,9 @@ int64_t ot_silent_web_poll(uint8_t *out_buf, uint64_t out_cap) {
         }
         g_silent_last_poll_ms = nowMs;
         g_silent_awaiting = YES;
-        [g_silent_web evaluateJavaScript:ot_effective_session_script() completionHandler:^(id result, NSError *error) {
+        WKWebView *source = g_silent_web;
+        [source evaluateJavaScript:ot_effective_session_script() completionHandler:^(id result, NSError *error) {
+            if (source != g_silent_web) return;
             (void)error;
             if ([result isKindOfClass:[NSString class]] && [(NSString *)result length] > 0) {
                 g_silent_pending = (NSString *)result;
@@ -994,7 +1010,9 @@ int64_t ot_visible_signin_poll(uint8_t *out_buf, uint64_t out_cap) {
         }
         g_signin_last_poll_ms = nowMs;
         g_signin_awaiting = YES;
-        [g_signin_web evaluateJavaScript:ot_effective_session_script() completionHandler:^(id result, NSError *error) {
+        WKWebView *source = g_signin_web;
+        [source evaluateJavaScript:ot_effective_session_script() completionHandler:^(id result, NSError *error) {
+            if (source != g_signin_web) return;
             (void)error;
             if ([result isKindOfClass:[NSString class]] && [(NSString *)result length] > 0) {
                 g_signin_pending = (NSString *)result;

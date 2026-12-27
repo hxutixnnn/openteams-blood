@@ -1,4 +1,43 @@
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
+
+static const CGFloat OTFilterHeight = 28;
+static const CGFloat OTTabHeight = 62;
+static const CGFloat OTTabInset = 12;
+static const CGFloat OTTitleSize = 16;
+static const CGFloat OTActionRadius = 22;
+static inline NSColor *OTAccent(void) { return NSColor.systemBlueColor; }
+
+static inline BOOL OTMotionEnabled(void) {
+    return !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+}
+
+static inline void OTApplyMotion(NSView *view, CGFloat distance, BOOL selection, BOOL enabled) {
+    if (!view.window || view.hidden || view.inLiveResize || !enabled) {
+        [view.layer removeAnimationForKey:@"ot.navigation"];
+        return;
+    }
+    view.wantsLayer = YES;
+    CABasicAnimation *slide = [CABasicAnimation animationWithKeyPath:@"transform.translation.x"];
+    slide.additive = YES;
+    slide.fromValue = @(distance);
+    slide.toValue = @0;
+    slide.duration = selection ? 0.22 : 0.17;
+    CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    fade.fromValue = @0.55;
+    fade.toValue = @1;
+    fade.duration = 0.13;
+    CAAnimationGroup *group = [CAAnimationGroup animation];
+    group.animations = selection ? @[slide] : @[slide,fade];
+    group.duration = slide.duration;
+    group.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.2 :0.8 :0.2 :1];
+    [view.layer addAnimation:group forKey:@"ot.navigation"];
+}
+
+static inline void OTTransition(NSView *view, CGFloat distance, BOOL selection) {
+    OTApplyMotion(view,distance,selection,OTMotionEnabled());
+}
+
 
 static const CGFloat OTChatMargin = 10;
 
@@ -18,6 +57,12 @@ static inline BOOL OTUseGlass(void) {
     return NO;
 }
 
+static inline void OTDrawPane(NSView *view, NSColor *color, CGFloat alpha) {
+    NSColor *fill = OTUseGlass() ? [color colorWithAlphaComponent:alpha] : color;
+    [fill setFill];
+    NSRectFillUsingOperation(view.bounds,NSCompositingOperationSourceOver);
+}
+
 typedef void (^OTEmit)(NSString *action, unsigned long long number, NSString *value, NSString *extra);
 
 @interface OTSegmentBar : NSView
@@ -34,7 +79,6 @@ typedef void (^OTEmit)(NSString *action, unsigned long long number, NSString *va
 - (BOOL)closeFind;
 - (void)revealMessage:(NSNumber *)mid;
 - (void)scrollToLatest;
-- (void)updateHistoryBack:(BOOL)back forward:(BOOL)forward;
 @end
 
 @interface OTInspector : NSView
@@ -49,6 +93,7 @@ typedef void (^OTEmit)(NSString *action, unsigned long long number, NSString *va
 @end
 
 @interface OTSidebar : NSView
+@property(nonatomic) BOOL listOnly;
 - (instancetype)initWithEmit:(OTEmit)emit;
 - (void)apply:(NSDictionary *)model;
 - (void)focusSearch;

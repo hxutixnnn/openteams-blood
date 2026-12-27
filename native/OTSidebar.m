@@ -7,7 +7,7 @@
     return self.selected ? NSBackgroundStyleEmphasized : NSBackgroundStyleNormal;
 }
 - (void)drawSelectionInRect:(NSRect)dirtyRect {
-    [NSColor.systemBlueColor setFill];
+    [OTAccent() setFill];
     [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,0,1) xRadius:12 yRadius:12] fill];
 }
 @end
@@ -56,8 +56,8 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     _name.textColor = selected ? NSColor.whiteColor : NSColor.labelColor;
     _time.textColor = selected ? NSColor.whiteColor : NSColor.secondaryLabelColor;
     _detail.textColor = selected ? NSColor.whiteColor : _draft ? NSColor.systemRedColor : NSColor.secondaryLabelColor;
-    _badge.textColor = selected && _unread ? NSColor.systemBlueColor : selected || _unread ? NSColor.whiteColor : NSColor.secondaryLabelColor;
-    _badge.layer.backgroundColor = _unread ? (selected ? NSColor.whiteColor : NSColor.systemBlueColor).CGColor : nil;
+    _badge.textColor = selected && _unread ? OTAccent() : selected || _unread ? NSColor.whiteColor : NSColor.secondaryLabelColor;
+    _badge.layer.backgroundColor = _unread ? (selected ? NSColor.whiteColor : OTAccent()).CGColor : nil;
 }
 - (void)configure:(NSDictionary *)room {
     NSString *title = room[@"title"];
@@ -117,13 +117,122 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 }
 @end
 
+@interface OTTabBar : NSView
+@property(nonatomic) NSInteger selected;
+@property NSArray<NSButton *> *buttons;
+@property NSView *indicator, *material;
+- (instancetype)initWithTarget:(id)target;
+@end
+
+@implementation OTTabBar
+- (instancetype)initWithTarget:(id)target {
+    if ((self = [super initWithFrame:NSMakeRect(0,0,270,OTTabHeight)])) {
+        self.wantsLayer = YES;
+        self.accessibilityLabel = @"Navigation";
+        _selected = 1;
+        _indicator = [NSView new];
+        _indicator.wantsLayer = YES;
+        [self addSubview:_indicator];
+        NSArray *names = @[@"People",@"Chats",@"Account"];
+        NSArray *icons = @[@"person.2.fill",@"bubble.left.and.bubble.right.fill",@"gearshape.fill"];
+        NSMutableArray *buttons = [NSMutableArray array];
+        for (NSInteger i=0; i<3; i++) {
+            NSImage *image = [NSImage imageWithSystemSymbolName:icons[i] accessibilityDescription:nil];
+            NSButton *b = [NSButton buttonWithTitle:names[i] target:target action:@selector(navigate:)];
+            b.bordered = NO;
+            b.image = [image imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:21 weight:NSFontWeightMedium]];
+            b.imagePosition = NSImageAbove;
+            b.font = [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold];
+            b.tag = i;
+            b.accessibilityLabel = names[i];
+            [buttons addObject:b];
+            [self addSubview:b];
+        }
+        _buttons = buttons;
+        [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(refresh:)
+            name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
+        [self refresh:nil];
+    }
+    return self;
+}
+- (void)refresh:(NSNotification *)note {
+    [_material removeFromSuperview];
+    _material = nil;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if (@available(macOS 26.0,*)) {
+        if (OTUseGlass()) {
+            NSGlassEffectView *glass = [[NSGlassEffectView alloc] initWithFrame:self.bounds];
+            glass.cornerRadius = OTTabHeight/2;
+            _material = glass;
+        }
+    }
+#endif
+    if (!_material) {
+        _material = [[NSView alloc] initWithFrame:self.bounds];
+        _material.wantsLayer = YES;
+        _material.layer.cornerRadius = OTTabHeight/2;
+        _material.layer.borderWidth = 1;
+    }
+    [self addSubview:_material positioned:NSWindowBelow relativeTo:_indicator];
+    if (!OTMotionEnabled()) [_indicator.layer removeAnimationForKey:@"ot.navigation"];
+    [self updateColors];
+}
+- (void)viewDidChangeEffectiveAppearance {
+    [super viewDidChangeEffectiveAppearance];
+    [self updateColors];
+}
+- (void)updateColors {
+    BOOL strong = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
+    [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
+        if (self.material.layer.borderWidth) {
+            self.material.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
+            self.material.layer.borderColor = (strong ? NSColor.labelColor : NSColor.separatorColor).CGColor;
+        }
+        BOOL dark = [[self.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua,NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
+        NSColor *selected = dark ? [NSColor colorWithSRGBRed:0.52 green:0.82 blue:1 alpha:1]
+                                 : [NSColor colorWithSRGBRed:0 green:0.31 blue:0.69 alpha:1];
+        self.indicator.layer.backgroundColor = strong ? NSColor.labelColor.CGColor : [OTAccent() colorWithAlphaComponent:0.16].CGColor;
+        for (NSButton *b in self.buttons) {
+            BOOL active = b.tag == self.selected;
+            NSColor *ink = active ? (strong ? NSColor.textBackgroundColor : selected) : NSColor.labelColor;
+            b.contentTintColor = ink;
+            b.attributedTitle = [[NSAttributedString alloc] initWithString:b.accessibilityLabel
+                attributes:@{NSFontAttributeName:b.font,NSForegroundColorAttributeName:ink}];
+            b.accessibilitySelected = active;
+        }
+    }];
+}
+- (NSRect)slot:(NSInteger)i {
+    CGFloat width = (NSWidth(self.bounds)-10)/3;
+    return NSMakeRect(5+round(i*width),5,round((i+1)*width)-round(i*width),NSHeight(self.bounds)-10);
+}
+- (void)setSelected:(NSInteger)index {
+    if (index == _selected) return;
+    CGFloat from = NSMidX(_indicator.frame);
+    if ([_indicator.layer animationForKey:@"ot.navigation"] && _indicator.layer.presentationLayer)
+        from = CGRectGetMidX(_indicator.layer.presentationLayer.frame);
+    _selected = index;
+    _indicator.frame = [self slot:index];
+    [self updateColors];
+    OTTransition(_indicator,from-NSMidX(_indicator.frame),YES);
+}
+- (void)layout {
+    [super layout];
+    _material.frame = self.bounds;
+    _indicator.frame = [self slot:_selected];
+    _indicator.layer.cornerRadius = NSHeight(_indicator.frame)/2;
+    for (NSButton *b in _buttons) b.frame = [self slot:b.tag];
+}
+@end
+
 @interface OTSidebar () <NSTableViewDataSource,NSTableViewDelegate,NSSearchFieldDelegate>
 @property (copy) OTEmit emit;
 @property NSSearchField *search;
-@property OTSegmentBar *filter, *navigation;
-@property NSInteger destination;
+@property OTSegmentBar *filter;
+@property OTTabBar *navigation;
+@property NSInteger destination, lastFilter;
 @property NSTextField *heading;
-@property NSButton *compose, *global;
+@property NSButton *compose, *global, *reconnect;
 @property NSScrollView *scroll;
 @property OTChatList *list;
 @property NSButton *saved;
@@ -137,30 +246,21 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 - (instancetype)initWithEmit:(OTEmit)emit {
     if ((self = [super initWithFrame:NSMakeRect(0,0,280,700)])) {
         _emit = [emit copy];
-        _heading = line(16,NSFontWeightSemibold);
+        _heading = line(OTTitleSize,NSFontWeightSemibold);
         _heading.stringValue = @"Chats";
         _heading.alignment = NSTextAlignmentCenter;
         _compose = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"square.and.pencil" accessibilityDescription:@"New Chat"]
                                      target:self action:@selector(newChat:)];
         _compose.bordered = NO;
-        _compose.contentTintColor = NSColor.systemBlueColor;
+        _compose.contentTintColor = OTAccent();
         _compose.toolTip = _compose.accessibilityLabel = @"New Chat";
         _compose.image = [_compose.image imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:17 weight:NSFontWeightMedium]];
-        _navigation = [[OTSegmentBar alloc] initWithLabels:@[@"",@"",@""] target:self action:@selector(navigate:)];
-        _navigation.control.accessibilityLabel = @"Navigation";
-        NSArray *names = @[@"People",@"Chats",@"Account"];
-        NSArray *icons = @[@"person.crop.circle.fill",@"bubble.left.and.bubble.right.fill",@"gearshape.fill"];
-        for (NSInteger i=0; i<3; i++) {
-            NSImage *image = [NSImage imageWithSystemSymbolName:icons[i] accessibilityDescription:names[i]];
-            image = [image imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:18 weight:NSFontWeightMedium]];
-            [_navigation.control setImage:image forSegment:i];
-            [_navigation.control setToolTip:names[i] forSegment:i];
-        }
+        _navigation = [[OTTabBar alloc] initWithTarget:self];
         _global = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"magnifyingglass" accessibilityDescription:@"Search Teams"]
                                     target:self action:@selector(openSearch:)];
         _global.bordered = NO;
         _global.toolTip = @"Search Teams (⌘K)";
-        _global.contentTintColor = NSColor.systemBlueColor;
+        _global.contentTintColor = OTAccent();
         [self addSubview:_global];
         _search = [NSSearchField new];
         _search.placeholderString = @"Filter chats";
@@ -177,7 +277,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
         _saved.imagePosition = NSImageLeading;
         _saved.bordered = NO;
         _saved.alignment = NSTextAlignmentLeft;
-        _saved.contentTintColor = NSColor.systemBlueColor;
+        _saved.contentTintColor = OTAccent();
         _saved.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
         _saved.accessibilityLabel = @"Saved Messages";
         [self addSubview:_saved];
@@ -198,42 +298,57 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
         _list.columnAutoresizingStyle = NSTableViewUniformColumnAutoresizingStyle;
         _scroll = [NSScrollView new];
         _scroll.drawsBackground = NO;
+        _scroll.automaticallyAdjustsContentInsets = NO;
+        _scroll.contentInsets = NSEdgeInsetsMake(0,0,OTTabHeight+2*OTTabInset,0);
+        _scroll.scrollerInsets = NSEdgeInsetsMake(0,0,OTTabHeight+OTTabInset,0);
         _scroll.hasVerticalScroller = YES;
         _scroll.documentView = _list;
         _empty = line(13,NSFontWeightMedium);
         _empty.alignment = NSTextAlignmentCenter;
         _empty.textColor = NSColor.secondaryLabelColor;
         _clear = [NSButton buttonWithTitle:@"Clear filters" target:self action:@selector(clearFilter:)];
-        for (NSView *v in @[_heading,_compose,_search,_filter,_scroll,_empty,_clear,_navigation]) [self addSubview:v];
+        _reconnect = [NSButton buttonWithTitle:@"Reconnect" target:self action:@selector(reconnectAccount:)];
+        _reconnect.accessibilityLabel = @"Reconnect";
+        _reconnect.hidden = YES;
+        for (NSView *v in @[_heading,_reconnect,_compose,_search,_filter,_scroll,_empty,_clear,_navigation]) [self addSubview:v];
     }
     return self;
 }
 - (BOOL)isFlipped { return YES; }
+- (void)setListOnly:(BOOL)listOnly {
+    if (_listOnly == listOnly) return;
+    _listOnly = listOnly;
+    self.needsLayout = YES;
+}
 - (void)layout {
     [super layout];
     CGFloat width = self.bounds.size.width;
     _heading.frame = NSMakeRect((width-100)/2,11,100,22);
+    _reconnect.hidden = !_reconnect.enabled || !_listOnly;
+    _reconnect.frame = NSMakeRect(width-116,7,108,30);
+    _heading.hidden = !_reconnect.hidden && width < 340;
+    _compose.hidden = _global.hidden = !_reconnect.hidden;
     _global.frame = NSMakeRect(width-75,5,32,34);
     _compose.frame = NSMakeRect(width-44,5,36,34);
     CGFloat top = 46;
     _search.frame = NSMakeRect(12,top,width-24,28);
-    _filter.frame = NSMakeRect(10,NSMaxY(_search.frame)+6,width-20,38);
+    _filter.frame = NSMakeRect(OTTabInset,NSMaxY(_search.frame)+6,width-2*OTTabInset,OTFilterHeight);
     CGFloat listTop = NSMaxY(_filter.frame)+8;
     _saved.frame = NSMakeRect(18,listTop,width-36,35);
     if (!_saved.hidden) listTop += 35;
-    CGFloat bar = MIN(250,width-28);
-    _navigation.frame = NSMakeRect(floor((width-bar)/2),NSHeight(self.bounds)-53,bar,36);
-    _scroll.frame = NSMakeRect(0,listTop,width,MAX(1,NSMinY(_navigation.frame)-listTop-6));
+    CGFloat bar = MIN(300,width-2*OTTabInset);
+    _navigation.frame = NSMakeRect(floor((width-bar)/2),NSHeight(self.bounds)-OTTabHeight-OTTabInset,bar,OTTabHeight);
+    _scroll.frame = NSMakeRect(0,listTop,width,MAX(1,NSHeight(self.bounds)-listTop));
     _empty.frame = NSMakeRect(5,top+106,width-10,22);
     _clear.frame = NSMakeRect((width-126)/2,top+136,126,30);
 }
 - (void)drawRect:(NSRect)dirty {
-    [NSColor.textBackgroundColor setFill];
-    NSRectFill(self.bounds);
+    OTDrawPane(self,NSColor.textBackgroundColor,0.33);
 }
+- (void)reconnectAccount:(id)sender { _emit(@"SignIn",0,@"",@""); }
 - (void)newChat:(id)sender { _emit(@"OpenNewChat",0,@"",@""); }
 - (void)navigate:(id)sender {
-    NSInteger index = _navigation.control.selectedSegment;
+    NSInteger index = [sender tag];
     if (index < 0 || (index == _destination && index != 1)) return;
     _emit(@[@"TogglePeoplePanel",@"ShowConversation",@"ToggleStatusPanel"][index],0,@"",@"");
 }
@@ -343,12 +458,17 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 }
 - (void)apply:(NSDictionary *)model {
     _applying = YES;
+    _reconnect.enabled = [model[@"reconnect"] boolValue];
+    _compose.enabled = _global.enabled = ![model[@"recovering"] boolValue];
     _destination = [model[@"panel"] isEqual:@"people"] ? 0 : [model[@"panel"] isEqual:@"status"] ? 2 : 1;
-    _navigation.control.selectedSegment = _destination;
+    _navigation.selected = _destination;
+    _navigation.buttons.firstObject.enabled = _saved.enabled = ![model[@"recovering"] boolValue];
     NSString *query = model[@"search"];
     if (![_search.stringValue isEqual:query] && !_search.currentEditor) _search.stringValue = query;
     NSInteger tab = [model[@"filter_tab"] integerValue];
-    if (_filter.control.selectedSegment != tab) _filter.control.selectedSegment = tab;
+    BOOL filtered = _rows && _lastFilter != tab;
+    _lastFilter = tab;
+    _filter.control.selectedSegment = tab;
     _saved.hidden = query.length || tab;
     self.needsLayout = YES;
     NSArray *groups = @[[NSMutableArray array],[NSMutableArray array],[NSMutableArray array]];
@@ -378,6 +498,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     if (![_rows isEqual:rows]) {
         _rows = rows;
         [_list reloadData];
+        if (filtered) OTTransition(_scroll,8,NO);
     }
     if (_list.selectedRow != selected) {
         if (selected < 0) [_list deselectAll:nil];

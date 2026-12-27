@@ -17,6 +17,7 @@ fn TextInput.set(mut field: TextInput, value: str) {
 struct Deadline { at: u64, msg: Msg }
 
 struct Timers {
+    auth_only: bool = false
     now: u64 = 0
     pending: Vec<Deadline> = Vec.with_capacity<Deadline>(0)
 }
@@ -33,16 +34,18 @@ fn Timers.after(mut timers: Timers, delay: u64, move msg: Msg) {
 }
 
 fn Timers.first(timers: Timers) -> u64 {
-    let first = 0u64
+    let first = timers.pending.len()
     for i in 0..timers.pending.len() {
-        if timers.pending[i].at < timers.pending[first].at { first = i }
+        if timers.auth_only && !(timers.pending[i].msg is .AuthTick) { continue }
+        if first == timers.pending.len() || timers.pending[i].at < timers.pending[first].at { first = i }
     }
     first
 }
 
 fn Timers.wait_ms(timers: Timers) -> u64 {
-    if timers.pending.is_empty() { return std.u64.MAX }
-    let at = timers.pending[timers.first()].at
+    let index = timers.first()
+    if index == timers.pending.len() { return std.u64.MAX }
+    let at = timers.pending[index].at
     if at > timers.now { at - timers.now } else { 0u64 }
 }
 
@@ -126,6 +129,10 @@ fn run_window(move state: State, start_live: bool) -> u8 needs { Desktop, auth.M
             if state.needs_render { editor_only = false }
             dirty = dirty || state.needs_render
         }
+        if state.reset_desktop {
+            state.reset_desktop = false
+            if !render_window(empty_state(), false) { return 3u8 }
+        }
         if dirty && !editor_only { resolve_jump(mut state) }
         if dirty && !render_window(state, editor_only) { return 3u8 }
     }
@@ -206,4 +213,16 @@ test "desktop keeps chat and channel identities distinct when late posts arrive"
     assert s.rooms[0].messages_loaded && !s.rooms[1].messages_loaded
     assert room_index(s, chat_id) == .Some(2)
     assert room_index(s, 0).is_none()
+}
+
+test "offline deadlines sleep until auth resumes" {
+    let t = Timers { now: 100, auth_only: true }
+    t.after(0, .WriteTick)
+    t.after(1, .AuthTick)
+    assert t.wait_ms() == 1
+    t.now = 101
+    assert t.due() is .Some(.AuthTick)
+    assert t.wait_ms() == std.u64.MAX && t.due().is_none()
+    t.auth_only = false
+    assert t.due() is .Some(.WriteTick)
 }

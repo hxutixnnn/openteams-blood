@@ -12,13 +12,13 @@ scripts/build_app_bundle.sh --skip-build --sign-identity -
 "build/OpenTeams Blood.app/Contents/MacOS/openteams-blood" --signed-out
 ```
 
-The sidebar groups pinned conversations, chats and channels. Use the bottom bar for People, Chats and Account. The sidebar search filters local conversations. The sidebar magnifying glass searches chats, Teams messages and people. The conversation magnifying glass finds text in the loaded chat or thread. Click the conversation title to browse files and links in loaded messages. More includes meetings, saved messages, chat management and appearance.
+The sidebar groups pinned conversations, chats and channels. Use the floating bottom bar for People, Chats and Account. Reduce Motion skips the app’s navigation transitions and sliding selection. The sidebar search filters local conversations. The sidebar magnifying glass searches chats, Teams messages and people. The conversation magnifying glass finds text in the loaded chat or thread. Click the conversation title to browse files and links in loaded messages. More includes meetings, saved messages, chat management and appearance.
 
 The paperclip opens attachments, GIFs, scheduling and message importance. Each message menu includes thread replies and reactions. Below 671 points of conversation width, an open thread replaces the chat. When an inspector would leave less than 360 points for the chat, the sidebar hides temporarily. Below 700 points the window shows one destination at a time. Use Back to return to the previous screen. Right-click a chat to pin, mute or change its read state. Thread drafts and scroll positions are remembered during the session.
 
-On macOS 26 or later with a matching or newer SDK, sign-in, segmented controls, conversation actions and editors use Liquid Glass. The chat background and bubbles are solid and follow the selected appearance. Reduce Transparency and Increase Contrast switch the custom controls to solid surfaces. Older systems and SDKs use the solid layout.
+On macOS 26 or later with a matching or newer SDK, the window backdrop, floating tab bar, sign-in, segmented controls, conversation actions and editors use Liquid Glass. Message bubbles stay solid and follow the selected appearance. Reduce Transparency and Increase Contrast switch the custom controls to solid surfaces. Older systems and SDKs use the solid layout.
 
-A normal launch attempts to resume your saved session. Use `--signed-out` to skip automatic login. Use `--headless-render /tmp/openteams.png --theme light` to capture the signed-out content without opening a visible window. Both modes leave the saved session in place.
+A normal launch attempts to resume your saved session. If renewal fails, the app opens Microsoft sign-in and pauses sending. Closing sign-in keeps the existing workspace offline. Choose Reconnect to try again. On restart the saved account and organization identify the local chat list, previews and message drafts. Full history and thread drafts only stay in memory. Switching accounts resets the workspace. Sign Out clears the saved login and closes the workspace. Use `--signed-out` to skip automatic login. Use `--headless-render /tmp/openteams.png --theme light` to capture the signed-out content without opening a visible window. Both modes leave the saved session in place.
 
 The [Microsoft Graph custom emoji catalog](https://learn.microsoft.com/en-us/graph/api/teamworkmessaging-list-customemojis?view=graph-rest-beta) requires `TeamworkCustomEmoji.Read`. OpenTeams skips this optional request when the returned Graph permissions exclude it. Older sessions without permission metadata can still ask Graph. If Graph refuses access, the emoji picker explains the restriction and keeps standard emoji and reactions available.
 
@@ -62,7 +62,7 @@ Run the native timeline regression test on macOS. It checks scrolling and offscr
 
 ```sh
 mkdir -p build
-clang -fobjc-arc -Wall -Werror -framework AppKit -I native \
+clang -fobjc-arc -Wall -Werror -framework AppKit -framework QuartzCore -I native \
   scripts/test_conversation.m native/OTConversation.m -o build/test_conversation
 build/test_conversation
 ```
@@ -71,7 +71,7 @@ Run the navigation test to check all inspector close actions, a full repaint wit
 
 ```sh
 mkdir -p build
-clang -fobjc-arc -Wall -Werror -framework AppKit -I native \
+clang -fobjc-arc -Wall -Werror -framework AppKit -framework QuartzCore -I native \
   scripts/test_navigation.m native/OTSidebar.m native/OTInspector.m \
   native/OTConversation.m -o build/test_navigation
 build/test_navigation

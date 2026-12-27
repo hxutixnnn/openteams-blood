@@ -6,7 +6,7 @@ Package {
         macos: Link {
             c_sources: ["native/openteams_mac.m", "native/OTApp.m", "native/OTSidebar.m", "native/OTConversation.m", "native/OTInspector.m"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["Foundation", "Security", "AppKit", "WebKit", "UserNotifications"]
+            frameworks: ["Foundation", "Security", "AppKit", "QuartzCore", "WebKit", "UserNotifications"]
         }
     }
 }

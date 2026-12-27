@@ -220,7 +220,7 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
     NSScrollView *_mainScroll, *_threadScroll;
     OTChatInput *_composer, *_reply, *_edit;
     NSDateFormatter *_dayFormat;
-    BOOL _focusOnLayout, _refresh, _back, _forward;
+    BOOL _focusOnLayout, _refresh;
     NSMutableDictionary *_offsets;
     NSSearchField *_find;
     NSTextField *_count;
@@ -298,8 +298,12 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
 }
 
 - (void)drawRect:(NSRect)dirty {
-    [NSColor.underPageBackgroundColor setFill];
-    NSRectFill(self.bounds);
+    NSColor *canvas = NSColor.underPageBackgroundColor;
+    if (OTUseGlass()) {
+        canvas = [_model[@"dark_mode"] boolValue] ? [NSColor colorWithSRGBRed:.08 green:.15 blue:.22 alpha:1]
+                                                  : [NSColor colorWithSRGBRed:.65 green:.79 blue:.88 alpha:1];
+    }
+    OTDrawPane(self,canvas,0.32);
     if (_parent) {
         NSRect thread = conversationFrames(self.bounds,YES).thread;
         [NSColor.separatorColor setFill];
@@ -330,6 +334,7 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
     if ([model[@"jump_id"] unsignedLongLongValue] && ![model[@"jump_serial"] isEqual:_model[@"jump_serial"]])
         _pendingJump = model[@"jump_id"];
     BOOL hadThread = _parent != nil;
+    if ([_model[@"dark_mode"] boolValue] != [model[@"dark_mode"] boolValue]) self.needsDisplay = YES;
     _model = model;
     _room = findBy(model[@"rooms"], @"index", model[@"selected_room"]);
     _parent = [model[@"open_thread_msg_id"] unsignedLongLongValue] ?
@@ -370,7 +375,7 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
     OTChatInput *input = (OTChatInput *)view;
     if (command == @selector(insertNewline:)) {
         if (NSApp.currentEvent.modifierFlags & NSEventModifierFlagShift) [view insertText:@"\n" replacementRange:view.selectedRange];
-        else if ([input.string stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length)
+        else if (![_model[@"recovering"] boolValue] && [input.string stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length)
             _emit(input.submit,0,@"",@"");
         return YES;
     }
@@ -432,7 +437,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     }
     if (![button.toolTip isEqual:title]) button.toolTip = title;
     if (![button.accessibilityLabel isEqual:title]) button.accessibilityLabel = title;
-    NSColor *tint = symbol ? NSColor.secondaryLabelColor : NSColor.controlAccentColor;
+    NSColor *tint = symbol ? NSColor.secondaryLabelColor : OTAccent();
     if (![button.contentTintColor isEqual:tint]) button.contentTintColor = tint;
     return button;
 }
@@ -515,7 +520,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     BOOL loaded = [preview[@"url"] length] > 0;
     NSString *url = loaded ? preview[@"url"] : msg[@"url"];
     if (url.length) {
-        OTChatSurface *link = surface(card,NSMakeRect(12,y+6,width,30),[NSColor.controlAccentColor colorWithAlphaComponent:.07],7);
+        OTChatSurface *link = surface(card,NSMakeRect(12,y+6,width,30),[OTAccent() colorWithAlphaComponent:.07],7);
         CGFloat top = 4;
         if ([preview[@"title"] length]) {
             label(link,preview[@"title"],NSMakeRect(8,top+2,width-16,17),13,NSFontWeightSemibold,NSColor.labelColor);
@@ -560,7 +565,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
         CGFloat w = MIN(width,ceil([text sizeWithAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:13]}].width)+20);
         if (x+w > width) { x=0; y+=28; }
         BOOL mine = [entry[@"by_me"] boolValue];
-        NSColor *tint = mine ? NSColor.controlAccentColor : NSColor.labelColor;
+        NSColor *tint = mine ? OTAccent() : NSColor.labelColor;
         OTChatSurface *chip = surface(card,NSMakeRect(12+x,y+5,w,24),[tint colorWithAlphaComponent:mine ? .14 : .06],12);
         NSButton *button = [self button:chip frame:chip.bounds title:text icon:nil event:action(@"React",msg[@"id"],key)];
         button.contentTintColor = mine ? tint : NSColor.secondaryLabelColor;
@@ -610,7 +615,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
         width = MIN(width,MAX(minimum,padded));
     }
     CGFloat x = bubble && mine ? roomWidth-margin-width : margin+(face?38:0);
-    NSColor *accent = NSColor.systemBlueColor;
+    NSColor *accent = OTAccent();
     NSColor *fill = thread ? nil : NSColor.textBackgroundColor;
     if (bubble && mine) {
         BOOL dark = [_model[@"dark_mode"] boolValue];
@@ -719,6 +724,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     }
     if (item == NSNull.null) {
         NSString *empty = [_model[@"room_loaded"] boolValue] ? @"No messages yet" : @"Loading messages…";
+        if ([_model[@"recovering"] boolValue] && ![_model[@"room_loaded"] boolValue]) empty = @"Reconnect to load messages";
         label(view,empty,NSMakeRect(0,40,width,24),14,NSFontWeightMedium,NSColor.secondaryLabelColor).alignment = NSTextAlignmentCenter;
         return 84;
     }
@@ -763,7 +769,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
                      _model[thread ? @"thread_reply_target_id" : @"editing_msg_id"] ?: @0,
                      _model[@"open_thread_msg_id"] ?: @0, _model[@"dark_mode"] ?: @NO,
                      _model[@"reaction_keys"] ?: @[], _model[@"custom_emojis"] ?: @[],
-                     _model[@"custom_emoji_notice"] ?: @""];
+                     _model[@"custom_emoji_notice"] ?: @"", _model[@"recovering"] ?: @NO];
     BOOL changed = ![old.firstObject isEqual:key[0]] || ![old[1] isEqual:key[1]];
     NSArray *place = @[key[0],key[1]];
     if (changed && old) {
@@ -831,12 +837,6 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     OTTimeline *table = self.activeScroll.documentView;
     if (table.numberOfRows) [table scrollRowToVisible:table.numberOfRows-1];
     [self highlight:nil];
-}
-- (void)updateHistoryBack:(BOOL)back forward:(BOOL)forward {
-    if (_back == back && _forward == forward) return;
-    _back = back;
-    _forward = forward;
-    self.needsLayout = _refresh = YES;
 }
 - (void)highlight:(NSNumber *)mid {
     OTTimeline *table = self.activeScroll.documentView;
@@ -927,6 +927,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
             [_findBar addSubview:b];
         }
         [self addSubview:_findBar];
+        OTTransition(_findBar,8,NO);
     }
     self.needsLayout = _refresh = YES;
     [self layoutSubtreeIfNeeded];
@@ -971,12 +972,6 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     BOOL pinned = [_model[@"room_pinned"] boolValue];
     BOOL muted = [_model[@"room_muted"] boolValue];
     CGFloat left = _sidebarHidden ? 132 : OTChatMargin;
-    if (!_sidebarHidden && (_back || _forward)) {
-        OTChatSurface *nav = [self controlGroup:NSMakeRect(left,10,66,40) radius:20 interactive:YES];
-        [self button:nav frame:NSMakeRect(1,2,32,36) title:@"Back" icon:@"chevron.left" event:action(@"Back",nil,nil)].enabled = _back;
-        [self button:nav frame:NSMakeRect(33,2,32,36) title:@"Forward" icon:@"chevron.right" event:action(@"ForwardHistory",nil,nil)].enabled = _forward;
-        left += 74;
-    }
     CGFloat x = width-88;
     OTChatSurface *group = [self controlGroup:NSMakeRect(x,10,78,40) radius:20 interactive:YES];
     [self button:group frame:NSMakeRect(3,2,36,36) title:@"Find in chat" icon:@"magnifyingglass" event:action(@"Find",nil,nil)];
@@ -1014,7 +1009,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     CGFloat text = MAX([_model[@"room_title"] sizeWithAttributes:@{NSFontAttributeName:font}].width,
                        [subtitle sizeWithAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:11]}].width);
     CGFloat titleWidth = MIN(x-left-8,MIN(350,MAX(170,ceil(text)+74)));
-    OTChatSurface *title = [self controlGroup:NSMakeRect(left,8,titleWidth,44) radius:22 interactive:NO];
+    OTChatSurface *title = [self controlGroup:NSMakeRect(left,8,titleWidth,44) radius:OTActionRadius interactive:NO];
     avatar(title,channel ? @"#" : _room[@"initials"],_model[@"room_title"],5,5,34);
     label(title,_model[@"room_title"],NSMakeRect(45,4,titleWidth-56,18),14,NSFontWeightSemibold,NSColor.labelColor);
     label(title,subtitle,NSMakeRect(45,22,titleWidth-56,16),11,NSFontWeightRegular,NSColor.secondaryLabelColor);
@@ -1076,7 +1071,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
         return y-30;
     }
     if (input == _edit) {
-        label(_chrome,@"Editing message",NSMakeRect(x,y-23,w-88,18),12,NSFontWeightSemibold,NSColor.controlAccentColor);
+        label(_chrome,@"Editing message",NSMakeRect(x,y-23,w-88,18),12,NSFontWeightSemibold,OTAccent());
         [self button:_chrome frame:NSMakeRect(x+w-76,y-28,76,26) title:@"Cancel" icon:nil event:action(@"CancelEdit",nil,nil)];
         return y-30;
     }
@@ -1127,8 +1122,8 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     CGFloat trayHeight = h+18;
     CGFloat y = NSHeight(self.bounds)-trayHeight-pad;
     CGFloat bottom = NSHeight(self.bounds)-44-pad;
-    OTChatSurface *tray = [self controlGroup:NSMakeRect(left,y,w,trayHeight) radius:22 interactive:NO];
-    if (self.window.firstResponder == input) tray.stroke = NSColor.controlAccentColor;
+    OTChatSurface *tray = [self controlGroup:NSMakeRect(left,y,w,trayHeight) radius:OTActionRadius interactive:NO];
+    if (self.window.firstResponder == input) tray.stroke = OTAccent();
     scroll.frame = NSMakeRect(left+11,y+9,textWidth,h);
     if (main) {
         NSButton *emoji = [self button:tray frame:NSMakeRect(w-40,trayHeight-40,36,36)
@@ -1143,7 +1138,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
         [menu addItem:NSMenuItem.separatorItem];
         [self item:menu title:@"Schedule a message" icon:@"clock" event:action(@"ToggleSchedulePanel",nil,nil)];
         [self item:menu title:[@"Change importance · " stringByAppendingString:title] icon:@"exclamationmark.circle" event:action(@"CycleImportance",nil,nil)];
-        OTChatSurface *group = [self controlGroup:NSMakeRect(x+pad,bottom,44,44) radius:22 interactive:YES];
+        OTChatSurface *group = [self controlGroup:NSMakeRect(x+pad,bottom,44,44) radius:OTActionRadius interactive:YES];
         NSButton *attach = [self button:group frame:NSMakeRect(0,0,44,44) title:@"Attachments and options" icon:@"paperclip" event:nil];
         attach.action = @selector(showMenu:);
         attach.menu = menu;
@@ -1154,12 +1149,12 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
             y -= 24;
         }
     }
-    OTChatSurface *sendGroup = [self controlGroup:NSMakeRect(sendX,bottom,sendWidth,44) radius:22 interactive:YES];
+    OTChatSurface *sendGroup = [self controlGroup:NSMakeRect(sendX,bottom,sendWidth,44) radius:OTActionRadius interactive:YES];
     NSButton *send = [self button:sendGroup frame:NSMakeRect(0,0,sendWidth,44)
                            title:editing ? @"Save" : main ? @"Send message" : @"Send reply"
                             icon:editing ? nil : @"arrow.up.circle.fill" event:action(input.submit,nil,nil)];
-    send.enabled = [input.string stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length>0 && !input.hasMarkedText;
-    send.contentTintColor = send.enabled ? NSColor.controlAccentColor : NSColor.disabledControlTextColor;
+    send.enabled = ![_model[@"recovering"] boolValue] && [input.string stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length>0 && !input.hasMarkedText;
+    send.contentTintColor = send.enabled ? OTAccent() : NSColor.disabledControlTextColor;
     if (!editing) send.image = [send.image imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:31 weight:NSFontWeightMedium]];
     return [self contextFor:input x:x+pad y:y width:width-2*pad]-5;
 }
@@ -1194,7 +1189,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
             icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"bubble.left.and.bubble.right.fill" accessibilityDescription:@"Conversations"]];
             [_chrome addSubview:icon];
         }
-        icon.contentTintColor = NSColor.controlAccentColor;
+        icon.contentTintColor = OTAccent();
         icon.imageScaling = NSImageScaleProportionallyUpOrDown;
         icon.frame = NSMakeRect((width-48)/2,height/2-72,48,48);
         label(_chrome,@"No conversation selected",NSMakeRect(0,height/2-8,width,24),17,NSFontWeightSemibold,NSColor.labelColor).alignment = NSTextAlignmentCenter;
@@ -1217,7 +1212,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
         CGFloat x = NSMinX(frames.thread), threadWidth = NSWidth(frames.thread);
         CGFloat left = threadOnly && _sidebarHidden ? 132 : x+10;
         CGFloat w = MIN(230,width-left-62);
-        OTChatSurface *heading = [self controlGroup:NSMakeRect(left,8,w,44) radius:22 interactive:NO];
+        OTChatSurface *heading = [self controlGroup:NSMakeRect(left,8,w,44) radius:OTActionRadius interactive:NO];
         label(heading,@"Thread",NSMakeRect(16,4,w-32,18),14,NSFontWeightSemibold,NSColor.labelColor);
         label(heading,_model[@"room_title"],NSMakeRect(16,22,w-32,16),11,NSFontWeightRegular,NSColor.secondaryLabelColor);
         OTChatSurface *close = [self controlGroup:NSMakeRect(width-50,10,40,40) radius:20 interactive:YES];

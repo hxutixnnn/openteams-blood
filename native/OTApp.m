@@ -13,7 +13,8 @@ static const CGFloat OTMinimumConversation = 360;
         _control = [NSSegmentedControl segmentedControlWithLabels:labels trackingMode:NSSegmentSwitchTrackingSelectOne
                                                          target:target action:action];
         _control.segmentDistribution = NSSegmentDistributionFill;
-        _control.controlSize = NSControlSizeLarge;
+        _control.controlSize = NSControlSizeRegular;
+        _control.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
         [self addSubview:_control];
         [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(updateMaterial:)
             name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
@@ -37,7 +38,7 @@ static const CGFloat OTMinimumConversation = 360;
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
     if (@available(macOS 27.0, *)) {
         _control.role = enabled ? NSSegmentedControlRoleTabs : NSSegmentedControlRoleValueSelection;
-        ((NSGlassEffectView *)_glass).effectIsInteractive = YES;
+        ((NSGlassEffectView *)_glass).effectIsInteractive = OTMotionEnabled();
     }
 #endif
     if (!enabled) {
@@ -51,7 +52,7 @@ static const CGFloat OTMinimumConversation = 360;
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
     if (@available(macOS 26.0, *)) ((NSGlassEffectView *)_glass).cornerRadius = NSHeight(self.bounds)/2;
 #endif
-    _control.frame = NSInsetRect(self.bounds,2,0);
+    _control.frame = NSInsetRect(self.bounds,2,1);
 }
 @end
 
@@ -60,8 +61,7 @@ static const CGFloat OTMinimumConversation = 360;
 
 @implementation OTDetail
 - (void)drawRect:(NSRect)rect {
-    [NSColor.textBackgroundColor setFill];
-    NSRectFill(self.bounds);
+    OTDrawPane(self,NSColor.textBackgroundColor,0.13);
 }
 @end
 
@@ -69,18 +69,18 @@ static const CGFloat OTMinimumConversation = 360;
 @property NSWindow *window;
 @property NSSplitView *split;
 @property OTSidebar *sidebar;
-@property NSView *detail;
+@property NSView *detail, *backdrop;
 @property OTConversation *conversation;
 @property OTInspector *inspector;
 @property NSTextField *banner, *authDetail;
 @property NSStackView *welcome;
-@property NSButton *signIn;
+@property NSButton *signIn, *reconnect;
 @property NSMutableArray<NSData *> *events;
 @property NSDictionary *model;
 @property NSString *renderPath;
 @property BOOL closing, applying, shown, focusFilter;
 @property CGFloat sidebarWidth;
-@property BOOL showList, pendingNavigation, pendingFind, focusGlobal, pendingComposer;
+@property BOOL showList, pendingNavigation, pendingFind, focusGlobal, pendingComposer, returning;
 @property NSMutableArray *backStack, *forwardStack, *parentPanels;
 @end
 
@@ -130,6 +130,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
         [from removeLastObject];
         NSNumber *room = place[@"room"];
         if (![[_model[@"rooms"] valueForKey:@"id"] containsObject:room]) continue;
+        _returning = !forward;
         [to addObject:[self location:_model]];
         _showList = NO;
         [self arrange];
@@ -158,6 +159,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
                             @"tabs":@"ToggleTabsPanel", @"meetings":@"ToggleMeetingsPanel", @"manage":@"ToggleManagePanel",
                             @"schedule":@"ToggleSchedulePanel"}[_model[@"panel"]];
         if ([action isEqual:@"Back"] || [action isEqual:@"EscapeKey"] || [action isEqual:close]) {
+            _returning = YES;
             NSString *parent = _parentPanels.lastObject;
             [_parentPanels removeLastObject];
             [self route:parent number:0];
@@ -269,7 +271,11 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     NSString *action = item.representedObject;
     if ([action isEqual:@"ToggleTheme"]) return YES;
-    if ([action isEqual:@"SignIn"]) return [_model[@"signed_out"] boolValue];
+    if ([action isEqual:@"SignIn"]) {
+        BOOL reconnect = [_model[@"reconnect"] boolValue];
+        item.title = reconnect ? @"Reconnect" : @"Sign In";
+        return reconnect || [_model[@"signed_out"] boolValue];
+    }
     if ([action isEqual:@"SignOut"]) return ![_model[@"signed_out"] boolValue];
     if (!_welcome.hidden) return NO;
     if ([action isEqual:@"ToggleTabsPanel"] && [_model[@"room_channel"] boolValue]) return NO;
@@ -378,11 +384,18 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     _banner = caption(@"",12,NSFontWeightMedium);
     _banner.textColor = NSColor.secondaryLabelColor;
     _banner.selectable = YES;
-    for (NSView *v in @[_conversation,_inspector,_banner]) [_detail addSubview:v];
+    _banner.lineBreakMode = NSLineBreakByTruncatingTail;
+    _reconnect = [NSButton buttonWithTitle:@"Reconnect" target:self action:@selector(login:)];
+    _reconnect.hidden = YES;
+    for (NSView *v in @[_conversation,_inspector,_banner,_reconnect]) [_detail addSubview:v];
     [_split addSubview:_sidebar];
     [_split addSubview:_detail];
     [_split setHoldingPriority:NSLayoutPriorityDefaultHigh forSubviewAtIndex:0];
-    _window.contentView = _split;
+    _split.wantsLayer = YES;
+    NSView *root = [[NSView alloc] initWithFrame:rect];
+    _window.contentView = root;
+    _split.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [root addSubview:_split];
     NSImage *icon = NSApp.applicationIconImage;
     NSImageView *image = [NSImageView imageViewWithImage:icon];
     image.imageScaling = NSImageScaleProportionallyUpOrDown;
@@ -407,10 +420,36 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
         [_welcome.centerYAnchor constraintEqualToAnchor:_detail.centerYAnchor],[_authDetail.widthAnchor constraintLessThanOrEqualToConstant:560]]];
 }
 - (void)updateMaterials:(NSNotification *)notification {
-    BOOL glass = OTUseGlass();
+    [self useWindowGlass:OTUseGlass()];
+}
+- (void)useWindowGlass:(BOOL)glass {
+    [_backdrop removeFromSuperview];
+    _backdrop = nil;
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
-    if (@available(macOS 26.0, *)) _signIn.bezelStyle = glass ? NSBezelStyleGlass : NSBezelStylePush;
+    if (@available(macOS 26.0, *)) {
+        _signIn.bezelStyle = glass ? NSBezelStyleGlass : NSBezelStylePush;
+        if (glass) {
+            NSView *root = _window.contentView;
+            NSVisualEffectView *base = [[NSVisualEffectView alloc] initWithFrame:root.bounds];
+            base.material = NSVisualEffectMaterialSidebar;
+            base.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+            base.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+            NSGlassEffectView *surface = [[NSGlassEffectView alloc] initWithFrame:base.bounds];
+            surface.style = NSGlassEffectViewStyleClear;
+            surface.cornerRadius = 0;
+            surface.autoresizingMask = base.autoresizingMask;
+            [base addSubview:surface];
+            [root addSubview:base positioned:NSWindowBelow relativeTo:_split];
+            _backdrop = base;
+        }
+    }
 #endif
+    _window.opaque = !_backdrop;
+    _window.backgroundColor = _backdrop ? NSColor.clearColor : NSColor.windowBackgroundColor;
+    for (NSView *view in @[_sidebar,_detail,_conversation,_inspector,_banner]) {
+        if (!OTMotionEnabled()) [view.layer removeAnimationForKey:@"ot.navigation"];
+        view.needsDisplay = YES;
+    }
 }
 - (BOOL)fitsBothPanes {
     return NSWidth(_split.bounds) >= OTMinimumSidebar + _split.dividerThickness + OTMinimumConversation + OTInspectorWidth;
@@ -426,13 +465,15 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
 - (void)windowDidResize:(NSNotification *)notification { [self arrange]; }
 - (void)layoutDetail {
     CGFloat width = NSWidth(_detail.bounds), height = NSHeight(_detail.bounds);
-    CGFloat inset = _banner.hidden ? 0 : 26;
+    CGFloat inset = _banner.hidden ? 0 : (_reconnect.hidden ? 28 : 38);
     BOOL onlyPanel = self.compact && !_inspector.hidden;
     _inspector.compact = onlyPanel;
     _conversation.hidden = !_welcome.hidden || onlyPanel;
     CGFloat panel = _inspector.hidden ? 0 : OTInspectorWidth;
     CGFloat controls = _sidebar.superview ? 0 : 84;
-    _banner.frame = NSMakeRect(controls+10,height-inset,MAX(1,width-controls-20),inset);
+    CGFloat button = _reconnect.hidden ? 0 : 110;
+    _banner.frame = NSMakeRect(controls+12,height-inset+floor((inset-18)/2),MAX(1,width-controls-24-button),18);
+    _reconnect.frame = NSMakeRect(width-116,height-34,108,30);
     _conversation.sidebarHidden = !_sidebar.superview;
     if (!onlyPanel) _conversation.frame = NSMakeRect(0,0,MAX(1,width-panel),MAX(1,height-inset));
     _inspector.frame = NSMakeRect(onlyPanel ? floor((width-panel)/2) : width-panel,0,OTInspectorWidth,MAX(1,height-inset-(onlyPanel ? 32 : 0)));
@@ -440,10 +481,14 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
 - (void)arrange {
     BOOL listOnly = self.compact && _welcome.hidden && _showList && _inspector.hidden;
     BOOL rail = _welcome.hidden && !self.compact && [_model[@"sidebar_visible"] boolValue] && (_inspector.hidden || [self fitsBothPanes]);
+    BOOL wasList = _sidebar.listOnly;
+    BOOL hadSidebar = _sidebar.superview != nil;
+    _sidebar.listOnly = listOnly;
     if (listOnly) {
         if (!_sidebar.superview) [_split addSubview:_sidebar];
         [_detail removeFromSuperview];
         [_split adjustSubviews];
+        if (!wasList && _shown) OTTransition(_sidebar,-28,NO);
         return;
     }
     if (!_detail.superview) [_split addSubview:_detail];
@@ -457,6 +502,8 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     }
     [_split adjustSubviews];
     [self layoutDetail];
+    if (wasList && _shown) OTTransition(_detail,28,NO);
+    else if (rail && !hadSidebar && _shown) OTTransition(_sidebar,-16,NO);
 }
 - (void)apply:(NSDictionary *)model {
     if ([model[@"editor_update"] boolValue]) {
@@ -478,6 +525,11 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
         [_conversation apply:next];
         return;
     }
+    NSDictionary *previous = _model;
+    BOOL wasWelcome = !_welcome.hidden;
+    BOOL userChat = _pendingNavigation || _returning;
+    BOOL returning = _returning;
+    _returning = NO;
     NSString *previousPanel = _model[@"panel"] ?: @"";
     NSString *newPanel = model[@"panel"] ?: @"";
     if (![previousPanel isEqual:newPanel]) {
@@ -501,10 +553,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     }
     if (![model[@"panel"] length] || ![model[@"status_banner"] ?: @"" isEqual:_model[@"status_banner"] ?: @""])
         _pendingNavigation = NO;
-    if ([_model isEqual:model]) {
-        [_conversation updateHistoryBack:_backStack.count>0 forward:_forwardStack.count>0];
-        return;
-    }
+    if ([_model isEqual:model]) return;
     _applying = YES;
     BOOL signedOut = [model[@"signed_out"] boolValue];
     if (signedOut && _model && ![_model[@"signed_out"] boolValue]) {
@@ -520,20 +569,41 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     BOOL welcome = signedOut || (![model[@"live"] boolValue] && ![model[@"rooms"] count]);
     _window.appearance = [NSAppearance appearanceNamed:[model[@"dark_mode"] boolValue] ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
     _welcome.hidden = !welcome;
-    _signIn.enabled = signedOut;
-    _signIn.hidden = !signedOut;
+    BOOL reconnect = [model[@"reconnect"] boolValue];
+    _reconnect.hidden = !reconnect || welcome;
+    _signIn.title = reconnect ? @"Reconnect" : @"Sign in with Microsoft";
+    _signIn.enabled = signedOut || reconnect;
+    _signIn.hidden = !_signIn.enabled;
     _authDetail.stringValue = [model[@"status_detail"] length] ? model[@"status_detail"] : @"Connect your Microsoft Teams account.";
     _authDetail.toolTip = _authDetail.stringValue;
     _banner.stringValue = model[@"status_banner"];
     _banner.toolTip = _banner.stringValue;
-    _banner.hidden = !_banner.stringValue.length;
+    _banner.hidden = welcome || !_banner.stringValue.length;
     _conversation.hidden = welcome;
     _inspector.hidden = welcome || ![model[@"panel"] length];
     [self arrange];
     [_sidebar apply:model];
     [_conversation apply:model];
     [_inspector apply:model];
-    [_conversation updateHistoryBack:_backStack.count>0 forward:_forwardStack.count>0];
+    if (previous) {
+        BOOL newChat = [previous[@"room_id"] unsignedLongLongValue] != [model[@"room_id"] unsignedLongLongValue];
+        BOOL thread = [model[@"open_thread_msg_id"] unsignedLongLongValue] != [previous[@"open_thread_msg_id"] unsignedLongLongValue];
+        if (welcome != wasWelcome) {
+            OTTransition(welcome ? _welcome : _conversation,12,NO);
+        } else if (![previousPanel isEqual:newPanel]) {
+            if (newPanel.length) OTTransition(_inspector,returning ? -24 : 24,NO);
+            else if (!_sidebar.listOnly) OTTransition(_conversation,-14,NO);
+        } else if (newChat && userChat) {
+            OTTransition(_conversation,returning ? -14 : 14,NO);
+        } else if (thread && !newChat) {
+            OTTransition(_conversation,[model[@"open_thread_msg_id"] unsignedLongLongValue] ? 20 : -16,NO);
+        } else if ([newPanel isEqual:@"search"] && [previous[@"search_tab"] integerValue] != [model[@"search_tab"] integerValue]) {
+            OTTransition(_inspector,8,NO);
+        } else if ([model[@"editing_msg_id"] unsignedLongLongValue] != [previous[@"editing_msg_id"] unsignedLongLongValue]) {
+            OTTransition(_conversation,0,NO);
+        }
+        if (!_banner.hidden && ![model[@"status_banner"] isEqual:previous[@"status_banner"]]) OTTransition(_banner,0,NO);
+    }
     if (_focusGlobal && [model[@"panel"] isEqual:@"search"]) { [_inspector focusField]; _focusGlobal = NO; }
     if (_pendingComposer && _inspector.hidden) { [_conversation focusComposer]; _pendingComposer = NO; }
     if (_pendingFind && _inspector.hidden) { [_conversation showFind]; _pendingFind = NO; }

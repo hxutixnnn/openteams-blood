@@ -23,6 +23,7 @@ pub extern service MacNative {
     fn http_async_take(slot: i32, @ptr mut out_buf: [u8], out_cap: u64) -> i64 = "ot_http_async_take"
     fn http_async_location(slot: i32, @ptr mut out_buf: [u8], out_cap: u64) -> i64 = "ot_http_async_location"
     fn renew_start(token_base_url: std.ffi.CStr, tenant_id: std.ffi.CStr, client_id: std.ffi.CStr, refresh_token: std.ffi.CStr, include_messaging: i32) -> i32 = "ot_renew_start"
+    fn renew_cancel() = "ot_renew_cancel"
     fn renew_poll(@ptr mut out_buf: [u8], out_cap: u64) -> i64 = "ot_renew_poll"
     fn renew_last_error(@ptr mut out_buf: [u8], out_cap: u64) -> i64 = "ot_renew_last_error"
     fn silent_web_start() -> i32 = "ot_silent_web_start"
@@ -85,6 +86,7 @@ pub enum AuthTier {
     ProactiveRenew
     SilentWebAuth
     VisibleSignIn
+    Offline
     SignedOut
 }
 
@@ -94,6 +96,7 @@ pub fn tier_name(tier: AuthTier) -> str {
         .ProactiveRenew => "ProactiveRenew"
         .SilentWebAuth => "SilentWebAuth"
         .VisibleSignIn => "VisibleSignIn"
+        .Offline => "Offline"
         .SignedOut => "SignedOut"
     }
 }
@@ -104,6 +107,7 @@ pub fn tier_badge_label(tier: AuthTier) -> str {
         .ProactiveRenew => "Renewing token"
         .SilentWebAuth => "Silent re-auth"
         .VisibleSignIn => "Sign-in open"
+        .Offline => "Offline"
         .SignedOut => "Signed out"
     }
 }
@@ -488,6 +492,7 @@ priv fn read_renew_error() -> str needs { MacNative } {
 
 pub struct AuthController {
     pub tier: AuthTier = .SignedOut
+    pub account_changed: bool = false
     pub live_mode: bool = false
     pub session: Option<TeamsSession> = .None
     pub account_label: str = "Not signed in"
@@ -511,6 +516,39 @@ fn display_label_for(s: TeamsSession) -> str {
     } else {
         "Microsoft Teams account"
     }
+}
+
+pub fn AuthController.recovering(c: AuthController) -> bool {
+    c.tier != .Live && c.tier != .SignedOut && c.session.is_some()
+}
+
+fn changed_account(previous: Option<TeamsSession>, next: TeamsSession) -> bool {
+    let .Some(old) = previous else { return false }
+    old.account_id.is_empty() || old.tenant_id.is_empty() ||
+    old.account_id != next.account_id || old.tenant_id != next.tenant_id
+}
+
+fn signin_interrupted(mut c: AuthController) {
+    if c.session is .Some(last) {
+        if !last.account_id.is_empty() && !last.tenant_id.is_empty() {
+            c.tier = .Offline
+            c.account_label = display_label_for(last)
+            c.status_detail = "Offline · Reconnect to Microsoft Teams"
+            return
+        }
+    }
+    c.session = .None
+    c.tier = .SignedOut
+    c.account_label = "Not signed in"
+    c.status_detail = "Sign-in closed or timed out"
+}
+
+pub fn AuthController.open_signin(mut c: AuthController) -> u64 needs { MacNative } {
+    let _ = MacNative.visible_signin_start()
+    c.tier = .VisibleSignIn
+    c.account_label = "Sign-in window open"
+    c.status_detail = "Complete Microsoft login"
+    1000u64
 }
 
 pub fn AuthController.begin_live(mut c: AuthController) -> u64 needs { MacNative } {
@@ -566,17 +604,12 @@ pub fn AuthController.begin_live(mut c: AuthController) -> u64 needs { MacNative
             c.status_detail = "Checking Teams web session"
             1000u64
         }
-        _ => {
-            let _ = MacNative.visible_signin_start()
-            c.tier = .VisibleSignIn
-            c.account_label = "Sign-in window open"
-            c.status_detail = "Complete Microsoft login"
-            1000u64
-        }
+        _ => c.open_signin()
     }
 }
 
 fn adopt_live_session(mut c: AuthController, move s: TeamsSession, now: i64, detail: str) needs { MacNative } {
+    c.account_changed = changed_account(c.session, s)
     let saved = keychain_save(s)
     c.account_label = display_label_for(s)
     c.status_detail = if saved { detail.clone() } else { "Active (Keychain save failed)" }
@@ -629,11 +662,7 @@ pub fn AuthController.tick(mut c: AuthController) -> u64 needs { MacNative } {
                     }
                 }
             }
-            let _ = MacNative.visible_signin_start()
-            c.tier = .VisibleSignIn
-            c.account_label = "Sign-in window open"
-            c.status_detail = "Complete Microsoft login"
-            1000u64
+            c.open_signin()
         }
         .VisibleSignIn => {
             let buf = zero_buf(IO_BUF_CAP)
@@ -647,9 +676,7 @@ pub fn AuthController.tick(mut c: AuthController) -> u64 needs { MacNative } {
                     }
                 }
             }
-            c.tier = .SignedOut
-            c.account_label = "Not signed in"
-            c.status_detail = "Sign-in closed or timed out"
+            signin_interrupted(mut c)
             0u64
         }
         .Live => {
@@ -668,9 +695,8 @@ pub fn AuthController.tick(mut c: AuthController) -> u64 needs { MacNative } {
 }
 
 pub fn AuthController.trigger_refresh(mut c: AuthController) -> u64 needs { MacNative } {
-    if !c.live_mode {
-        return c.begin_live()
-    }
+    if c.tier == .Offline { return c.open_signin() }
+    if c.tier != .Live { return 0u64 }
     if c.session is .Some(s) {
         if !s.refresh_token.is_empty() && !s.tenant_id.is_empty() {
             let inc_msg = 1i32
@@ -699,6 +725,7 @@ pub fn AuthController.trigger_refresh(mut c: AuthController) -> u64 needs { MacN
 }
 
 pub fn AuthController.sign_out(mut c: AuthController) needs { MacNative } {
+    MacNative.renew_cancel()
     MacNative.silent_web_stop()
     MacNative.visible_signin_stop()
     if c.live_mode {
@@ -1108,4 +1135,25 @@ test "Graph scope metadata limits only the current grant and survives restore" {
     assert saved.custom_emoji_excluded
     let restored = apply_renew_json(saved, "{\"csaToken\":\"test\",\"graphToken\":\"new\",\"graphScope\":\"TeamworkCustomEmoji.Read\"}") ?? saved
     assert !restored.custom_emoji_excluded
+}
+
+test "interrupted login retains only a known workspace and separates tenants" {
+    let c = AuthController { tier: .VisibleSignIn, live_mode: true }
+    signin_interrupted(mut c)
+    assert c.tier == .SignedOut && !c.recovering()
+    let session = TeamsSession { account_id: "one", tenant_id: "org", display_name: "Demo" }
+    c.session = .Some(session.clone())
+    c.tier = .VisibleSignIn
+    signin_interrupted(mut c)
+    assert c.tier == .Offline && c.recovering() && c.account_label == "Demo"
+    assert !changed_account(c.session, session)
+    session.account_id = "two"
+    assert changed_account(c.session, session)
+    session.account_id = "one"
+    session.tenant_id = "other"
+    assert changed_account(c.session, session)
+    session.tenant_id = ""
+    c.session = .Some(move session)
+    signin_interrupted(mut c)
+    assert c.tier == .SignedOut && c.session.is_none()
 }

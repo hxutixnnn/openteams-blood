@@ -125,6 +125,7 @@ struct ReplyDraft {
 }
 
 struct State {
+    reset_desktop: bool = false
     reply_drafts: Vec<ReplyDraft> = Vec.new<ReplyDraft>()
     jump_ref: str = ""
     jump_id: u64 = 0
@@ -714,7 +715,7 @@ fn hydrate_cache(mut s: State, sess: auth.TeamsSession) needs { auth.MacNative, 
 }
 
 fn persist_cache(s: State) needs { auth.MacNative, std.sys.Env, std.sys.Fs } {
-    if s.auth_ctrl.tier != .Live { return }
+    if s.auth_ctrl.tier != .Live && !s.auth_ctrl.recovering() { return }
     let .Some(sess) = s.auth_ctrl.session else { return }
     let .Some(rc) = cache.for_session(sess.account_id, sess.tenant_id) else { return }
     let rooms_snap = Vec.with_capacity<cache.CachedRoom>(s.rooms.len())
@@ -1035,6 +1036,7 @@ fn select_room(mut s: State, ix: u64, move cmds: Timers) -> Timers needs { auth.
         }
         restore_room(mut s, ix)
         let was_unread = s.rooms[ix].unread > 0
+        if s.auth_ctrl.recovering() { return move cmds }
         s.rooms[ix].unread = 0
         sync_dock_badge(s)
         persist_cache(s)
@@ -1100,7 +1102,51 @@ fn clear_session_state(mut s: State) needs { auth.MacNative } {
     sync_dock_badge(s)
 }
 
+fn local_during_recovery(msg: Msg) -> bool {
+    msg is .SignIn || msg is .SignOut || msg is .RefreshSession || msg is .AuthTick ||
+    msg is .ToggleSidebar || msg is .ToggleTheme || msg is .ToggleSection(_) ||
+    msg is .SelectRoom(_) || msg is .SearchChange(_) || msg is .SetFilter(_) ||
+    msg is .ShowConversation || msg is .ToggleInfoPanel || msg is .ToggleStatusPanel ||
+    msg is .OpenThread(_) || msg is .CloseThread || msg is .SetThreadReplyTarget(_) ||
+    msg is .ComposerChange(_) || msg is .EditFieldChange(_) || msg is .ThreadComposerChange(_) ||
+    msg is .CopyText(_) || msg is .CopyMsgLink(_) || msg is .EscapeKey || msg is .CancelEdit
+}
+
+fn reset_workspace(mut s: State) {
+    let fresh = empty_state()
+    fresh.dark_mode = s.dark_mode
+    fresh.sidebar_visible = s.sidebar_visible
+    fresh.auth_ctrl = std.mem.replace(mut s.auth_ctrl, auth.AuthController.signed_out())
+    fresh.auth_ctrl.account_changed = false
+    fresh.reset_desktop = true
+    s = move fresh
+}
+
+fn resume_sync(mut s: State, move cmds: Timers) -> Timers {
+    s.sync = teams.TeamsSync {}
+    s.live_chats_requested = false
+    if s.chan_sync.needs_reauth { s.live_channels_requested = false }
+    s.presence_last_fetch_secs = 0
+    cmds = schedule_sync(move cmds, 150u64)
+    if s.outbox.has_pending() { cmds = schedule_write(move cmds, 150u64) }
+    move cmds
+}
+
 fn on(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth.MacNative, std.sys.Env, std.sys.Fs } {
+    if s.auth_ctrl.recovering() && !local_during_recovery(msg) { return move cmds }
+    let was_live = s.auth_ctrl.tier == .Live
+    cmds = handle(mut s, move msg, move cmds)
+    cmds.auth_only = s.auth_ctrl.recovering()
+    if was_live && cmds.auth_only {
+        s.rt.stop()
+        s.live_rt_started = false
+        s.rt_connected = false
+        s.needs_render = true
+    }
+    move cmds
+}
+
+fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth.MacNative, std.sys.Env, std.sys.Fs } {
     s.now_ms = auth.MacNative.now_unix_ms()
     match msg {
         .ToggleSidebar => {
@@ -3089,13 +3135,13 @@ fn on(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth.Mac
             }
         }
         .SignIn => {
-            s.live_chats_requested = false
-            s.live_channels_requested = false
-            s.live_rt_started = false
-            s.rt_connected = false
-            s.presence_last_fetch_secs = 0
-            s.cache_hydrated = false
+            if s.auth_ctrl.tier == .Offline {
+                let ms = s.auth_ctrl.open_signin()
+                return schedule_tick(move cmds, ms)
+            }
+            if s.auth_ctrl.tier != .SignedOut { return move cmds }
             let ms = s.auth_ctrl.begin_live()
+            if s.auth_ctrl.session is .Some(sess) { hydrate_cache(mut s, sess) }
             cmds = schedule_tick(move cmds, ms)
             return maybe_start_live_sync(mut s, move cmds)
         }
@@ -3103,17 +3149,31 @@ fn on(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth.Mac
             s.rt.stop()
             s.auth_ctrl.sign_out()
             clear_session_state(mut s)
+            return Timers { now: cmds.now }
         }
         .RefreshSession => {
             let ms = s.auth_ctrl.trigger_refresh()
             return schedule_tick(move cmds, ms)
         }
         .AuthTick => {
+            let recovering = s.auth_ctrl.recovering()
             let ms = s.auth_ctrl.tick()
             if s.auth_ctrl.tier == .SignedOut {
                 s.rt.stop()
                 clear_session_state(mut s)
                 return Timers { now: cmds.now }
+            }
+            if s.auth_ctrl.account_changed {
+                reset_workspace(mut s)
+                sync_dock_badge(s)
+                cmds = Timers { now: cmds.now }
+            } else if recovering && s.auth_ctrl.tier == .Live {
+                cmds = resume_sync(mut s, move cmds)
+                if s.selected_room < s.rooms.len() && s.rooms[s.selected_room].team_id.is_empty() {
+                    if s.auth_ctrl.session is .Some(sess) {
+                        let _ = s.sync.start_fetch_messages(sess, s.rooms[s.selected_room].remote_id)
+                    }
+                }
             }
             cmds = schedule_tick(move cmds, ms)
             return maybe_start_live_sync(mut s, move cmds)
@@ -3370,6 +3430,9 @@ pub fn main() -> u8 {
         if args.len() >= 2 && args[0] == "--e2e-schedule" {
             return schedule.run_e2e_schedule(args[1])
         }
+        if args.len() >= 2 && args[0] == "--e2e-recovery" {
+            return check_recovery(args[1])
+        }
         if args.len() >= 2 && args[0] == "--e2e-cache" {
             return cache.run_e2e_cache(args[1])
         }
@@ -3435,4 +3498,58 @@ test "catalog denial waits for a new grant and repeated 401 cannot loop refresh"
     s.custom_emoji_sync.needs_reauth = true
     assert finish_emoji(mut s, .Catalog)
     assert !finish_emoji(mut s, .Catalog)
+}
+
+test "recovery permits local navigation and drafts but no offline mutations" {
+    assert local_during_recovery(.AuthTick) && local_during_recovery(.SignOut)
+    assert local_during_recovery(.SelectRoom(1)) && local_during_recovery(.ComposerChange("draft"))
+    assert !local_during_recovery(.SendMessage) && !local_during_recovery(.SendThreadReply)
+    assert !local_during_recovery(.React(1, "like")) && !local_during_recovery(.DeleteMsg(1))
+    assert !local_during_recovery(.MarkRead(1)) && !local_during_recovery(.WriteTick)
+}
+
+test "changing workspace drops previous drafts and panel state before the new sync" {
+    let s = empty_state()
+    s.auth_ctrl.tier = .Live
+    s.auth_ctrl.account_label = "New account"
+    s.composer.set("old chat")
+    s.thread_composer.set("old reply")
+    s.search.set("old query")
+    s.info_panel_open = true
+    s.live_chats_requested = true
+    reset_workspace(mut s)
+    assert s.auth_ctrl.tier == .Live && s.auth_ctrl.account_label == "New account"
+    assert s.reset_desktop && !s.live_chats_requested && !s.info_panel_open
+    assert s.composer.value.is_empty() && s.thread_composer.value.is_empty() && s.search.value.is_empty()
+}
+
+fn check_recovery(root: str) -> u8 needs { auth.MacNative, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if root.is_empty() || (std.sys.Env.var("OPENTEAMS_BLOOD_CACHE_DIR") ?? "") != root { return 1u8 }
+    let session = auth.TeamsSession { account_id: auth.new_uuid(), tenant_id: "test-tenant" }
+    let s = empty_state()
+    s.auth_ctrl = auth.AuthController { tier: .VisibleSignIn, session: .Some(session.clone()), live_mode: true }
+    s.rooms.push(teams.Room {
+        id: 1, remote_id: "test", title: "Demo", initials: "D", topic: "", kind: .Direct, avatar_rgb: 0
+        unread: 2, messages: Vec.new<teams.Message>(), preview: "Last message"
+    })
+    s.live_chats_requested = true
+    s.thread_composer.set("unsent reply")
+    let timers = Timers {}
+    timers.after(1, .SyncTick)
+    timers = on(mut s, .AuthTick, move timers)
+    if s.auth_ctrl.tier != .Offline || s.rooms.len() != 1 || timers.wait_ms() != std.u64.MAX { return 2u8 }
+    timers = on(mut s, .ComposerChange("offline draft"), move timers)
+    timers = on(mut s, .SendMessage, move timers)
+    timers = on(mut s, .MarkRead(1), move timers)
+    if s.rooms[0].unread != 2 || s.composer.value != "offline draft" || s.outbox.has_pending() { return 3u8 }
+    let next = empty_state()
+    next.auth_ctrl = auth.AuthController { tier: .ProactiveRenew, session: .Some(session.clone()) }
+    hydrate_cache(mut next, session)
+    if next.rooms.len() != 1 || next.rooms[0].preview != "Last message" || next.composer.value != "offline draft" { return 4u8 }
+    s.auth_ctrl.tier = .Live
+    timers = resume_sync(mut s, Timers {})
+    if timers.wait_ms() != 150 || s.live_chats_requested || s.thread_composer.value != "unsent reply" { return 5u8 }
+    if s.composer.value != "offline draft" || s.rooms.len() != 1 { return 6u8 }
+    auth.write_line("recovery ok")
+    0u8
 }

@@ -67,6 +67,7 @@ static void checkConversationTitle(OTApp *app) {
 
 static void checkSegments(OTApp *app, NSMutableDictionary *state, OTSegmentBar *bar, NSString *key, NSString *action, NSInteger count) {
     NSSegmentedControl *tabs = bar.control;
+    assert(NSHeight(bar.frame) == OTFilterHeight && tabs.controlSize == NSControlSizeRegular);
     assert(tabs.segmentCount == count && tabs.trackingMode == NSSegmentSwitchTrackingSelectOne);
     assert(NSContainsRect(bar.bounds, tabs.frame) && !NSIsEmptyRect(tabs.visibleRect));
     for (NSInteger i=0; i<count; i++) {
@@ -111,21 +112,50 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
     checkSegments(app,state,control(app.sidebar,OTSegmentBar.class,nil),@"filter_tab",@"SetFilter",4);
     checkSegments(app,state,control(app.inspector,OTSegmentBar.class,nil),@"search_tab",@"SetSearchTab",3);
     puts("PASS all seven segment actions and selection after refresh");
-    NSSegmentedControl *nav = control(app.sidebar,NSSegmentedControl.class,@"Navigation");
-    assert(nav && nav.selectedSegment==1);
+    NSButton *chats = control(app.sidebar,NSButton.class,@"Chats");
+    assert(chats && chats.isAccessibilitySelected && NSHeight(chats.superview.frame)==OTTabHeight);
+    NSView *nav = chats.superview;
+    NSTableView *list = control(app.sidebar,NSTableView.class,@"Conversations");
+    assert(list && list.enclosingScrollView.contentInsets.bottom >= NSHeight(nav.frame)+OTTabInset);
+    assert(NSIntersectsRect(list.enclosingScrollView.frame,nav.frame));
+    NSSize originalSize = app.window.contentView.frame.size;
+    [app.window setContentSize:NSMakeSize(originalSize.width,550)];
+    [app.split layoutSubtreeIfNeeded];
+    [list scrollRowToVisible:list.numberOfRows-1];
+    NSRect last = [list convertRect:[list rectOfRow:list.numberOfRows-1] toView:app.sidebar];
+    assert(NSMaxY(last)<=NSMinY(nav.frame));
+    [list scrollRowToVisible:0];
+    [app.window setContentSize:originalSize];
+    [app.split layoutSubtreeIfNeeded];
+    assert((app.backdrop!=nil)==OTUseGlass());
+    [app useWindowGlass:NO];
+    assert(!app.backdrop && app.window.opaque);
+    [app useWindowGlass:OTUseGlass()];
+    if (OTUseGlass()) {
+        assert(!app.window.opaque && NSEqualRects(app.backdrop.frame,app.window.contentView.bounds));
+        assert(control(app.backdrop,NSClassFromString(@"NSGlassEffectView"),nil));
+    }
+    NSArray *names = @[@"People",@"Chats",@"Account"];
     NSArray *events = @[@"TogglePeoplePanel",@"ShowConversation",@"ToggleStatusPanel"];
     NSArray *destinations = @[@"people",@"",@"status"];
     for (NSNumber *destination in @[@0,@1,@2,@1]) {
         NSInteger index = destination.integerValue;
         [app.events removeAllObjects];
-        nav.selectedSegment = index;
-        [NSApp sendAction:nav.action to:nav.target from:nav];
+        NSButton *tab = control(nav,NSButton.class,names[index]);
+        assert(tab.image && [tab.title isEqual:names[index]] && NSHeight(tab.frame)>=44);
+        [NSApp sendAction:tab.action to:tab.target from:tab];
         NSDictionary *event = [NSJSONSerialization JSONObjectWithData:app.events.lastObject options:0 error:nil];
         assert([event[@"action"] isEqual:events[index]]);
         state[@"panel"] = destinations[index];
         present(app,state);
-        assert(nav.selectedSegment==index && [nav imageForSegment:index]);
+        assert(tab.isAccessibilitySelected);
+        if (OTMotionEnabled()) assert([(index==1 ? (NSView *)app.conversation : (NSView *)app.inspector).layer animationForKey:@"ot.navigation"]);
     }
+    OTApplyMotion(app.conversation,10,NO,NO);
+    assert(![app.conversation.layer animationForKey:@"ot.navigation"]);
+    state[@"composer"] = @"Typing";
+    present(app,state);
+    assert(![app.conversation.layer animationForKey:@"ot.navigation"]);
     NSButton *compose = control(app.sidebar,NSButton.class,@"New Chat");
     [compose performClick:nil];
     NSDictionary *newChat = [NSJSONSerialization JSONObjectWithData:app.events.lastObject options:0 error:nil];
@@ -138,7 +168,7 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
     NSTextView *editor = (NSTextView *)search.currentEditor;
     editor.selectedRange = NSMakeRange(1,3);
     for (OTSegmentBar *bar in @[control(app.sidebar,OTSegmentBar.class,nil),
-                                control(app.inspector,OTSegmentBar.class,nil),nav.superview]) {
+                                control(app.inspector,OTSegmentBar.class,nil)]) {
         assert(bar);
         [bar useGlass:NO];
         [app.split layoutSubtreeIfNeeded];
@@ -149,7 +179,7 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
             Class glass = NSClassFromString(@"NSGlassEffectView");
             assert([bar.subviews.firstObject isKindOfClass:glass]);
         }
-        assert(bar.control.selectedSegment==(bar.control==nav || bar.control.segmentCount==3 ? 1 : 0));
+        assert(bar.control.selectedSegment==(bar.control.segmentCount==3 ? 1 : 0));
         assert(editor && editor==search.currentEditor && NSEqualRanges(editor.selectedRange,NSMakeRange(1,3)));
         assert([search.stringValue isEqual:@"review"]);
     }
@@ -241,6 +271,7 @@ static void checkRoutes(OTApp *app, NSMutableDictionary *state) {
     state[@"room_id"] = @4;
     state[@"selected_room"] = @3;
     present(app,state);
+    assert(!control(app.conversation,NSButton.class,@"Back") && !control(app.conversation,NSButton.class,@"Forward"));
     [app enqueue:@"Back" number:0 value:nil extra:nil];
     assert([lastEvent(app)[@"number"] isEqual:@1]);
     state[@"room_id"] = @1;
@@ -304,6 +335,47 @@ static void checkRoutes(OTApp *app, NSMutableDictionary *state) {
     puts("PASS single pane, nested Back, Find, global search, results and wide layout");
 }
 
+static void checkRecovery(OTApp *app, NSMutableDictionary *state) {
+    state[@"panel"] = @"";
+    state[@"live"] = @NO;
+    state[@"recovering"] = @YES;
+    state[@"status_banner"] = @"Complete Microsoft login";
+    present(app,state);
+    assert(app.welcome.hidden && !app.conversation.hidden && app.reconnect.hidden);
+    NSButton *send = control(app.conversation,NSButton.class,@"Send message");
+    assert(send && !send.enabled);
+    state[@"reconnect"] = @YES;
+    state[@"status_banner"] = @"Offline · Saved chats";
+    present(app,state);
+    assert(!app.reconnect.hidden && app.reconnect.enabled && !app.banner.hidden);
+    assert(NSMaxX(app.banner.frame) <= NSMinX(app.reconnect.frame));
+    [app.reconnect performClick:nil];
+    assert([lastEvent(app)[@"action"] isEqual:@"SignIn"]);
+    [app.window setContentSize:NSMakeSize(470,650)];
+    app.showList = YES;
+    [app arrange];
+    [app.split layoutSubtreeIfNeeded];
+    NSButton *retry = control(app.sidebar,NSButton.class,@"Reconnect");
+    assert(retry && retry.enabled && !app.detail.superview);
+    [retry performClick:nil];
+    assert([lastEvent(app)[@"action"] isEqual:@"SignIn"]);
+    app.showList = NO;
+    [app arrange];
+    state[@"live"] = @YES;
+    state[@"recovering"] = @NO;
+    state[@"reconnect"] = @NO;
+    state[@"status_banner"] = @"";
+    present(app,state);
+    assert(app.reconnect.hidden && app.banner.hidden);
+    assert([(NSButton *)control(app.conversation,NSButton.class,@"Send message") isEnabled]);
+    present(app,@{@"reconnect":@YES,@"recovering":@YES,@"search":@"",@"status_banner":@"Offline"});
+    assert(!app.welcome.hidden && app.signIn.enabled && [app.signIn.title isEqual:@"Reconnect"]);
+    present(app,@{@"signed_out":@YES,@"search":@"",@"status_banner":@""});
+    assert(!app.welcome.hidden && [app.signIn.title isEqual:@"Sign in with Microsoft"]);
+    assert(!app.events.count && !app.backStack.count && !app.forwardStack.count);
+    puts("PASS automatic login, reconnect with and without rooms, compact retry, paused send and sign-out");
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -314,6 +386,7 @@ int main(void) {
         [NSApp finishLaunching];
         checkNavigation(app,sample());
         checkRoutes(app,sample());
+        checkRecovery(app,sample());
         return 0;
     }
 }

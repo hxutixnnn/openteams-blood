@@ -200,6 +200,8 @@ struct DesktopView {
     account_label: str
     status_detail: str
     status_banner: str
+    recovering: bool
+    reconnect: bool
     signed_out: bool
     live: bool
     own_availability: str
@@ -318,7 +320,11 @@ fn view_json(s: State) -> str {
         collapsed_channels: s.collapsed_channels
         account_label: s.auth_ctrl.account_label.clone()
         status_detail: s.auth_ctrl.status_detail.clone()
-        status_banner: s.status_banner.clone()
+        recovering: s.auth_ctrl.recovering()
+        reconnect: s.auth_ctrl.tier == .Offline
+        status_banner: if s.auth_ctrl.tier == .Offline { "Offline · Saved chats" }
+            else if s.auth_ctrl.recovering() { s.auth_ctrl.status_detail.clone() }
+            else { s.status_banner.clone() }
         signed_out: s.auth_ctrl.tier == .SignedOut && s.rooms.is_empty()
         live: s.auth_ctrl.tier == .Live
         own_availability: s.own_availability.clone()

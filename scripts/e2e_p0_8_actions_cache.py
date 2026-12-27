@@ -134,6 +134,7 @@ def main():
                 thread.join()
         run("cache", root, root)
         assert not list(Path(root).iterdir())
+        run("recovery", root, root)
     print("PASS actions schedule cache")
 
 

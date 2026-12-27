@@ -71,7 +71,7 @@ static const CGFloat OTBodyWidth = 292;
     edge.autoresizingMask = NSViewHeightSizable;
     [self addSubview:edge];
     _heading = [NSTextField labelWithString:@""];
-    _heading.font = [NSFont systemFontOfSize:16 weight:NSFontWeightSemibold];
+    _heading.font = [NSFont systemFontOfSize:OTTitleSize weight:NSFontWeightSemibold];
     _heading.frame = NSMakeRect(50,18,240,22);
     _heading.alignment = NSTextAlignmentCenter;
     [self addSubview:_heading];
@@ -319,8 +319,8 @@ static const CGFloat OTBodyWidth = 292;
         [_body addSubview:_tabs];
     }
     _tabs.control.selectedSegment = (mode+1)%3;
-    _tabs.frame = NSMakeRect(OTInset, _y, OTBodyWidth, 32);
-    _y = NSMaxY(_tabs.frame) + 12;
+    _tabs.frame = NSMakeRect(OTInset, _y, OTBodyWidth, OTFilterHeight);
+    _y = NSMaxY(_tabs.frame) + 10;
     if (mode == 2) {
         [self field:@"Search chats" key:@"server_search" event:@"ServerSearchChange" submit:@"SelectRoom" title:nil];
         NSString *query = [_state[@"server_search"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -404,7 +404,8 @@ static const CGFloat OTBodyWidth = 292;
 - (void)status {
     [self title:_state[@"account_label"]];
     [self detail:_state[@"status_detail"]];
-    OTInspectorButton *sync = [self button:@"Sync" event:@"RefreshSession"];
+    OTInspectorButton *sync = [self button:[_state[@"reconnect"] boolValue] ? @"Reconnect" : @"Sync" event:@"RefreshSession"];
+    sync.enabled = ![_state[@"recovering"] boolValue] || [_state[@"reconnect"] boolValue];
     if ([_state[@"signed_out"] boolValue]) {
         [self buttons:@[[self button:@"Sign in" event:@"SignIn"], sync]];
     } else {
