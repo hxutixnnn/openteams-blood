@@ -660,6 +660,51 @@ static void checkCompactStatus(OTApp *app) {
     puts("PASS compact status stays between results and navigation and follows the visible pane");
 }
 
+static void checkSearchRefresh(OTApp *app) {
+    [app.window setContentSize:NSMakeSize(390,520)];
+    NSMutableDictionary *state = sample();
+    state[@"search_complete"] = @NO;
+    state[@"search_tab"] = @1;
+    present(app,state);
+    NSView *page = app.sidebar.page;
+    NSSearchField *field = control(page,NSSearchField.class,@"Search people");
+    Class action = NSClassFromString(@"OTInspectorButton");
+    NSButton *button = control(page,action,@"Search");
+    assert(button && field && [app.window makeFirstResponder:field]);
+    NSText *editor = field.currentEditor;
+    NSRect bounds = button.frame;
+    NSScrollView *results = control(page,NSScrollView.class,nil);
+    for (NSNumber *pending in @[@YES,@NO,@YES,@NO]) {
+        state[@"loading"] = pending;
+        state[@"lookup_notice"] = pending.boolValue ? @"" : @"Search failed. Try again shortly.";
+        present(app,state);
+        assert(editor && editor==field.currentEditor);
+        assert(button==control(page,action,@"Search") && NSEqualRects(button.frame,bounds));
+        NSTextField *hint = nil, *loading = nil;
+        for (NSView *row in results.documentView.subviews) {
+            if (row.hidden || ![row isKindOfClass:NSTextField.class]) continue;
+            NSTextField *label = (NSTextField *)row;
+            if ([label.stringValue containsString:@"Find someone"]) hint = label;
+            if ([label.stringValue isEqual:@"Loading…"]) loading = label;
+        }
+        assert(hint && (loading != nil)==pending.boolValue);
+        assert(!loading || NSMaxY(hint.frame)<NSMinY(loading.frame));
+        NSPoint center = NSMakePoint(NSMidX(bounds),NSMidY(bounds));
+        NSPoint target = [button.superview convertPoint:center toView:page.superview];
+        assert([[page hitTest:target] isDescendantOf:button]);
+    }
+    state[@"search_tab"] = @2;
+    state[@"lookup_notice"] = @"";
+    present(app,state);
+    assert(!control(page,action,@"Search") && NSMaxX(field.frame)>NSMinX(bounds));
+    state[@"search_tab"] = @0;
+    present(app,state);
+    assert(button==control(page,action,@"Search") && NSMaxX(field.frame)<NSMinX(bounds));
+    [button performClick:nil];
+    assert([lastEvent(app)[@"action"] isEqual:@"RunServerSearch"]);
+    puts("PASS Search stays mounted and clickable during retries and leaves the full field for local chats");
+}
+
 static void checkThreadJumps(OTApp *app) {
     [app.window setContentSize:NSMakeSize(1260,760)];
     NSMutableDictionary *state = sample();
@@ -1001,6 +1046,7 @@ int main(void) {
         checkSearchAfterFailedLookup(app);
         checkPendingLookup(app);
         checkCompactStatus(app);
+        checkSearchRefresh(app);
         checkThreadJumps(app);
         checkRecovery(app,sample());
         return 0;

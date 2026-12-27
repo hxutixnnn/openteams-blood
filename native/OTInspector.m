@@ -119,6 +119,8 @@ static const CGFloat OTInset = 16;
     NSTextField *_heading;
     OTSegmentBar *_tabs;
     NSTextField *_field;
+    OTInspectorButton *_fieldButton;
+    NSTextField *_searchHint;
     NSString *_changeEvent;
     NSString *_returnEvent;
     NSString *_fieldKey;
@@ -370,9 +372,10 @@ static const CGFloat OTInset = 16;
     _y = MAX(start+size,bottom)+14;
 }
 
-- (void)label:(NSString *)text heading:(BOOL)heading {
-    if (!text.length) return;
-    NSTextField *label = [NSTextField wrappingLabelWithString:text];
+- (NSTextField *)label:(NSString *)text heading:(BOOL)heading reusing:(NSTextField *)label {
+    if (!text.length) return nil;
+    if (!label) label = [NSTextField wrappingLabelWithString:text];
+    else if (![label.stringValue isEqual:text]) label.stringValue = text;
     label.font = heading ? [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold] : [NSFont systemFontOfSize:13];
     label.textColor = heading ? NSColor.labelColor : OTSecondary();
     label.selectable = YES;
@@ -380,12 +383,13 @@ static const CGFloat OTInset = 16;
     label.preferredMaxLayoutWidth = _bodyWidth;
     CGFloat height = ceil([label.cell cellSizeForBounds:NSMakeRect(0, 0, _bodyWidth, CGFLOAT_MAX)].height);
     label.frame = NSMakeRect(OTInset, _y, _bodyWidth, height + 2);
-    [_body addSubview:label];
+    if (!label.superview) [_body addSubview:label];
     _y += height + 7;
+    return label;
 }
 
-- (void)title:(NSString *)text { [self label:text heading:YES]; }
-- (void)detail:(NSString *)text { [self label:text heading:NO]; }
+- (void)title:(NSString *)text { [self label:text heading:YES reusing:nil]; }
+- (void)detail:(NSString *)text { [self label:text heading:NO reusing:nil]; }
 
 - (void)separator {
     NSBox *line = [[NSBox alloc] initWithFrame:NSMakeRect(OTInset, _y + 4, _bodyWidth, 1)];
@@ -411,12 +415,15 @@ static const CGFloat OTInset = 16;
     _field.placeholderString = placeholder;
     [_field setAccessibilityLabel:placeholder];
     CGFloat width = _bodyWidth;
+    if (title.length && !_fieldButton) {
+        _fieldButton = [self button:title event:submit];
+        [_field.superview addSubview:_fieldButton];
+    }
+    _fieldButton.hidden = !title.length;
     if (title.length) {
-        OTInspectorButton *button = [self button:title event:submit];
-        CGFloat w = ceil(button.intrinsicContentSize.width) + 4;
+        CGFloat w = ceil(_fieldButton.intrinsicContentSize.width) + 4;
         width -= w + 6;
-        button.frame = NSMakeRect(OTInset + width + 6, _y - 2, w, 32);
-        [_field.superview addSubview:button];
+        _fieldButton.frame = NSMakeRect(OTInset + width + 6, _y - 2, w, 32);
     }
     _field.frame = NSMakeRect(OTInset, _y, width, 28);
     _y += 40;
@@ -555,6 +562,14 @@ static const CGFloat OTInset = 16;
          submit:mode == 2 ? @"SelectRoom" : @"RunServerSearch" title:mode == 2 ? nil : @"Search"];
     _tabs.frame = NSMakeRect(OTInset,34,_bodyWidth,OTFilterHeight);
     _y = 0;
+    BOOL showHint = mode != 2 && ![_state[@"search_complete"] boolValue];
+    _searchHint.hidden = !showHint;
+    if (showHint) {
+        NSString *hint = directory ? @"Find someone to start a one-on-one chat." : @"Search messages across Teams.";
+        _searchHint = [self label:hint heading:NO reusing:_searchHint];
+        if ([_state[@"loading"] boolValue]) [self detail:@"Loading…"];
+        return;
+    }
     if (mode == 2) {
         NSString *query = [_state[@"server_search"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         NSMutableArray *matches = [NSMutableArray array];
@@ -587,11 +602,6 @@ static const CGFloat OTInset = 16;
             [self title:@"No matching chats"];
             [self buttons:@[[self button:@"Clear filters" event:@"ServerSearchChange"]]];
         }
-        return;
-    }
-    if (![_state[@"search_complete"] boolValue]) {
-        if (![_state[@"loading"] boolValue])
-            [self detail:directory ? @"Find someone to start a one-on-one chat." : @"Search messages across Teams."];
         return;
     }
     NSArray *results = _state[directory ? @"people_hits" : @"search_hits"];
@@ -878,8 +888,9 @@ static const CGFloat OTInset = 16;
     NSDictionary *state = _state;
     BOOL hasRoom = [state[@"hasRoom"] boolValue];
     BOOL roomPanel = state[@"hasRoom"] != nil;
-    for (NSView *view in _searchHeader.subviews.copy) if (view != _field && view != _tabs) [view removeFromSuperview];
-    for (NSView *view in _body.subviews.copy) if (view != _field && view != _tabs) [view removeFromSuperview];
+    // Keep the controls mounted between loading and results, including the live field editor.
+    for (NSView *view in _body.subviews.copy)
+        if (view != _field && view != _fieldButton && view != _searchHint) [view removeFromSuperview];
     _y = 16;
     if (roomPanel && !(hasRoom && [panel isEqual:@"info"])) [self title:hasRoom ? state[@"room_title"] : @"Select a conversation first."];
     if ([panel isEqual:@"search"]) [self search];
@@ -894,7 +905,7 @@ static const CGFloat OTInset = 16;
     if ([panel isEqual:@"gif"] && hasRoom) [self gifs];
     if ([panel isEqual:@"file"]) [self file];
     if ([panel isEqual:@"saved"]) [self messages:state[@"saved_entries"] saved:YES];
-    if ([state[@"loading"] boolValue]) [self detail:@"Loading…"];
+    if ([state[@"loading"] boolValue] && ![panel isEqual:@"search"]) [self detail:@"Loading…"];
     [_body setFrameSize:NSMakeSize(_bodyWidth + 2 * OTInset, _y + 16)];
 }
 
@@ -917,6 +928,8 @@ static const CGFloat OTInset = 16;
         self.needsLayout = YES;
         _searchHeader.subviews = @[];
         _tabs = nil;
+        _fieldButton = nil;
+        _searchHint = nil;
         _matches = nil;
         _field.delegate = nil;
         [_field removeFromSuperview];
