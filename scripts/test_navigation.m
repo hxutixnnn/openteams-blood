@@ -74,6 +74,9 @@ static void checkWindowControls(OTApp *app) {
         NSRect neighbor = buttonRect(control(app.split,NSButton.class,compact ? @"Show chats" : @"New Chat"));
         if (@available(macOS 26.0,*)) {
             assert(fabs(NSMidY(green)-NSMidY(neighbor)) <= 1);
+            assert(fabs(NSMidX(red)-26) <= 1);
+            assert(fabs((NSMidX(yellow)-NSMidX(red))-23) <= 1);
+            assert(fabs((NSMidX(green)-NSMidX(yellow))-23) <= 1);
             assert(fabs(NSMidX(red)-(NSHeight(window.frame)-NSMidY(red))) <= 1);
         }
         assert(NSMinX(neighbor)-NSMaxX(green) >= 10);
@@ -92,6 +95,115 @@ static void checkWindowControls(OTApp *app) {
     NSApplicationPresentationOptions options = [window.delegate window:window willUseFullScreenPresentationOptions:proposed];
     assert((options & proposed) == proposed && (options & NSApplicationPresentationAutoHideToolbar));
     puts("PASS native window buttons align with chat actions, clear compact banners and hide in full screen");
+}
+
+// AppKit only lets the window server set the full-screen bit. Model the first
+// layout, when the buttons can still be attached to the original window.
+@interface OTTransitionWindow : NSWindow
+@property BOOL entering;
+@property NSButton *detachedZoom;
+@end
+
+@implementation OTTransitionWindow
+- (NSWindowStyleMask)styleMask {
+    return [super styleMask] | (_entering ? NSWindowStyleMaskFullScreen : 0);
+}
+- (NSButton *)standardWindowButton:(NSWindowButton)button {
+    if (button == NSWindowZoomButton && _detachedZoom) return _detachedZoom;
+    return [super standardWindowButton:button];
+}
+@end
+
+static void checkTransitionInset(void) {
+    OTTransitionWindow *window = [[OTTransitionWindow alloc] initWithContentRect:NSMakeRect(0,0,700,520)
+        styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskResizable|NSWindowStyleMaskClosable|NSWindowStyleMaskFullSizeContentView
+        backing:NSBackingStoreBuffered defer:NO];
+    [window.contentView.superview layoutSubtreeIfNeeded];
+    CGFloat inset = OTWindowControlsInset(window.contentView);
+    assert(inset > 0);
+    window.entering = YES;
+    assert(OTWindowControlsInset(window.contentView)==0);
+    window.entering = NO;
+    window.detachedZoom = [[NSButton alloc] initWithFrame:NSMakeRect(65,490,14,14)];
+    assert(OTWindowControlsInset(window.contentView)==0);
+    window.detachedZoom = nil;
+    assert(OTWindowControlsInset(window.contentView)==inset);
+    puts("PASS full-screen style and detached zoom release the inset before any resize");
+}
+
+static void setWindowControls(OTApp *app, BOOL visible) {
+    for (NSNumber *type in @[@(NSWindowCloseButton),@(NSWindowMiniaturizeButton),@(NSWindowZoomButton)])
+        [app.window standardWindowButton:type.integerValue].hidden = !visible;
+    NSNotificationName name = visible ? NSWindowDidExitFullScreenNotification : NSWindowDidEnterFullScreenNotification;
+    [NSNotificationCenter.defaultCenter postNotificationName:name object:app.window];
+    [app.split layoutSubtreeIfNeeded];
+}
+
+static void checkFixedPaneInsets(OTApp *app) {
+    NSWindow *window = app.window;
+    NSMutableDictionary *state = sample();
+    state[@"sidebar_visible"] = @NO;
+    app.showList = NO;
+    for (NSString *panel in @[@"",@"info"]) {
+        [window setContentSize:panel.length ? NSMakeSize(390,520) : NSMakeSize(1160,760)];
+        state[@"panel"] = panel;
+        present(app,state);
+        NSButton *back = control(app.split,NSButton.class,panel.length ? @"Close inspector" : @"Show chats");
+        NSRect pane = back.superview.bounds;
+        NSRect original = buttonRect(back);
+        NSRect green = buttonRect([window standardWindowButton:NSWindowZoomButton]);
+        assert(NSMinX(original) >= NSMaxX(green)+10);
+        setWindowControls(app,NO);
+        assert(NSEqualRects(pane,back.superview.bounds));
+        assert(NSMinX(buttonRect(back))==10);
+        state[@"dark_mode"] = @(![state[@"dark_mode"] boolValue]);
+        present(app,state);
+        assert(NSMinX(buttonRect(back))==10);
+        setWindowControls(app,YES);
+        assert(NSEqualRects(pane,back.superview.bounds));
+        assert(NSEqualRects(buttonRect(back),original));
+    }
+    state[@"panel"] = @"saved";
+    state[@"sidebar_visible"] = @YES;
+    for (NSNumber *width in @[@270,@300]) {
+        [window setContentSize:NSMakeSize(1260,760)];
+        present(app,state);
+        [app.split setPosition:width.doubleValue ofDividerAtIndex:0];
+        [app.split layoutSubtreeIfNeeded];
+        NSTextField *title = control(app.sidebar.page,NSTextField.class,nil);
+        assert([title.stringValue isEqual:@"Saved Messages"]);
+        NSRect pane = app.sidebar.page.bounds, original = title.frame;
+        assert(NSWidth(pane)==width.doubleValue);
+        setWindowControls(app,NO);
+        assert(fabs(NSMidX(title.frame)-NSMidX(pane)) <= 1);
+        [window setContentSize:NSMakeSize(1160,760)];
+        setWindowControls(app,YES);
+        assert(NSEqualRects(pane,app.sidebar.page.bounds));
+        assert(NSEqualRects(title.frame,original));
+        NSRect green = buttonRect([window standardWindowButton:NSWindowZoomButton]);
+        assert(NSMinX([title convertRect:title.bounds toView:nil]) >= NSMaxX(green)+10);
+    }
+    puts("PASS Back hit targets and Saved Messages release and restore clearance without resizing their pane");
+}
+
+static void checkSplitThreadHeader(OTApp *app) {
+    NSMutableDictionary *state = sample();
+    state[@"panel"] = @"";
+    state[@"open_thread_msg_id"] = @1;
+    for (NSNumber *width in @[@671,@699,@1160,@1260]) {
+        [app.window setContentSize:NSMakeSize(width.doubleValue,660)];
+        state[@"sidebar_visible"] = @(width.intValue==1260);
+        [app arrange];
+        present(app,state);
+        NSRect find = buttonRect(control(app.split,NSButton.class,@"Find in chat"));
+        NSRect close = buttonRect(control(app.split,NSButton.class,@"Close thread"));
+        assert(NSMidY(find)==NSMidY(close));
+        if (!app.sidebar.superview) {
+            NSRect back = buttonRect(control(app.split,NSButton.class,@"Show chats"));
+            assert(NSMidY(back)==NSMidY(close));
+        }
+    }
+    puts("PASS split thread actions share a center line with chat actions with or without the sidebar");
 }
 
 static void checkTitlebarNavigation(OTApp *app) {
@@ -1134,6 +1246,9 @@ int main(void) {
         checkRecovery(app,sample());
         checkWindowControls(app);
         checkTitlebarNavigation(app);
+        checkTransitionInset();
+        checkFixedPaneInsets(app);
+        checkSplitThreadHeader(app);
         return 0;
     }
 }
