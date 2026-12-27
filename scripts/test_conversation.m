@@ -81,6 +81,97 @@ static void checkActions(NSButton *button) {
     puts("PASS message actions on hover, keyboard focus and row reuse without reflow");
 }
 
+static void checkHoverIdentity(OTConversation *view) {
+    NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+    if (workspace.accessibilityDisplayShouldIncreaseContrast || workspace.isVoiceOverEnabled) return;
+    int room = 3, messageID = 16;
+    render(view,model(room,@[message(messageID,@"First")]));
+    NSButton *button = find(view,NSButton.class,@"Message actions");
+    NSData *idle = pixels(button);
+    for (NSArray *next in @[@[@4,@16],@[@4,@17]]) {
+        [button.superview mouseEntered:[NSEvent enterExitEventWithType:NSEventTypeMouseEntered
+            location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:view.window.windowNumber
+            context:nil eventNumber:1 trackingNumber:0 userData:NULL]];
+        NSData *hover = pixels(button);
+        assert(![idle isEqual:hover]);
+        render(view,model(room,@[message(messageID,@"Updated")]));
+        assert([hover isEqual:pixels(find(view,NSButton.class,@"Message actions"))]);
+        room = [next[0] intValue];
+        messageID = [next[1] intValue];
+        render(view,model(room,@[message(messageID,@"Other")]));
+        button = find(view,NSButton.class,@"Message actions");
+        assert([idle isEqual:pixels(button)]);
+    }
+    puts("PASS replacing a message or its room clears the old hover action");
+}
+
+static void checkFocus(OTConversation *view) {
+    NSWindow *window = view.window;
+    NSMutableDictionary *state = [model(8,@[message(18,@"An earlier message")]) mutableCopy];
+    state[@"editing_msg_id"] = @0;
+    render(view,[state copy]);
+    [window makeFirstResponder:nil];
+    [view layoutSubtreeIfNeeded];
+    NSView *tray = [find(view,NSButton.class,@"Emoji") superview];
+    NSData *idle = pixels(tray);
+    [view focusComposer];
+    [view layoutSubtreeIfNeeded];
+    assert([[(NSView *)window.firstResponder accessibilityLabel] isEqual:@"Write a message"]);
+    assert(![idle isEqual:pixels(tray)]);
+    [window makeFirstResponder:nil];
+    [view layoutSubtreeIfNeeded];
+    assert([idle isEqual:pixels(tray)]);
+    state[@"edit_field"] = @"Editing a message";
+    state[@"editing_msg_id"] = @18;
+    render(view,[state copy]);
+    assert([[(NSView *)window.firstResponder accessibilityLabel] isEqual:@"Edit message"]);
+    state[@"open_thread_msg_id"] = @18;
+    render(view,[state copy]);
+    assert([[(NSView *)window.firstResponder accessibilityLabel] isEqual:@"Reply in thread"]);
+    state[@"open_thread_msg_id"] = @0;
+    render(view,[state copy]);
+    assert([[(NSView *)window.firstResponder accessibilityLabel] isEqual:@"Edit message"]);
+    assert([[(NSTextView *)window.firstResponder string] isEqual:@"Editing a message"]);
+    puts("PASS composer ring before typing and opening and closing a thread during an edit");
+}
+
+static void checkStatusActions(OTConversation *view) {
+    NSMutableDictionary *failed = [message(18,@"Retry this one") mutableCopy];
+    failed[@"from_me"] = @YES;
+    failed[@"delivery_state"] = @2;
+    NSMutableDictionary *urgent = [message(19,@"Please confirm") mutableCopy];
+    urgent[@"importance"] = @2;
+    NSMutableDictionary *quoted = [urgent mutableCopy];
+    quoted[@"id"] = @20;
+    quoted[@"reply_to_sender"] = @"Morgan";
+    NSMutableDictionary *state = [model(8,@[failed,urgent,quoted]) mutableCopy];
+    NSSize original = view.bounds.size;
+    for (NSNumber *channel in @[@YES,@NO]) {
+        state[@"room_channel"] = channel;
+        for (NSNumber *width in @[@360,@390,@400,@680,@930]) {
+            [view.window setContentSize:NSMakeSize(width.doubleValue,610)];
+            render(view,[state copy]);
+            NSTableView *table = find(view,NSTableView.class,nil);
+            for (NSInteger row=1;row<=3;row++) {
+                NSView *cell = [table viewAtColumn:0 row:row makeIfNecessary:YES];
+                NSButton *action = find(cell,NSButton.class,row==1 ? @"Retry" : @"Acknowledge");
+                assert(action);
+                if (channel.boolValue)
+                    assert(find(cell,NSButton.class,@"Reply") && find(cell,NSButton.class,@"Message actions"));
+                for (NSView *child in action.superview.subviews) {
+                    assert(NSContainsRect(action.superview.bounds,child.frame));
+                    if (child!=action) assert(!NSIntersectsRect(child.frame,action.frame));
+                }
+                NSView *card = action.superview;
+                NSPoint edge = NSMakePoint(NSMaxX(action.frame)-6,NSMinY(action.frame)+2);
+                assert([card hitTest:[card convertPoint:edge toView:card.superview]] == action);
+            }
+        }
+    }
+    [view.window setContentSize:original];
+    puts("PASS Retry and Acknowledge have distinct hit areas from labels and channel actions");
+}
+
 static void checkBubbles(OTConversation *view) {
     NSMutableDictionary *urgent = [message(31,@"OK") mutableCopy];
     urgent[@"importance"] = @2;
@@ -132,6 +223,9 @@ int main(void) {
             target = mid;
         }];
         window.contentView = view;
+        checkHoverIdentity(view);
+        checkFocus(view);
+        checkStatusActions(view);
         checkBubbles(view);
         NSMutableDictionary *second = [message(2,@"A follow-up") mutableCopy];
         second[@"continues_sender"] = @YES;
@@ -251,6 +345,15 @@ int main(void) {
         thread[@"quoted_reply_id"] = @401;
         render(view,[thread copy]);
         assert(find(view,NSTextField.class,@"Replying to Avery"));
+        NSMutableDictionary *fileOnly = [replyWithFile mutableCopy];
+        fileOnly[@"body"] = @"";
+        NSMutableDictionary *root = [rich mutableCopy];
+        root[@"replies"] = @[fileOnly];
+        thread[@"messages"] = @[root];
+        render(view,[thread copy]);
+        assert(find(view,NSTextField.class,@"Reply.txt"));
+        thread[@"messages"] = @[rich];
+        render(view,[thread copy]);
         NSScrollView *replies = [find(view,NSButton.class,@"Reply.txt") enclosingScrollView];
         assert(find(replies,NSTextField.class,@"Thread response"));
         NSRect chat = table.enclosingScrollView.frame;

@@ -74,6 +74,14 @@ static const CGFloat OTMinimumConversation = 360;
 }
 @end
 
+@interface OTRoomRequest : NSObject
+@property NSNumber *roomID;     // Nil until a search result or new chat resolves.
+@property NSDictionary *origin; // Nil for Back and Forward, which already recorded the return location.
+@property NSData *lastEvent;
+@end
+@implementation OTRoomRequest
+@end
+
 @interface OTApp : NSObject <NSWindowDelegate, NSApplicationDelegate, NSSplitViewDelegate, NSMenuItemValidation>
 @property NSWindow *window;
 @property NSSplitView *split;
@@ -89,8 +97,8 @@ static const CGFloat OTMinimumConversation = 360;
 @property NSString *renderPath;
 @property BOOL closing, applying, shown, focusFilter;
 @property CGFloat sidebarWidth;
-@property BOOL showList, pendingLookup, pendingFind, focusGlobal, pendingComposer, returning;
-@property NSNumber *pendingRoom;
+@property BOOL showList, pendingFind, focusGlobal, pendingComposer, returning;
+@property OTRoomRequest *roomRequest;
 @property NSMutableArray *backStack, *forwardStack, *parentPanels;
 @end
 
@@ -123,17 +131,25 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
              @"query":[model[@"panel"] isEqual:@"search"] ? (model[@"server_search"] ?: @"") : @""};
 }
 
-- (void)queue:(NSString *)action number:(uint64_t)number value:(NSString *)value extra:(NSString *)extra {
+- (NSData *)queue:(NSString *)action number:(uint64_t)number value:(NSString *)value extra:(NSString *)extra {
     NSDictionary *event = @{@"action":action, @"number":@(number), @"value":value ?: @"", @"extra":extra ?: @""};
     NSData *data = [NSJSONSerialization dataWithJSONObject:event options:0 error:nil];
-    if (!data) return;
+    if (!data) return nil;
     if (!_events.count) [self wake];
     [_events addObject:data];
+    return data;
 }
 - (void)route:(NSString *)action number:(uint64_t)number {
     [self queue:action number:number value:nil extra:nil];
 }
+- (void)cancelRoomRequest {
+    // Only coalesce adjacent clicks. An intervening edit belongs to its original room.
+    if (_roomRequest.origin && _roomRequest.roomID && _events.count && _events.lastObject == _roomRequest.lastEvent)
+        [_events removeLastObject];
+    _roomRequest = nil;
+}
 - (void)travel:(BOOL)forward {
+    [self cancelRoomRequest];
     NSMutableArray *from = forward ? _forwardStack : _backStack;
     NSMutableArray *to = forward ? _backStack : _forwardStack;
     while (from.count) {
@@ -142,12 +158,19 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
         NSNumber *room = place[@"room"];
         if (![[_model[@"rooms"] valueForKey:@"id"] containsObject:room]) continue;
         _returning = !forward;
-        [to addObject:[self location:_model]];
-        _showList = NO;
-        if (![room isEqual:_model[@"room_id"]]) [self route:@"SelectRoom" number:room.unsignedLongLongValue];
-        else [self route:@"ShowConversation" number:0];
-        if ([place[@"thread"] unsignedLongLongValue]) [self route:@"OpenThread" number:[place[@"thread"] unsignedLongLongValue]];
+        NSDictionary *current = [self location:_model];
+        [to addObject:current];
         NSString *panel = place[@"panel"];
+        BOOL sameRoom = [room isEqual:_model[@"room_id"]];
+        if (sameRoom) [self route:@"ShowConversation" number:0];
+        else [self route:@"SelectRoom" number:room.unsignedLongLongValue];
+        if (!panel.length && [current isEqual:place]) {
+            _showList = NO;
+            [self arrange];
+            return;
+        }
+        if ([place[@"thread"] unsignedLongLongValue]) [self route:@"OpenThread" number:[place[@"thread"] unsignedLongLongValue]];
+        else if (sameRoom && [_model[@"open_thread_msg_id"] unsignedLongLongValue]) [self route:@"CloseThread" number:0];
         NSString *open = @{@"search":@"OpenSearch", @"saved":@"ToggleSavedPanel", @"people":@"TogglePeoplePanel",
                            @"status":@"ToggleStatusPanel", @"info":@"ToggleInfoPanel", @"meetings":@"ToggleMeetingsPanel",
                            @"tabs":@"ToggleTabsPanel", @"manage":@"ToggleManagePanel", @"schedule":@"ToggleSchedulePanel"}[panel];
@@ -156,11 +179,18 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
             [self queue:@"ServerSearchChange" number:0 value:place[@"query"] extra:nil];
             [self route:@"SetSearchTab" number:[place[@"tab"] unsignedLongLongValue]];
         }
+        _roomRequest = [OTRoomRequest new];
+        _roomRequest.roomID = room;
+        _roomRequest.lastEvent = _events.lastObject;
         return;
     }
 }
 - (void)enqueue:(NSString *)action number:(uint64_t)number value:(NSString *)value extra:(NSString *)extra {
     if (_applying || _closing) return;
+    if (_roomRequest && ([action hasSuffix:@"Panel"] || [@[@"OpenSearch",@"OpenNewChat",@"ShowConversation",
+        @"ToggleSidebar",@"Back",@"EscapeKey",@"OpenThread",@"CloseThread",@"RevealMessage",@"LookupPerson",
+        @"OpenFilePreview",@"CloseFilePreview",@"Find",@"Latest"] containsObject:action]))
+        [self cancelRoomRequest];
     if ([action isEqual:@"ToggleSidebar"] && !_sidebar.superview && !_inspector.hidden && ![self fitsBothPanes]) {
         [self enqueue:@"ShowConversation" number:0 value:nil extra:nil];
         if ([_model[@"sidebar_visible"] boolValue]) return;
@@ -207,8 +237,8 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
         return;
     }
     if ([action isEqual:@"RevealMessage"]) {
-        [self route:@"ShowConversation" number:0];
         if (thread) [self route:@"CloseThread" number:0];
+        if (panel) [self route:@"ShowConversation" number:0];
         _showList = NO;
         [_conversation revealMessage:@(number)];
         return;
@@ -245,20 +275,24 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     }
     if ([action isEqual:@"OpenThread"]) _showList = NO;
     BOOL select = [action isEqual:@"SelectRoom"];
-    if (select && number == [_model[@"room_id"] unsignedLongLongValue] && !panel && !thread && !_pendingRoom) {
+    if (select && number == [_model[@"room_id"] unsignedLongLongValue] && !panel && !thread && !_roomRequest) {
         _showList = NO;
         [self arrange];
         return;
     }
     if ([action isEqual:@"ShowConversation"] && !panel) [_sidebar scrollToTop];
     if (select || [action isEqual:@"JumpToHit"] || [action isEqual:@"StartChatWith"]) {
-        _pendingRoom = select ? @(number) : nil;
-        _pendingLookup = !select;
-    }
-    [self queue:action number:number value:value extra:extra];
+        NSDictionary *origin = _roomRequest.origin ?: [self location:_model];
+        [self cancelRoomRequest];
+        _roomRequest = [OTRoomRequest new];
+        _roomRequest.roomID = select ? @(number) : nil;
+        _roomRequest.origin = origin;
+        _roomRequest.lastEvent = [self queue:action number:number value:value extra:extra];
+    } else [self queue:action number:number value:value extra:extra];
 }
 - (void)command:(id)sender {
     NSString *name = [sender representedObject];
+    if ([name isEqual:@"FocusComposer"] || [name isEqual:@"FocusSearch"]) [self cancelRoomRequest];
     if ([name isEqual:@"FocusComposer"]) {
         _showList = NO;
         if (self.compact && [_model[@"panel"] length]) {
@@ -540,6 +574,12 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     else if (rail && !hadSidebar && _shown) OTTransition(_sidebar,-16,NO);
 }
 - (void)apply:(NSDictionary *)model {
+    BOOL signedOut = [model[@"signed_out"] boolValue];
+    BOOL restoring = _roomRequest && !_roomRequest.origin;
+    BOOL queued = _roomRequest.lastEvent && [_events indexOfObjectIdenticalTo:_roomRequest.lastEvent] != NSNotFound;
+    // Back and Forward can restore a room, a panel, its query and its tab in separate events.
+    // The last event supplies a complete model. Keep the old page visible until then.
+    if (restoring && queued && !signedOut) return;
     if ([model[@"editor_update"] boolValue]) {
         NSMutableDictionary *next = [_model mutableCopy];
         [next addEntriesFromDictionary:model];
@@ -576,31 +616,28 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
         else [_parentPanels removeAllObjects];
     }
     BOOL moved = ![_model[@"room_id"] isEqual:model[@"room_id"]] || (previousPanel.length && !newPanel.length);
-    BOOL arrived = ([_pendingRoom isEqual:model[@"room_id"]] && !newPanel.length) || (_pendingLookup && moved);
+    // A refresh or an earlier click can produce the destination before the last click is delivered.
+    BOOL arrived = _roomRequest && !queued && (restoring || !newPanel.length) &&
+        (_roomRequest.roomID ? [_roomRequest.roomID isEqual:model[@"room_id"]] : moved);
     if (arrived) {
-        _showList = NO;
-        if (moved && _model[@"room_id"] && ![model[@"signed_out"] boolValue]) {
-            [_backStack addObject:[self location:_model]];
+        _showList = OTInSidebar(newPanel);
+        if (_roomRequest.origin && ![_roomRequest.origin isEqual:[self location:model]] && !signedOut) {
+            [_backStack addObject:_roomRequest.origin];
             if (_backStack.count > 64) [_backStack removeObjectAtIndex:0];
             [_forwardStack removeAllObjects];
         }
-        _pendingRoom = nil;
-        _pendingLookup = NO;
-    } else if (_pendingRoom && ![[model[@"rooms"] valueForKey:@"id"] containsObject:_pendingRoom]) {
-        // A background refresh can reorder the list. Cancel only if the destination disappeared.
-        _pendingRoom = nil;
+        _roomRequest = nil;
+    } else if (_roomRequest.roomID && ![[model[@"rooms"] valueForKey:@"id"] containsObject:_roomRequest.roomID]) {
+        [self cancelRoomRequest];
     }
-    if (!newPanel.length || ![model[@"status_banner"] ?: @"" isEqual:_model[@"status_banner"] ?: @""])
-        _pendingLookup = NO;
     if ([_model isEqual:model]) {
         if (arrived) [self arrange];
         return;
     }
     _applying = YES;
-    BOOL signedOut = [model[@"signed_out"] boolValue];
     if (signedOut && _model && ![_model[@"signed_out"] boolValue]) {
-        _pendingRoom = nil;
-        _pendingFind = _focusFilter = _pendingComposer = _focusGlobal = _pendingLookup = NO;
+        _roomRequest = nil;
+        _pendingFind = _focusFilter = _pendingComposer = _focusGlobal = NO;
         [_window makeFirstResponder:nil];
         [_window.undoManager removeAllActions];
         [_events removeAllObjects];

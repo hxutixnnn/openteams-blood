@@ -64,6 +64,7 @@ static NSString *nameInitials(NSString *name) {
 @interface OTChatSurface : NSView
 @property NSColor *fill;
 @property NSColor *stroke;
+@property (weak) NSView *focusOwner;
 @property CGFloat radius;
 @property NSBezierPath *outline;
 - (id)reuse:(Class)type;
@@ -103,11 +104,12 @@ static NSString *nameInitials(NSString *name) {
 }
 - (BOOL)isFlipped { return YES; }
 - (void)drawRect:(NSRect)dirty {
-    if (!_fill && !_stroke) return;
+    NSColor *stroke = _focusOwner && self.window.firstResponder == _focusOwner ? OTAccent() : _stroke;
+    if (!_fill && !stroke) return;
     NSRect rect = NSInsetRect(self.bounds,.5,.5);
     NSBezierPath *path = _outline ?: [NSBezierPath bezierPathWithRoundedRect:rect xRadius:_radius yRadius:_radius];
     if (_fill) { [_fill setFill]; [path fill]; }
-    if (_stroke) { [_stroke setStroke]; [path stroke]; }
+    if (stroke) { [stroke setStroke]; [path stroke]; }
 }
 @end
 
@@ -119,6 +121,7 @@ static OTChatSurface *surface(OTChatSurface *parent, NSRect frame, NSColor *fill
         [parent addSubview:view];
     }
     view.stroke = nil;
+    view.focusOwner = nil;
     view.menu = nil;
     view.outline = nil;
     if (!NSEqualRects(view.frame,frame)) view.frame = frame;
@@ -239,13 +242,26 @@ static NSString *replyCount(NSArray *replies) {
     return replies.count == 1 ? @"1 reply" : [NSString stringWithFormat:@"%lu replies", (unsigned long)replies.count];
 }
 
+static NSString *messageExcerpt(NSDictionary *message) {
+    if ([message[@"deleted"] boolValue]) return @"Message deleted";
+    NSString *text = [message[@"body"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!text.length) text = [message[@"file_attachments"] firstObject][@"name"];
+    if (!text.length) text = message[@"link_preview"][@"title"];
+    if (!text.length) text = message[@"url"];
+    if (!text.length) text = [message[@"attachments"] firstObject];
+    return text.length ? [text stringByReplacingOccurrencesOfString:@"\n" withString:@" "] : @"Attachment";
+}
+
 @interface OTChatInput : NSTextView
+@property (weak) NSView *tray;
 @property NSString *placeholder;
 @property NSString *change;
 @property NSString *submit;
 @end
 
 @implementation OTChatInput
+- (BOOL)becomeFirstResponder { _tray.needsDisplay = YES; return [super becomeFirstResponder]; }
+- (BOOL)resignFirstResponder { _tray.needsDisplay = YES; return [super resignFirstResponder]; }
 - (void)drawRect:(NSRect)rect {
     [super drawRect:rect];
     if (!self.string.length) {
@@ -257,7 +273,7 @@ static NSString *replyCount(NSArray *replies) {
 
 @interface OTMessageRow : OTChatSurface
 @property (weak) NSButton *actions;
-@property (readonly) BOOL hovered;
+@property BOOL hovered;
 @end
 
 @implementation OTMessageRow
@@ -346,13 +362,15 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
     NSScrollView *_mainScroll, *_threadScroll;
     OTChatInput *_composer, *_reply, *_edit;
     NSDateFormatter *_dayFormat;
-    BOOL _focusOnLayout, _refresh;
+    OTChatInput *_focusOnLayout;
+    BOOL _refresh;
     NSMutableDictionary *_offsets;
     NSSearchField *_find;
     NSTextField *_count;
     NSButton *_latest;
     NSView *_findBar;
     NSNumber *_pendingJump;
+    NSScrollView *_jumpScroll;
     NSInteger _match;
 }
 
@@ -449,21 +467,24 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
 - (void)apply:(NSDictionary *)model {
     if ([_model isEqual:model]) return;
     BOOL roomChanged = ![_model[@"room_id"] isEqual:model[@"room_id"]];
-    BOOL editChanged = roomChanged || ![_model[@"editing_msg_id"] isEqual:model[@"editing_msg_id"]];
-    BOOL threadChanged = roomChanged || ![_model[@"open_thread_msg_id"] isEqual:model[@"open_thread_msg_id"]];
+    uint64_t edit = [model[@"editing_msg_id"] unsignedLongLongValue];
+    uint64_t thread = [model[@"open_thread_msg_id"] unsignedLongLongValue];
+    BOOL editChanged = roomChanged || [_model[@"editing_msg_id"] unsignedLongLongValue] != edit;
+    BOOL threadChanged = roomChanged || [_model[@"open_thread_msg_id"] unsignedLongLongValue] != thread;
     if (threadChanged || [model[@"signed_out"] boolValue]) [self closeFind];
-    if (threadChanged) ((OTTimeline *)_mainScroll.documentView).highlight = nil;
+    if (roomChanged || (threadChanged && thread)) ((OTTimeline *)_mainScroll.documentView).highlight = nil;
     if ([model[@"signed_out"] boolValue]) _latest.hidden = YES;
-    if (roomChanged) _pendingJump = nil;
+    if (roomChanged || (threadChanged && _jumpScroll == _threadScroll)) _pendingJump = nil;
 
-    if ([model[@"jump_id"] unsignedLongLongValue] && ![model[@"jump_serial"] isEqual:_model[@"jump_serial"]])
+    if ([model[@"jump_id"] unsignedLongLongValue] && ![model[@"jump_serial"] isEqual:_model[@"jump_serial"]]) {
         _pendingJump = model[@"jump_id"];
+        _jumpScroll = thread ? _threadScroll : _mainScroll;
+    }
     BOOL hadThread = _parent != nil;
     if ([_model[@"dark_mode"] boolValue] != [model[@"dark_mode"] boolValue]) self.needsDisplay = YES;
     _model = model;
     _room = findBy(model[@"rooms"], @"index", model[@"selected_room"]);
-    _parent = [model[@"open_thread_msg_id"] unsignedLongLongValue] ?
-        findBy(model[@"messages"], @"id", model[@"open_thread_msg_id"]) : nil;
+    _parent = thread ? findBy(model[@"messages"], @"id", model[@"open_thread_msg_id"]) : nil;
     if (hadThread != (_parent != nil)) self.needsDisplay = YES;
     if (threadChanged && _parent == nil && hadThread) {
         OTTimeline *previous = _threadScroll.documentView;
@@ -478,7 +499,9 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
     [self sync:_composer text:model[@"composer"] reset:roomChanged];
     [self sync:_reply text:model[@"thread_composer"] reset:threadChanged];
     [self sync:_edit text:model[@"edit_field"] reset:editChanged];
-    _focusOnLayout |= !roomChanged && (editChanged || threadChanged);
+    if (roomChanged) _focusOnLayout = nil;
+    else if (threadChanged && _parent) _focusOnLayout = _reply;
+    else if (editChanged || threadChanged) _focusOnLayout = edit ? _edit : _parent ? _reply : _composer;
     _refresh = YES;
     self.needsLayout = YES;
 }
@@ -486,7 +509,7 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
 - (void)focusComposer {
     [self layoutSubtreeIfNeeded];
     if (!_room) return;
-    OTChatInput *input = !_edit.enclosingScrollView.hidden ? _edit : _parent ? _reply : _composer;
+    OTChatInput *input = _parent ? _reply : !_edit.enclosingScrollView.hidden ? _edit : _composer;
     [self.window makeFirstResponder:input];
 }
 
@@ -823,10 +846,14 @@ static NSString *messageStatus(NSDictionary *msg) {
               bubble || thread ? senderColor(msg[@"sender"]) : NSColor.labelColor);
         top += 19;
     }
+    NSRect postMenu = NSMakeRect(width-29,5,24,24);
     if (thread && !deleted && !parent && !channel) {
-        [self button:card frame:NSMakeRect(width-32,4,24,24) title:@"Quote reply" icon:@"arrowshape.turn.up.left"
+        NSRect quote = NSMakeRect(width-32,4,24,24);
+        [self button:card frame:quote title:@"Quote reply" icon:@"arrowshape.turn.up.left"
                event:action(@"SetThreadReplyTarget",target ? @0 : mid,nil)];
+        top = MAX(top,NSMaxY(quote));
     }
+    if (menuWidth) top = MAX(top,NSMaxY(postMenu));
     if (replyTo.length) {
         NSString *relation = [@"↳  " stringByAppendingString:replyTo];
         NSTextField *reply = label(card,relation,NSMakeRect(bodyX,top,inner,17),12,NSFontWeightMedium,OTAccent());
@@ -837,13 +864,14 @@ static NSString *messageStatus(NSDictionary *msg) {
         NSColor *tone = failed || importance==2 ? OTColor(0xB3273E,0xFFAFBC) :
                         importance ? OTColor(0x914700,0xFFC175) : OTSecondary();
         CGFloat line = top;
-        top = paragraph(card,status,bodyX,line,inner-actionWidth,11,tone)+3;
+        top = paragraph(card,status,bodyX,line+(actionWidth ? 4 : 0),inner-actionWidth,11,tone)+3;
         if (actionWidth) {
-            NSButton *button = [self button:card frame:NSMakeRect(bodyX+inner-actionWidth,line-4,actionWidth,22)
+            NSRect actionFrame = NSMakeRect(bodyX+inner-actionWidth,line,actionWidth,22);
+            NSButton *button = [self button:card frame:actionFrame
                                       title:retry ? @"Retry" : @"Acknowledge" icon:nil
                                       event:action(retry ? @"RetryFailed" : @"AckUrgent",mid,nil)];
             button.alignment = NSTextAlignmentRight;
-            top = MAX(top,line+19);
+            top = MAX(top,NSMaxY(actionFrame));
         }
     }
     CGFloat bodyWidth = inner - (inlineTime ? timeWidth+6 : 0);
@@ -871,12 +899,13 @@ static NSString *messageStatus(NSDictionary *msg) {
         time.attributedStringValue = value;
     }
     time.accessibilityLabel = sent ? [NSString stringWithFormat:@"%@, %@",msg[@"time"],[msg[@"read"] boolValue] ? @"Seen" : @"Sent"] : stamp;
-    if (quickReply)
-        [self button:card frame:NSMakeRect(width-58,5,26,24) title:@"Reply" icon:@"arrowshape.turn.up.left" event:action(@"OpenThread",mid,nil)];
+    if (quickReply) {
+        NSRect reply = NSMakeRect(width-58,NSMinY(postMenu),26,NSHeight(postMenu));
+        [self button:card frame:reply title:@"Reply" icon:@"arrowshape.turn.up.left" event:action(@"OpenThread",mid,nil)];
+    }
     doc.actions = nil;
     if (!thread && !deleted && card) {
-        NSRect buttonFrame = bubble ? NSMakeRect(mine ? x-30 : x+width+2,y+4,28,26)
-                                    : NSMakeRect(width-29,metaY-4,24,24);
+        NSRect buttonFrame = bubble ? NSMakeRect(mine ? x-30 : x+width+2,y+4,28,26) : postMenu;
         NSButton *more = [self button:bubble ? doc : card frame:buttonFrame
                                title:@"Message actions" icon:@"ellipsis" event:nil];
         if (bubble) {
@@ -909,8 +938,8 @@ static NSString *messageStatus(NSDictionary *msg) {
     CGFloat w = NSWidth(doc.bounds);
     NSFont *font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
     CGFloat span = MIN(w-20,ceil([text sizeWithAttributes:@{NSFontAttributeName:font}].width)+24);
-    surface(doc,NSMakeRect(floor((w-span)/2),y,span,24),OTColor(0xE2E7F1,0x262B3B),12);
-    label(doc,text,NSMakeRect(0,y+4,w,17),12,NSFontWeightMedium,OTSecondary()).alignment = NSTextAlignmentCenter;
+    OTChatSurface *badge = surface(doc,NSMakeRect(floor((w-span)/2),y,span,24),OTColor(0xE2E7F1,0x262B3B),12);
+    label(badge,text,NSMakeRect(0,4,span,17),12,NSFontWeightMedium,OTSecondary()).alignment = NSTextAlignmentCenter;
 }
 
 - (OTTimeline *)newTimeline {
@@ -1026,6 +1055,9 @@ static NSString *messageStatus(NSDictionary *msg) {
             [table enumerateAvailableRowViewsUsingBlock:^(NSTableRowView *rowView, NSInteger row) {
                 OTChatSurface *view = [rowView viewAtColumn:0];
                 if (!view || row<0 || row>=(NSInteger)rows.count) return;
+                if ([view isKindOfClass:OTMessageRow.class] &&
+                    (changed || ![previousRows[row][@"id"] isEqual:rows[row][@"id"]]))
+                    ((OTMessageRow *)view).hovered = NO;
                 [self layoutRow:row table:table view:view];
                 [view finish];
             }];
@@ -1063,7 +1095,9 @@ static NSString *messageStatus(NSDictionary *msg) {
     [self highlight:nil];
 }
 - (void)highlight:(NSNumber *)mid {
-    OTTimeline *table = self.activeScroll.documentView;
+    [self highlight:mid in:self.activeScroll.documentView];
+}
+- (void)highlight:(NSNumber *)mid in:(OTTimeline *)table {
     table.highlight = mid;
     if (mid) {
         NSInteger row = 0;
@@ -1084,6 +1118,7 @@ static NSString *messageStatus(NSDictionary *msg) {
 }
 - (void)revealMessage:(NSNumber *)mid {
     _pendingJump = mid;
+    _jumpScroll = _mainScroll;
     self.needsLayout = _refresh = YES;
 }
 - (void)findStep:(NSInteger)step {
@@ -1179,6 +1214,7 @@ static NSString *messageStatus(NSDictionary *msg) {
                 glass.effectIsInteractive = interactive && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
 #endif
             OTChatSurface *content = glass.contentView;
+            content.focusOwner = nil;
             content.radius = radius;
             content.fill = OTGlassFill();
             content.stroke = OTGlassEdge();
@@ -1244,8 +1280,10 @@ static NSString *messageStatus(NSDictionary *msg) {
     for (NSDictionary *msg in _model[@"messages"]) {
         if ([msg[@"pinned"] boolValue] && ![msg[@"deleted"] boolValue]) {
             OTChatSurface *pinnedGroup = [self controlGroup:NSMakeRect(14,y+6,width-28,32) radius:16 interactive:YES];
-            NSButton *pin = [self button:pinnedGroup frame:NSMakeRect(12,0,width-52,32) title:msg[@"body"] icon:nil event:action(@"RevealMessage",msg[@"id"],nil)];
-            pin.image = [NSImage imageWithSystemSymbolName:@"pin.fill" accessibilityDescription:@"Pinned"];
+            NSString *excerpt = messageExcerpt(msg);
+            NSButton *pin = [self button:pinnedGroup frame:NSMakeRect(12,0,width-52,32) title:excerpt icon:nil event:action(@"RevealMessage",msg[@"id"],nil)];
+            pin.image = [NSImage imageWithSystemSymbolName:@"pin.fill" accessibilityDescription:nil];
+            pin.accessibilityLabel = [@"Pinned message, " stringByAppendingString:excerpt];
             pin.imagePosition = NSImageLeading;
             pin.alignment = NSTextAlignmentLeft;
             y+=44;
@@ -1294,8 +1332,7 @@ static NSString *messageStatus(NSDictionary *msg) {
         if (!quote && !picked) quote = _parent;
         NSString *name = [quote[@"from_me"] boolValue] ? @"yourself" : quote[@"sender"];
         NSString *title = quote ? [NSString stringWithFormat:@"Replying to %@",name] : @"Reply unavailable";
-        NSString *excerpt = [quote[@"body"] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
-        if (!excerpt.length) excerpt = quote ? @"Attachment" : @"Clear the selection or choose another reply.";
+        NSString *excerpt = quote ? messageExcerpt(quote) : @"Clear the selection or choose another reply.";
         surface(_chrome,NSMakeRect(x+4,y-44,4,36),OTAccent(),2);
         CGFloat textWidth = w-(picked ? 45 : 16);
         label(_chrome,title,NSMakeRect(x+12,y-45,textWidth,17),12,NSFontWeightSemibold,OTAccent());
@@ -1357,7 +1394,8 @@ static NSString *messageStatus(NSDictionary *msg) {
     CGFloat y = NSHeight(self.bounds)-trayHeight-pad;
     CGFloat bottom = NSHeight(self.bounds)-44-pad;
     OTChatSurface *tray = [self controlGroup:NSMakeRect(left,y,w,trayHeight) radius:OTActionRadius interactive:NO];
-    if (self.window.firstResponder == input) tray.stroke = OTAccent();
+    tray.focusOwner = input;
+    input.tray = tray;
     scroll.frame = NSMakeRect(left+11,y+9,textWidth,h);
     if (main) {
         NSButton *emoji = [self button:tray frame:NSMakeRect(w-40,trayHeight-40,36,36)
@@ -1472,14 +1510,15 @@ static NSString *messageStatus(NSDictionary *msg) {
         _latest.borderShape = NSControlBorderShapeCircle;
     }
 #endif
-    if (_pendingJump) {
-        [self highlight:_pendingJump];
+    // Closing a thread and dismissing an inspector can take separate updates.
+    if (_pendingJump && _jumpScroll == self.activeScroll && ![_model[@"panel"] length]) {
+        [self highlight:_pendingJump in:_jumpScroll.documentView];
         _pendingJump = nil;
     }
     [self scrolled:nil];
     if (_focusOnLayout && !_findBar && ![_model[@"panel"] length]) {
-        _focusOnLayout = NO;
-        [self.window makeFirstResponder:editing && !threadOnly ? _edit : _parent ? _reply : _composer];
+        [self.window makeFirstResponder:threadOnly ? _reply : _focusOnLayout];
+        _focusOnLayout = nil;
     }
 }
 @end

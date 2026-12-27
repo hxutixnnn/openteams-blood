@@ -352,7 +352,245 @@ static void checkReferences(void) {
     puts("PASS file preview, jump to message, open and copy link in Conversation Info");
 }
 
+static void selectRoom(NSMutableDictionary *state, NSInteger room) {
+    state[@"room_id"] = @(room);
+    state[@"selected_room"] = @(room-1);
+    state[@"room_title"] = state[@"rooms"][room-1][@"title"];
+    state[@"panel"] = @"";
+}
+
+static NSDictionary *takeEvent(OTApp *app, NSString *action) {
+    assert(app.events.count);
+    OTApp *previous = client;
+    client = app;
+    uint8_t bytes[1024];
+    int64_t length = ot_app_next(0,bytes,sizeof(bytes));
+    client = previous;
+    assert(length>0 && length<=sizeof(bytes));
+    NSData *payload = [NSData dataWithBytes:bytes length:length];
+    NSDictionary *event = [NSJSONSerialization JSONObjectWithData:payload options:0 error:nil];
+    assert([event[@"action"] isEqual:action]);
+    return event;
+}
+
+static void checkPendingRooms(OTApp *app) {
+    [app.window setContentSize:NSMakeSize(390,520)];
+    NSMutableDictionary *state = sample();
+    selectRoom(state,1);
+    app.showList = YES;
+    [app.events removeAllObjects];
+    [app.backStack removeAllObjects];
+    [app.forwardStack removeAllObjects];
+    present(app,state);
+    [app arrange];
+
+    // A stale response must not turn a tap on Chats into a tap on a room.
+    [app enqueue:@"SelectRoom" number:2 value:nil extra:nil];
+    takeEvent(app,@"SelectRoom");
+    [app enqueue:@"TogglePeoplePanel" number:0 value:nil extra:nil];
+    takeEvent(app,@"TogglePeoplePanel");
+    selectRoom(state,2);
+    state[@"panel"] = @"people";
+    present(app,state);
+    [app enqueue:@"ShowConversation" number:0 value:nil extra:nil];
+    takeEvent(app,@"ShowConversation");
+    state[@"panel"] = @"";
+    present(app,state);
+    assert(app.sidebar.superview && !app.detail.superview);
+
+    // A new selection can replace an undelivered click, but never an intervening edit.
+    assert(!app.events.count);
+    [app enqueue:@"SelectRoom" number:1 value:nil extra:nil];
+    [app enqueue:@"SelectRoom" number:2 value:nil extra:nil];
+    assert(app.events.count==1 && [lastEvent(app)[@"number"] isEqual:@2]);
+    state[@"room_typing"] = @"Avery is typing";
+    present(app,state);
+    assert(app.sidebar.superview && !app.detail.superview);
+    takeEvent(app,@"SelectRoom");
+    present(app,state);
+    assert(!app.sidebar.superview && app.detail.superview);
+
+    [app enqueue:@"ToggleSidebar" number:0 value:nil extra:nil];
+    [app enqueue:@"SelectRoom" number:1 value:nil extra:nil];
+    [app enqueue:@"ComposerChange" number:0 value:@"A draft" extra:nil];
+    [app enqueue:@"SelectRoom" number:3 value:nil extra:nil];
+    [app enqueue:@"ComposerChange" number:0 value:@"Another draft" extra:nil];
+    [app enqueue:@"SelectRoom" number:1 value:nil extra:nil];
+    assert(app.events.count==5);
+    for (NSString *draft in @[@"A draft",@"Another draft"]) {
+        selectRoom(state,[takeEvent(app,@"SelectRoom")[@"number"] integerValue]);
+        present(app,state);
+        assert(app.sidebar.superview && !app.detail.superview);
+        assert([takeEvent(app,@"ComposerChange")[@"value"] isEqual:draft]);
+        [app apply:@{@"editor_update":@YES,@"composer":draft}];
+        assert(app.sidebar.superview && !app.detail.superview);
+    }
+    selectRoom(state,[takeEvent(app,@"SelectRoom")[@"number"] integerValue]);
+    present(app,state);
+    assert(!app.sidebar.superview && app.detail.superview);
+    assert(app.backStack.count==1 && [app.backStack.lastObject[@"room"] isEqual:@2]);
+    [app.backStack removeAllObjects];
+
+    [app enqueue:@"ToggleSidebar" number:0 value:nil extra:nil];
+    [app enqueue:@"SelectRoom" number:2 value:nil extra:nil];
+    [app enqueue:@"ComposerChange" number:0 value:@"Unsent" extra:nil];
+    [app enqueue:@"SelectRoom" number:1 value:nil extra:nil];
+    selectRoom(state,[takeEvent(app,@"SelectRoom")[@"number"] integerValue]);
+    present(app,state);
+    assert(app.sidebar.superview && !app.detail.superview);
+    takeEvent(app,@"ComposerChange");
+    selectRoom(state,[takeEvent(app,@"SelectRoom")[@"number"] integerValue]);
+    present(app,state);
+    assert(!app.sidebar.superview && app.detail.superview);
+    assert(!app.backStack.count);
+    puts("PASS superseded selections, delayed room updates and returning to Chats");
+
+    for (NSString *action in @[@"JumpToHit",@"StartChatWith"]) {
+        [app.backStack removeAllObjects];
+        [app enqueue:@"ToggleSidebar" number:0 value:nil extra:nil];
+        [app enqueue:@"OpenSearch" number:0 value:nil extra:nil];
+        takeEvent(app,@"OpenSearch");
+        state[@"panel"] = @"search";
+        present(app,state);
+        [app enqueue:action number:0 value:@"remote" extra:@"target"];
+        takeEvent(app,action);
+        state[@"status_banner"] = action;
+        present(app,state);
+        assert(app.sidebar.superview && !app.detail.superview);
+        selectRoom(state,4);
+        present(app,state);
+        assert(!app.sidebar.superview && app.detail.superview);
+    }
+    puts("PASS search hits and new chats survive an unrelated status update");
+
+    // Back restores a whole search. Do not display Chats or a different search tab along the way.
+    [app enqueue:@"Back" number:0 value:nil extra:nil];
+    takeEvent(app,@"ShowConversation");
+    present(app,state);
+    assert(app.detail.superview && !app.sidebar.superview);
+    takeEvent(app,@"OpenSearch");
+    state[@"panel"] = @"search";
+    state[@"search_tab"] = @2;
+    present(app,state);
+    assert(app.detail.superview && !app.sidebar.superview);
+    state[@"server_search"] = takeEvent(app,@"ServerSearchChange")[@"value"];
+    present(app,state);
+    assert(app.detail.superview && !app.sidebar.superview);
+    state[@"search_tab"] = takeEvent(app,@"SetSearchTab")[@"number"];
+    present(app,state);
+    assert(!app.detail.superview && app.sidebar.superview && !app.sidebar.page.hidden);
+    assert([app.model[@"server_search"] isEqual:@"review"] && [app.model[@"search_tab"] isEqual:@0]);
+    // The forward entry is the same room. No change of model is required to show it.
+    [app enqueue:@"EscapeKey" number:0 value:nil extra:nil];
+    takeEvent(app,@"ShowConversation");
+    state[@"panel"] = @"";
+    present(app,state);
+    assert(app.sidebar.superview && !app.detail.superview);
+    [app enqueue:@"ForwardHistory" number:0 value:nil extra:nil];
+    takeEvent(app,@"ShowConversation");
+    present(app,state);
+    assert(app.detail.superview && !app.sidebar.superview);
+
+    [app enqueue:@"SelectRoom" number:3 value:nil extra:nil];
+    takeEvent(app,@"SelectRoom");
+    selectRoom(state,3);
+    present(app,state);
+    [app enqueue:@"ToggleSidebar" number:0 value:nil extra:nil];
+    [app enqueue:@"Back" number:0 value:nil extra:nil];
+    state[@"room_typing"] = @"Morgan is typing";
+    present(app,state);
+    assert(!app.detail.superview && app.sidebar.superview);
+    takeEvent(app,@"SelectRoom");
+    selectRoom(state,4);
+    present(app,state);
+    assert(app.detail.superview && !app.sidebar.superview);
+    [app enqueue:@"ForwardHistory" number:0 value:nil extra:nil];
+    assert([lastEvent(app)[@"number"] isEqual:@3]);
+    takeEvent(app,@"SelectRoom");
+    selectRoom(state,3);
+    present(app,state);
+    puts("PASS same-room Forward, cross-room Back through a refresh and preserved forward history");
+
+    // An account reset takes precedence even if more restoration events are queued.
+    [app.backStack addObject:[app location:sample()]];
+    [app enqueue:@"Back" number:0 value:nil extra:nil];
+    assert(app.events.count==4);
+    takeEvent(app,@"SelectRoom");
+    present(app,@{@"signed_out":@YES,@"search":@"",@"status_banner":@""});
+    assert(!app.welcome.hidden && app.conversation.hidden && !app.events.count);
+    assert(!app.backStack.count && !app.forwardStack.count);
+    puts("PASS account reset cancels an unfinished search restoration");
+}
+
+static void checkThreadJumps(OTApp *app) {
+    [app.window setContentSize:NSMakeSize(1260,760)];
+    NSMutableDictionary *state = sample();
+    NSMutableArray *messages = [NSMutableArray array];
+    for (int i=1;i<=40;i++) {
+        NSMutableDictionary *m = [message(i,[NSString stringWithFormat:@"Message %d",i]) mutableCopy];
+        if (i==5) {
+            m[@"pinned"] = @YES;
+            m[@"file_attachments"] = @[@{@"url":@"https://example.org/example.pdf",@"name":@"Example.pdf"}];
+        }
+        if (i==38) m[@"replies"] = @[message(43,@"A specific reply")];
+        [messages addObject:m];
+    }
+    state[@"messages"] = messages;
+    state[@"panel"] = @"";
+    present(app,state);
+    NSTableView *table = [(NSScrollView *)control(app.conversation,NSScrollView.class,@"Messages") documentView];
+    assert(table.numberOfRows==41);
+    for (NSString *panel in @[@"",@"info"]) {
+        [app.conversation scrollToLatest];
+        state[@"open_thread_msg_id"] = @38;
+        state[@"panel"] = panel;
+        present(app,state);
+        assert(!NSIntersectsRect(table.visibleRect,[table rectOfRow:5]));
+        NSButton *jump = panel.length ? control(app.inspector,NSButton.class,@"Go to message") :
+                                        control(app.conversation,NSButton.class,@"Pinned message, Message 5");
+        if (!panel.length) assert([jump.title isEqual:@"Message 5"]);
+        assert(jump);
+        [app.events removeAllObjects];
+        [NSApp sendAction:jump.action to:jump.target from:jump];
+        state[@"room_typing"] = @"Avery is typing";
+        present(app,state);
+        takeEvent(app,@"CloseThread");
+        state[@"open_thread_msg_id"] = @0;
+        present(app,state);
+        if (panel.length) {
+            takeEvent(app,@"ShowConversation");
+            state[@"panel"] = @"";
+            present(app,state);
+        }
+        assert(!app.events.count);
+        assert(NSContainsRect(table.visibleRect,[table rectOfRow:5]));
+        assert([[table valueForKey:@"highlight"] isEqual:@5]);
+    }
+    [app.conversation scrollToLatest];
+    NSMutableArray *updated = [messages mutableCopy];
+    NSMutableDictionary *file = [updated[4] mutableCopy];
+    file[@"body"] = @"";
+    updated[4] = file;
+    state[@"messages"] = updated;
+    present(app,state);
+    NSButton *pin = control(app.conversation,NSButton.class,@"Pinned message, Example.pdf");
+    assert([pin.title isEqual:@"Example.pdf"]);
+    [NSApp sendAction:pin.action to:pin.target from:pin];
+    [app.split layoutSubtreeIfNeeded];
+    assert(NSContainsRect(table.visibleRect,[table rectOfRow:5]));
+    assert([[table valueForKey:@"highlight"] isEqual:@5]);
+
+    state[@"open_thread_msg_id"] = @38;
+    state[@"jump_serial"] = @1;
+    state[@"jump_id"] = @43;
+    present(app,state);
+    NSTableView *replies = [(NSScrollView *)control(app.conversation,NSScrollView.class,@"Thread replies") documentView];
+    assert(![table valueForKey:@"highlight"] && [[replies valueForKey:@"highlight"] isEqual:@43]);
+    puts("PASS pinned and file jumps return to the main chat, search can still target a reply");
+}
+
 static void checkRoutes(OTApp *app, NSMutableDictionary *state) {
+    [app.events removeAllObjects];
     state[@"panel"] = @"";
     NSArray *rooms = state[@"rooms"];
     state[@"rooms"] = @[rooms[4], rooms[1], rooms[0], rooms[2], rooms[3], rooms[5]];
@@ -367,19 +605,26 @@ static void checkRoutes(OTApp *app, NSMutableDictionary *state) {
     state[@"search"] = @"Planning";
     present(app,state);
     [app enqueue:@"JumpRoomSlot" number:0 value:nil extra:nil];
-    assert([lastEvent(app)[@"action"] isEqual:@"SelectRoom"] && [lastEvent(app)[@"number"] isEqual:@4]);
+    assert([takeEvent(app,@"SelectRoom")[@"number"] isEqual:@4]);
     state[@"search"] = @"";
     state[@"room_id"] = @4;
     state[@"selected_room"] = @3;
     present(app,state);
     assert(!control(app.conversation,NSButton.class,@"Back") && !control(app.conversation,NSButton.class,@"Forward"));
     [app enqueue:@"Back" number:0 value:nil extra:nil];
-    assert([lastEvent(app)[@"number"] isEqual:@1]);
+    assert([takeEvent(app,@"SelectRoom")[@"number"] isEqual:@1]);
     state[@"room_id"] = @1;
     state[@"selected_room"] = @0;
     present(app,state);
     [app enqueue:@"ForwardHistory" number:0 value:nil extra:nil];
-    assert([lastEvent(app)[@"number"] isEqual:@4]);
+    assert([takeEvent(app,@"SelectRoom")[@"number"] isEqual:@4]);
+    selectRoom(state,4);
+    present(app,state);
+    assert([app.model[@"room_id"] isEqual:@4]);
+    [app enqueue:@"Back" number:0 value:nil extra:nil];
+    assert([takeEvent(app,@"SelectRoom")[@"number"] isEqual:@1]);
+    selectRoom(state,1);
+    present(app,state);
     puts("PASS visible-order slots, collapsed groups, unread and room history");
     [app.window setContentSize:NSMakeSize(390,520)];
     [app arrange];
@@ -405,6 +650,7 @@ static void checkRoutes(OTApp *app, NSMutableDictionary *state) {
     assert(app.sidebar.superview && !app.detail.superview);
     // Two quick clicks can resolve back to the original model in a single update.
     [app enqueue:@"SelectRoom" number:1 value:nil extra:nil];
+    assert([takeEvent(app,@"SelectRoom")[@"number"] isEqual:@1]);
     present(app,state);
     assert(app.detail.superview && !app.sidebar.superview);
     [app enqueue:@"ToggleSidebar" number:0 value:nil extra:nil];
@@ -417,11 +663,12 @@ static void checkRoutes(OTApp *app, NSMutableDictionary *state) {
     state[@"room_id"] = @2;
     state[@"selected_room"] = @1;
     state[@"room_title"] = rooms[1][@"title"];
+    assert([takeEvent(app,@"SelectRoom")[@"number"] isEqual:@2]);
     present(app,state);
     assert(app.detail.superview && !app.sidebar.superview);
     assert([control(app.conversation,NSButton.class,@"Conversation info") isEnabled]);
     [app enqueue:@"SelectRoom" number:1 value:nil extra:nil];
-    assert([lastEvent(app)[@"number"] isEqual:@1]);
+    assert([takeEvent(app,@"SelectRoom")[@"number"] isEqual:@1]);
     state[@"room_id"] = @1;
     state[@"selected_room"] = @0;
     state[@"room_title"] = rooms[0][@"title"];
@@ -441,7 +688,7 @@ static void checkRoutes(OTApp *app, NSMutableDictionary *state) {
     state[@"panel"] = @"manage";
     present(app,state);
     [app enqueue:@"EscapeKey" number:0 value:nil extra:nil];
-    assert([lastEvent(app)[@"action"] isEqual:@"ToggleInfoPanel"]);
+    takeEvent(app,@"ToggleInfoPanel");
     state[@"panel"] = @"search";
     state[@"search_tab"] = @2;
     state[@"server_search"] = @"Plan";
@@ -453,22 +700,37 @@ static void checkRoutes(OTApp *app, NSMutableDictionary *state) {
     assert(NSWidth(matches.frame)==NSWidth(matches.superview.bounds));
     assert(matches.tableColumns.firstObject.width==NSWidth(app.sidebar.frame));
     [matches selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
-    assert([lastEvent(app)[@"number"] isEqual:@4]);
+    assert([takeEvent(app,@"SelectRoom")[@"number"] isEqual:@4]);
     state[@"panel"] = @"";
     state[@"room_id"] = @4;
     state[@"selected_room"] = @3;
     present(app,state);
     assert(!app.sidebar.superview && app.detail.superview);
     [app enqueue:@"ToggleSidebar" number:0 value:nil extra:nil];
-    assert([lastEvent(app)[@"action"] isEqual:@"SetSearchTab"] && [lastEvent(app)[@"number"] isEqual:@2]);
+    assert([takeEvent(app,@"SelectRoom")[@"number"] isEqual:@1]);
+    selectRoom(state,1);
+    present(app,state);
+    assert(!app.sidebar.superview && app.detail.superview && [app.model[@"room_id"] isEqual:@4]);
+    takeEvent(app,@"OpenSearch");
     state[@"panel"] = @"search";
+    present(app,state);
+    assert(!app.sidebar.superview && app.detail.superview);
+    state[@"server_search"] = takeEvent(app,@"ServerSearchChange")[@"value"];
+    present(app,state);
+    assert(!app.sidebar.superview && app.detail.superview);
+    state[@"search_tab"] = takeEvent(app,@"SetSearchTab")[@"number"];
+    present(app,state);
+    assert([app.model[@"server_search"] isEqual:@"Plan"] && [app.model[@"search_tab"] isEqual:@2]);
+    assert(app.sidebar.superview && !app.detail.superview && !app.sidebar.page.hidden);
+    puts("PASS Back restores the room, search field and tab without showing interim pages");
     state[@"search_tab"] = @0;
     state[@"search_hits"] = @[@{@"id":@"remote-hit",@"chat":@"chat-ref",@"preview":@"Plan"}];
     present(app,state);
     NSButton *jump = control(app.sidebar.page,NSButton.class,@"Go to message");
     assert(jump);
     [jump performClick:nil];
-    assert([lastEvent(app)[@"extra"] isEqual:@"remote-hit"] && [lastEvent(app)[@"value"] isEqual:@"chat-ref"]);
+    NSDictionary *hit = takeEvent(app,@"JumpToHit");
+    assert([hit[@"extra"] isEqual:@"remote-hit"] && [hit[@"value"] isEqual:@"chat-ref"]);
     state[@"panel"] = @"";
     present(app,state);
     [app.window setContentSize:NSMakeSize(1170,650)];
@@ -589,6 +851,8 @@ int main(void) {
         checkNavigation(app,sample());
         checkReferences();
         checkRoutes(app,sample());
+        checkPendingRooms(app);
+        checkThreadJumps(app);
         checkRecovery(app,sample());
         return 0;
     }
