@@ -543,16 +543,16 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     if (_model && !_applying && _detail.superview && _sidebar.superview && !self.compact && NSWidth(_sidebar.frame)>=OTMinimumSidebar) _sidebarWidth = NSWidth(_sidebar.frame);
     [self layoutDetail];
 }
-- (void)windowDidResize:(NSNotification *)notification { [self arrange]; }
-- (void)syncTitlebar {
-    // At screen size AppKit can move the buttons without a resize notification.
-    // Update hit targets before the next click, even during the animation.
-    [self arrange];
+- (void)arrange {
+    [self arrangePanes];
+    // A queued click can arrive before AppKit draws the new header.
     [_split layoutSubtreeIfNeeded];
 }
-- (void)windowDidEndLiveResize:(NSNotification *)notification { [self syncTitlebar]; }
-- (void)windowDidEnterFullScreen:(NSNotification *)notification { [self syncTitlebar]; }
-- (void)windowDidExitFullScreen:(NSNotification *)notification { [self syncTitlebar]; }
+- (void)windowDidResize:(NSNotification *)notification { [self arrangePanes]; }
+// At screen size AppKit can move the buttons without a resize notification.
+- (void)windowDidEndLiveResize:(NSNotification *)notification { [self arrange]; }
+- (void)windowDidEnterFullScreen:(NSNotification *)notification { [self arrange]; }
+- (void)windowDidExitFullScreen:(NSNotification *)notification { [self arrange]; }
 - (NSApplicationPresentationOptions)window:(NSWindow *)window willUseFullScreenPresentationOptions:(NSApplicationPresentationOptions)options {
     return options | NSApplicationPresentationAutoHideToolbar;
 }
@@ -578,7 +578,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     if (!onlyPanel) _conversation.frame = NSMakeRect(0,0,_inspector.hidden ? width : MAX(1,width-panel),paneHeight);
     _inspector.frame = NSMakeRect(width-panel,0,panel,paneHeight);
 }
-- (void)arrange {
+- (void)arrangePanes {
     _sidebar.page.needsLayout = YES;
     _conversation.needsLayout = YES;
     _inspector.needsLayout = YES;
@@ -706,10 +706,10 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     BOOL hadSidebar = _sidebar.superview != nil;
     _inspector.hidden = welcome || left || !newPanel.length;
     _sidebar.page.showsChild = left && _parentPanels.count;
-    [self arrange];
     [_sidebar apply:model];
     [_conversation apply:model];
     [_inspector apply:left ? @{} : model];
+    [self arrange];
     if (previous) {
         if (welcome != wasWelcome) {
             OTTransition(welcome ? _welcome : _conversation.activeScroll,12,NO);

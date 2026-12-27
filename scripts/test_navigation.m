@@ -237,6 +237,41 @@ static void checkSplitThreadHeader(OTApp *app) {
     puts("PASS split thread actions share a center line with chat actions with or without the sidebar");
 }
 
+static void checkImmediateBackTarget(OTApp *app) {
+    NSMutableDictionary *state = sample();
+    state[@"panel"] = @"";
+    state[@"sidebar_visible"] = @NO;
+    app.showList = NO;
+    [app.window setContentSize:NSMakeSize(390,520)];
+    present(app,state);
+    NSRect original = buttonRect(control(app.conversation,NSButton.class,@"Show chats"));
+    // An input event can already be queued. Don't let present() force layout before hit-testing.
+    for (NSString *panel in @[@"info",@""]) {
+        state[@"panel"] = panel;
+        NSString *label = panel.length ? @"Close inspector" : @"Show chats";
+        [app apply:[state copy]];
+        NSButton *back = control(app.split,NSButton.class,label);
+        assert(NSEqualRects(buttonRect(back),original));
+        state[@"status_banner"] = @"Offline";
+        state[@"reconnect"] = @YES;
+        [app apply:[state copy]];
+        assert(NSMaxY(buttonRect(back)) < NSMinY(buttonRect(app.reconnect)));
+        state[@"status_banner"] = @"";
+        state[@"reconnect"] = @NO;
+        [app apply:[state copy]];
+        assert(NSEqualRects(buttonRect(back),original));
+    }
+    state[@"status_banner"] = @"Offline";
+    present(app,state);
+    [app enqueue:@"ToggleSidebar" number:0 value:nil extra:nil];
+    assert(!app.detail.superview);
+    state[@"status_banner"] = @"";
+    present(app,state);
+    [app enqueue:@"SelectRoom" number:1 value:nil extra:nil];
+    assert(NSEqualRects(buttonRect(control(app.conversation,NSButton.class,@"Show chats")),original));
+    puts("PASS Back receives the next click immediately after opening Info or clearing a warning");
+}
+
 static void checkTitlebarNavigation(OTApp *app) {
     NSMutableDictionary *state = sample();
     state[@"panel"] = @"";
@@ -1281,6 +1316,7 @@ int main(void) {
         checkTransitionInset();
         checkFixedPaneInsets(app);
         checkSplitThreadHeader(app);
+        checkImmediateBackTarget(app);
         return 0;
     }
 }
