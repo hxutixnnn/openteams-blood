@@ -101,6 +101,8 @@ Check both appearances and include the window width in your report. The previews
 
 Hide the sidebar before entering full screen. Back should use the left margin as soon as the window expands and stay there through a theme change. When you leave full screen, Back should clear the green window button. Repeat with the sidebar visible and hide it after entering full screen.
 
+Open Saved Messages with a 270-point sidebar. Enter and leave full screen without changing the sidebar width. The heading should recenter when the window buttons hide and clear the green button when they return. Try the same transition with an offline banner. In a split thread, check that Close lines up with Find with the sidebar both shown and hidden.
+
 - Below 700 points, the window shows one destination at a time.
 - Below 671 points of conversation width, a thread replaces the chat.
 - If an inspector leaves less than 360 points for the chat, the sidebar hides.

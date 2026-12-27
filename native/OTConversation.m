@@ -1234,11 +1234,13 @@ static NSString *messageStatus(NSDictionary *msg) {
     return content;
 }
 
+- (CGFloat)headerCenterY { return _sidebarHidden ? OTTitlebarHeight/2 : 30; }
+
 - (CGFloat)header:(CGFloat)width leading:(CGFloat)left {
     BOOL channel = [_model[@"room_channel"] boolValue];
     BOOL pinned = [_model[@"room_pinned"] boolValue];
     BOOL muted = [_model[@"room_muted"] boolValue];
-    CGFloat top = _sidebarHidden ? OTTitlebarHeight/2-OTActionRadius : 8;
+    CGFloat top = self.headerCenterY-OTActionRadius;
     CGFloat x = width-94;
     OTChatSurface *group = [self controlGroup:NSMakeRect(x,top,84,44) radius:OTActionRadius interactive:YES];
     [self button:group frame:NSMakeRect(2,2,40,40) title:@"Find in chat" icon:@"magnifyingglass" event:action(@"Find",nil,nil)];
@@ -1501,12 +1503,12 @@ static NSString *messageStatus(NSDictionary *msg) {
         CGFloat x = NSMinX(frames.thread), threadWidth = NSWidth(frames.thread);
         BOOL hasBack = threadOnly && _sidebarHidden;
         CGFloat left = hasBack ? leading : x+10;
-        CGFloat titleY = hasBack ? 7 : 10;
+        CGFloat titleY = self.headerCenterY-19;
         CGFloat w = width-left-(hasBack ? 24 : 72);
         label(_chrome,@"Thread",NSMakeRect(left+8,titleY,w,21),16,NSFontWeightSemibold,NSColor.labelColor);
         label(_chrome,_model[@"room_title"],NSMakeRect(left+8,titleY+21,w,17),12,NSFontWeightRegular,NSColor.secondaryLabelColor);
         if (!hasBack) {
-            OTChatSurface *close = [self controlGroup:NSMakeRect(width-50,10,40,40) radius:20 interactive:YES];
+            OTChatSurface *close = [self controlGroup:NSMakeRect(width-50,self.headerCenterY-20,40,40) radius:20 interactive:YES];
             [self button:close frame:NSMakeRect(2,2,36,36) title:@"Close thread" icon:@"xmark" event:action(@"CloseThread",nil,nil)];
         }
         CGFloat bottom = [self compose:_reply x:x width:threadWidth];
