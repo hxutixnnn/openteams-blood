@@ -1,18 +1,10 @@
 Package {
     name: "openteams_blood"
     entry: "openteams_blood.main"
-    deps: [
-        Dep {
-            name: "ui"
-            source: .Blood
-            allow_ffi: true
-            allow_callbacks: ["blood_ui_live_relayout_cb"]
-        }
-    ]
     ffi: Ffi {
         symbols: ["ot_*"]
         macos: Link {
-            c_sources: ["native/openteams_mac.m"]
+            c_sources: ["native/openteams_mac.m", "native/OTApp.m", "native/OTSidebar.m", "native/OTConversation.m", "native/OTInspector.m"]
             c_flags: ["-fobjc-arc"]
             frameworks: ["Foundation", "Security", "AppKit", "WebKit", "UserNotifications"]
         }

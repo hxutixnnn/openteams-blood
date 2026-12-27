@@ -1,0 +1,764 @@
+#import "OTUI.h"
+
+@interface OTChatSurface : NSView
+@property NSColor *fill;
+@property NSColor *stroke;
+@property CGFloat radius;
+@end
+
+@implementation OTChatSurface
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, .5, .5)
+                                                         xRadius:_radius yRadius:_radius];
+    if (_fill) { [_fill setFill]; [path fill]; }
+    if (_stroke) { [_stroke setStroke]; [path stroke]; }
+}
+@end
+
+static OTChatSurface *surface(NSView *parent, NSRect frame, NSColor *fill, CGFloat radius) {
+    OTChatSurface *view = [[OTChatSurface alloc] initWithFrame:frame];
+    view.fill = fill;
+    view.radius = radius;
+    [parent addSubview:view];
+    return view;
+}
+
+static void line(NSView *parent, CGFloat x, CGFloat y, CGFloat width, CGFloat height) {
+    NSBox *rule = [[NSBox alloc] initWithFrame:NSMakeRect(x, y, width, height)];
+    rule.boxType = NSBoxSeparator;
+    [parent addSubview:rule];
+}
+
+static NSTextField *label(NSView *parent, NSString *text, NSRect frame, CGFloat size,
+                          NSFontWeight weight, NSColor *color) {
+    NSTextField *field = [NSTextField labelWithString:text ?: @""];
+    field.font = [NSFont systemFontOfSize:size weight:weight];
+    field.textColor = color;
+    field.lineBreakMode = NSLineBreakByTruncatingTail;
+    field.allowsExpansionToolTips = YES;
+    field.frame = frame;
+    [parent addSubview:field];
+    return field;
+}
+
+static CGFloat paragraph(NSView *parent, NSString *text, CGFloat x, CGFloat y, CGFloat width,
+                         CGFloat size, NSColor *color) {
+    NSTextField *field = [NSTextField wrappingLabelWithString:text ?: @""];
+    field.font = [NSFont systemFontOfSize:size];
+    field.textColor = color;
+    field.selectable = YES;
+    field.preferredMaxLayoutWidth = width;
+    CGFloat height = ceil([field.cell cellSizeForBounds:NSMakeRect(0,0,width,CGFLOAT_MAX)].height);
+    field.frame = NSMakeRect(x,y,width,height);
+    [parent addSubview:field];
+    return y + height;
+}
+
+static void avatar(NSView *parent, NSString *initials, NSString *name, CGFloat x, CGFloat y, CGFloat size) {
+    NSArray *colors = @[NSColor.systemIndigoColor, NSColor.systemTealColor, NSColor.systemPurpleColor,
+                        NSColor.systemPinkColor, NSColor.systemBlueColor, NSColor.systemOrangeColor];
+    NSColor *color = colors[name.hash % colors.count];
+    OTChatSurface *circle = surface(parent, NSMakeRect(x,y,size,size), [color colorWithAlphaComponent:.15], size/2);
+    label(circle, initials, NSMakeRect(0, floor(size/2)-8, size,17), 12, NSFontWeightSemibold, color).alignment = NSTextAlignmentCenter;
+}
+
+static NSScrollView *scrollView(NSView *parent, NSView *document, NSString *name) {
+    NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0,0,200,50)];
+    scroll.hasVerticalScroller = YES;
+    scroll.autohidesScrollers = YES;
+    scroll.drawsBackground = NO;
+    scroll.documentView = document;
+    [scroll setAccessibilityLabel:name];
+    [parent addSubview:scroll];
+    return scroll;
+}
+
+static NSDictionary *findBy(NSArray *items, NSString *key, id value) {
+    for (NSDictionary *item in items) if ([item[key] isEqual:value]) return item;
+    return nil;
+}
+
+static NSString *replyCount(NSArray *replies) {
+    return replies.count == 1 ? @"1 reply" : [NSString stringWithFormat:@"%lu replies", (unsigned long)replies.count];
+}
+
+@interface OTChatInput : NSTextView
+@property NSString *placeholder;
+@property NSString *change;
+@property NSString *submit;
+@end
+
+@implementation OTChatInput
+- (void)drawRect:(NSRect)rect {
+    [super drawRect:rect];
+    if (!self.string.length) {
+        [_placeholder drawAtPoint:NSMakePoint(5, 3)
+                   withAttributes:@{NSFontAttributeName:self.font, NSForegroundColorAttributeName:NSColor.placeholderTextColor}];
+    }
+}
+@end
+
+@interface OTConversation () <NSTextViewDelegate>
+@end
+
+@implementation OTConversation {
+    OTEmit _emit;
+    NSDictionary *_model, *_parent, *_room;
+    OTChatSurface *_chrome;
+    NSScrollView *_mainScroll, *_threadScroll;
+    OTChatInput *_composer, *_reply, *_edit;
+    NSArray *_timelineKey, *_threadKey;
+    BOOL _focusOnLayout, _refresh;
+}
+
+- (BOOL)isFlipped { return YES; }
+
+- (OTChatInput *)input:(NSString *)placeholder change:(NSString *)change submit:(NSString *)submit {
+    OTChatInput *input = [[OTChatInput alloc] initWithFrame:NSMakeRect(0,0,200,24)];
+    input.change = change;
+    input.submit = submit;
+    input.placeholder = placeholder;
+    [input setAccessibilityLabel:placeholder];
+    input.delegate = self;
+    input.richText = NO;
+    input.importsGraphics = NO;
+    input.allowsUndo = YES;
+    input.drawsBackground = NO;
+    input.font = [NSFont systemFontOfSize:14];
+    input.textContainerInset = NSMakeSize(0,3);
+    input.verticallyResizable = YES;
+    input.horizontallyResizable = NO;
+    input.autoresizingMask = NSViewWidthSizable;
+    input.textContainer.containerSize = NSMakeSize(200, CGFLOAT_MAX);
+    input.textContainer.widthTracksTextView = YES;
+    scrollView(self,input,placeholder).hidden = YES;
+    return input;
+}
+
+- (instancetype)initWithEmit:(OTEmit)emit {
+    if ((self = [super initWithFrame:NSZeroRect])) {
+        _emit = [emit copy];
+        _chrome = surface(self,NSZeroRect,nil,0);
+        _mainScroll = scrollView(self,[OTChatSurface new],@"Messages");
+        _threadScroll = scrollView(self,[OTChatSurface new],@"Thread replies");
+        _composer = [self input:@"Write a message" change:@"ComposerChange" submit:@"SendMessage"];
+        _reply = [self input:@"Write a reply" change:@"ThreadComposerChange" submit:@"SendThreadReply"];
+        _edit = [self input:@"Edit message" change:@"EditFieldChange" submit:@"CommitEdit"];
+    }
+    return self;
+}
+
+- (void)drawRect:(NSRect)dirty {
+    [NSColor.textBackgroundColor setFill];
+    NSRectFill(dirty);
+}
+
+- (void)sync:(OTChatInput *)input text:(NSString *)text reset:(BOOL)reset {
+    if (reset) {
+        [input unmarkText];
+        [input.undoManager removeAllActionsWithTarget:input];
+    }
+    if (input.hasMarkedText || [input.string isEqualToString:text]) return;
+    input.string = text ?: @"";
+    input.selectedRange = NSMakeRange(input.string.length,0);
+    [input scrollRangeToVisible:input.selectedRange];
+}
+
+- (void)apply:(NSDictionary *)model {
+    if ([_model isEqual:model]) return;
+    BOOL roomChanged = ![_model[@"room_id"] isEqual:model[@"room_id"]];
+    BOOL editChanged = roomChanged || ![_model[@"editing_msg_id"] isEqual:model[@"editing_msg_id"]];
+    BOOL threadChanged = roomChanged || ![_model[@"open_thread_msg_id"] isEqual:model[@"open_thread_msg_id"]];
+    _model = model;
+    _room = findBy(model[@"rooms"], @"index", model[@"selected_room"]);
+    _parent = [model[@"open_thread_msg_id"] unsignedLongLongValue] ?
+        findBy(model[@"messages"], @"id", model[@"open_thread_msg_id"]) : nil;
+    if (!_room && _timelineKey) {
+        _timelineKey = nil;
+        [_mainScroll.documentView setSubviews:@[]];
+    }
+    if (!_parent && _threadKey) {
+        _threadKey = nil;
+        [_threadScroll.documentView setSubviews:@[]];
+    }
+    [self sync:_composer text:model[@"composer"] reset:roomChanged];
+    [self sync:_reply text:model[@"thread_composer"] reset:threadChanged];
+    [self sync:_edit text:model[@"edit_field"] reset:editChanged];
+    _focusOnLayout |= !roomChanged && (editChanged || threadChanged);
+    _refresh = YES;
+    self.needsLayout = YES;
+}
+
+- (void)focusComposer {
+    [self layoutSubtreeIfNeeded];
+    if (!_room) return;
+    OTChatInput *input = !_edit.enclosingScrollView.hidden ? _edit : _parent ? _reply : _composer;
+    [self.window makeFirstResponder:input];
+}
+
+- (void)textDidChange:(NSNotification *)note {
+    OTChatInput *input = note.object;
+    if (!input.hasMarkedText) _emit(input.change,0,input.string,@"");
+}
+
+- (BOOL)textView:(NSTextView *)view doCommandBySelector:(SEL)command {
+    if (view.hasMarkedText) return NO;
+    OTChatInput *input = (OTChatInput *)view;
+    if (command == @selector(insertNewline:)) {
+        if (NSApp.currentEvent.modifierFlags & NSEventModifierFlagShift) [view insertText:@"\n" replacementRange:view.selectedRange];
+        else if ([input.string stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length)
+            _emit(input.submit,0,@"",@"");
+        return YES;
+    }
+    if (command == @selector(cancelOperation:)) {
+        _emit(@"EscapeKey",0,@"",@"");
+        return YES;
+    }
+    return NO;
+}
+
+static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
+    return @[name, mid ?: @0, value ?: @""];
+}
+
+- (void)performAction:(id)sender {
+    NSArray *args = [sender isKindOfClass:NSMenuItem.class] ? [sender representedObject] : [[sender cell] representedObject];
+    NSString *name = args[0];
+    if ([name isEqual:@"DeleteMsg"]) {
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = @"Delete this message?";
+        alert.informativeText = @"This removes the message from the conversation.";
+        [alert addButtonWithTitle:@"Cancel"];
+        [alert addButtonWithTitle:@"Delete"].hasDestructiveAction = YES;
+        NSNumber *roomID = _model[@"room_id"];
+        [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
+            if (result == NSAlertSecondButtonReturn && [roomID isEqual:self->_model[@"room_id"]])
+                self->_emit(name,[args[1] unsignedLongLongValue],@"",@"");
+        }];
+        return;
+    }
+    _emit(name,[args[1] unsignedLongLongValue],args[2],args.count > 3 ? args[3] : @"");
+    if ([name hasPrefix:@"Insert"] || [name isEqual:@"SendMessage"]) [self.window makeFirstResponder:_composer];
+    if ([name isEqual:@"SetThreadReplyTarget"] || [name isEqual:@"SendThreadReply"]) [self.window makeFirstResponder:_reply];
+}
+
+- (NSButton *)button:(NSView *)parent frame:(NSRect)rect title:(NSString *)title icon:(NSString *)symbol event:(NSArray *)event {
+    NSButton *button = [NSButton buttonWithTitle:title target:self action:@selector(performAction:)];
+    button.frame = rect;
+    button.bordered = NO;
+    button.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+    button.cell.lineBreakMode = NSLineBreakByTruncatingTail;
+    button.cell.representedObject = event;
+    button.toolTip = title;
+    [button setAccessibilityLabel:title];
+    if (symbol) {
+        button.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:title];
+        button.imagePosition = NSImageOnly;
+        button.contentTintColor = NSColor.secondaryLabelColor;
+    } else {
+        button.contentTintColor = NSColor.controlAccentColor;
+    }
+    [parent addSubview:button];
+    return button;
+}
+
+- (void)item:(NSMenu *)menu title:(NSString *)title icon:(NSString *)icon event:(NSArray *)event {
+    NSMenuItem *item = [menu addItemWithTitle:title action:@selector(performAction:) keyEquivalent:@""];
+    item.target = self;
+    item.representedObject = event;
+    if (icon) item.image = [NSImage imageWithSystemSymbolName:icon accessibilityDescription:nil];
+}
+
+- (void)showMenu:(NSButton *)button {
+    [button.menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,NSHeight(button.bounds)) inView:button];
+}
+
+- (NSMenu *)messageMenu:(NSDictionary *)msg {
+    NSMenu *menu = [NSMenu new];
+    NSNumber *mid = msg[@"id"];
+    [self item:menu title:@"Reply in thread" icon:@"arrowshape.turn.up.left" event:action(@"OpenThread",mid,nil)];
+    [self item:menu title:@"Forward…" icon:@"arrowshape.turn.up.right" event:action(@"OpenForward",mid,nil)];
+    [self item:menu title:@"Copy text" icon:@"doc.on.doc" event:action(@"CopyText",nil,msg[@"body"])];
+    [self item:menu title:@"Copy message link" icon:@"link" event:action(@"CopyMsgLink",mid,nil)];
+    [menu addItem:NSMenuItem.separatorItem];
+    [self item:menu title:[msg[@"pinned"] boolValue] ? @"Unpin" : @"Pin" icon:@"pin" event:action(@"TogglePinMessage",mid,nil)];
+    [self item:menu title:[msg[@"saved"] boolValue] ? @"Remove from saved" : @"Save" icon:@"bookmark" event:action(@"ToggleSaveMessage",mid,nil)];
+    [self item:menu title:[msg[@"translated_body"] length] ? @"Hide translation" : @"Translate" icon:@"globe" event:action(@"TranslateMsg",mid,nil)];
+    [self item:menu title:[msg[@"reminder_due_ms"] longLongValue] ? @"Remove reminder" : @"Remind me" icon:@"bell" event:action(@"ToggleReminder",mid,nil)];
+    if ([msg[@"from_me"] boolValue]) {
+        [menu addItem:NSMenuItem.separatorItem];
+        [self item:menu title:@"Edit…" icon:@"pencil" event:action(@"StartEdit",mid,nil)];
+        [self item:menu title:@"Delete…" icon:@"trash" event:action(@"DeleteMsg",mid,nil)];
+    }
+    return menu;
+}
+
+- (void)chooseEmoji:(NSButton *)button {
+    NSMenu *menu = [NSMenu new];
+    NSNumber *mid = button.cell.representedObject;
+    if (!mid) {
+        for (NSString *recent in _model[@"recent_emojis"]) {
+            NSString *glyph = findBy(_model[@"reaction_keys"],@"key",recent)[@"glyph"];
+            BOOL custom = findBy(_model[@"custom_emojis"],@"display_name",recent) != nil;
+            NSString *title = custom ? [NSString stringWithFormat:@":%@:",recent] : glyph ?: recent;
+            [self item:menu title:title icon:nil event:action(custom ? @"InsertCustomEmoji" : @"InsertShortcode",nil,glyph ?: recent)];
+            if (menu.numberOfItems == 6) break;
+        }
+        if (menu.numberOfItems) [menu addItem:NSMenuItem.separatorItem];
+    }
+    for (NSDictionary *entry in _model[mid ? @"reaction_keys" : @"emoji_catalog"]) {
+        NSString *title = [NSString stringWithFormat:@"%@  %@",entry[@"glyph"],entry[@"label"]];
+        if (![menu itemWithTitle:title])
+            [self item:menu title:title icon:nil event:action(mid ? @"React" : @"InsertShortcode",mid,entry[mid ? @"key" : @"glyph"])];
+    }
+    NSArray *custom = _model[@"custom_emojis"];
+    if (custom.count) [menu addItem:NSMenuItem.separatorItem];
+    for (NSUInteger i=0; i<custom.count; i++) {
+        NSString *name = custom[i][@"display_name"];
+        [self item:menu title:[NSString stringWithFormat:@":%@:",name] icon:nil
+             event:mid ? action(@"ReactCustom",mid,@(i).stringValue) : action(@"InsertCustomEmoji",nil,name)];
+    }
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,NSHeight(button.bounds)) inView:button];
+}
+
+- (CGFloat)attachments:(NSDictionary *)msg in:(NSView *)card y:(CGFloat)y width:(CGFloat)width {
+    NSDictionary *preview = msg[@"link_preview"];
+    BOOL loaded = [preview[@"url"] length] > 0;
+    NSString *url = loaded ? preview[@"url"] : msg[@"url"];
+    if (url.length) {
+        OTChatSurface *link = surface(card,NSMakeRect(12,y+6,width,30),[NSColor.controlAccentColor colorWithAlphaComponent:.07],7);
+        CGFloat top = 4;
+        if ([preview[@"title"] length]) {
+            label(link,preview[@"title"],NSMakeRect(8,top+2,width-16,17),13,NSFontWeightSemibold,NSColor.labelColor);
+            top += 20;
+        }
+        if ([preview[@"description"] length])
+            top = paragraph(link,preview[@"description"],8,top+2,width-16,12,NSColor.secondaryLabelColor);
+        BOOL canPreview = !loaded && ([url.lowercaseString hasPrefix:@"https://"] || [url.lowercaseString hasPrefix:@"http://"]);
+        NSButton *open = [self button:link frame:NSMakeRect(8,top,width-(canPreview?80:16),23) title:url icon:nil event:action(@"OpenMsgUrl",nil,url)];
+        open.alignment = NSTextAlignmentLeft;
+        if (canPreview)
+            [self button:link frame:NSMakeRect(width-70,top,65,23) title:@"Preview" icon:nil event:action(@"FetchMsgPreview",msg[@"id"],url)];
+        [link setFrameSize:NSMakeSize(width,top+27)];
+        y += NSHeight(link.frame)+6;
+    }
+    for (NSDictionary *file in msg[@"file_attachments"]) {
+        NSString *name = file[@"name"];
+        NSButton *button = [self button:card frame:NSMakeRect(12,y+4,width,24) title:name
+                                   icon:nil event:@[@"OpenFilePreview",@0,name,file[@"url"]]];
+        button.image = [NSImage imageWithSystemSymbolName:@"paperclip" accessibilityDescription:@"Attachment"];
+        button.imagePosition = NSImageLeading;
+        button.alignment = NSTextAlignmentLeft;
+        y += 28;
+    }
+    for (NSString *text in msg[@"attachments"]) {
+        if ([msg[@"file_attachments"] count] && [text hasPrefix:@"File: "]) continue;
+        y = paragraph(card,text,12,y+4,width,12,NSColor.secondaryLabelColor);
+    }
+    return y;
+}
+
+- (CGFloat)footer:(NSDictionary *)msg in:(NSView *)card y:(CGFloat)y width:(CGFloat)width {
+    NSMutableArray *reactions = [NSMutableArray arrayWithArray:msg[@"reactions"]];
+    if ([msg[@"likes"] integerValue] && !findBy(reactions,@"key",@"like"))
+        [reactions addObject:@{@"key":@"like",@"count":msg[@"likes"],@"by_me":msg[@"liked_by_me"] ?: @NO}];
+    CGFloat x = 0;
+    for (NSDictionary *entry in reactions) {
+        if (![entry[@"count"] integerValue]) continue;
+        NSString *key = entry[@"key"];
+        NSString *glyph = findBy(_model[@"reaction_keys"],@"key",key)[@"glyph"] ?: [NSString stringWithFormat:@":%@:",key];
+        NSString *text = [NSString stringWithFormat:@"%@  %@",glyph,entry[@"count"]];
+        CGFloat w = MIN(width,ceil([text sizeWithAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:13]}].width)+20);
+        if (x+w > width) { x=0; y+=28; }
+        BOOL mine = [entry[@"by_me"] boolValue];
+        NSColor *tint = mine ? NSColor.controlAccentColor : NSColor.labelColor;
+        OTChatSurface *chip = surface(card,NSMakeRect(12+x,y+5,w,24),[tint colorWithAlphaComponent:mine ? .14 : .06],12);
+        NSButton *button = [self button:chip frame:chip.bounds title:text icon:nil event:action(@"React",msg[@"id"],key)];
+        button.contentTintColor = mine ? tint : NSColor.secondaryLabelColor;
+        button.toolTip = [NSString stringWithFormat:@"%@ %@ reaction",mine ? @"Remove" : @"Add",key];
+        [button setAccessibilityLabel:[NSString stringWithFormat:@"%@, %@ total",button.toolTip,entry[@"count"]]];
+        x+=w+5;
+    }
+    BOOL channel = [_model[@"room_channel"] boolValue];
+    if (channel || [msg[@"replies"] count]) {
+        if (x+105 > width && x>0) { y+=28; x=0; }
+        NSString *title = [msg[@"replies"] count] ? replyCount(msg[@"replies"]) : @"Reply";
+        NSButton *button = [self button:card frame:NSMakeRect(12+x,y+5,MIN(width-x,105),24) title:title icon:nil event:action(@"OpenThread",msg[@"id"],nil)];
+        button.image = [NSImage imageWithSystemSymbolName:@"arrowshape.turn.up.left" accessibilityDescription:nil];
+        button.imagePosition = NSImageLeading;
+        button.alignment = NSTextAlignmentLeft;
+        x++;
+    }
+    return y+(x>0?29:0);
+}
+
+- (CGFloat)message:(NSDictionary *)msg in:(NSView *)doc at:(CGFloat)y thread:(BOOL)thread parent:(BOOL)parent {
+    NSNumber *mid = msg[@"id"];
+    BOOL mine = [msg[@"from_me"] boolValue];
+    BOOL channel = [_model[@"room_channel"] boolValue];
+    BOOL deleted = [msg[@"deleted"] boolValue];
+    BOOL target = thread && !parent && [mid isEqual:_model[@"thread_reply_target_id"]];
+    BOOL selected = target || (!thread && ([mid isEqual:_parent[@"id"]] || [mid isEqual:_model[@"editing_msg_id"]]));
+    CGFloat roomWidth = NSWidth(doc.frame);
+    BOOL bubble = !thread && !channel;
+    CGFloat margin = roomWidth < 430 ? 10 : 20;
+    BOOL face = !thread && (!mine || channel) && roomWidth >= 400;
+    CGFloat width = roomWidth-margin*2-(face?42:0);
+    if (bubble) {
+        CGFloat natural = [msg[@"body"] sizeWithAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:14]}].width;
+        BOOL rich = [msg[@"url"] length] || [msg[@"file_attachments"] count] || [msg[@"translated_body"] length];
+        width = MIN(width, MIN(590, MAX(rich ? 390 : 275, natural+34)));
+    }
+    CGFloat x = bubble && mine ? roomWidth-margin-width : margin+(face?42:0);
+    NSColor *accent = NSColor.controlAccentColor;
+    NSColor *fill = thread ? nil : [NSColor.labelColor colorWithAlphaComponent:channel ? .026 : .052];
+    if (selected || (bubble && mine)) fill = [accent colorWithAlphaComponent:.115];
+    OTChatSurface *card = surface(doc,NSMakeRect(x,y,width,50),fill,12);
+    if (selected || (channel && !thread)) card.stroke = selected ? accent : NSColor.separatorColor;
+    if (face) avatar(doc,msg[@"initials"],msg[@"sender"],margin,y+3,32);
+    CGFloat right = width-8;
+    if (!thread && !deleted) {
+        NSButton *more = [self button:card frame:NSMakeRect(right-24,5,24,24) title:@"Message actions" icon:@"ellipsis" event:nil];
+        more.action = @selector(showMenu:);
+        more.menu = [self messageMenu:msg];
+        card.menu = more.menu;
+        right -= 25;
+        NSButton *react = [self button:card frame:NSMakeRect(right-24,5,24,24) title:@"Add reaction" icon:@"face.smiling" event:nil];
+        react.cell.representedObject = mid;
+        react.action = @selector(chooseEmoji:);
+        right -= 25;
+    }
+    if (!deleted && ((bubble && !thread) || (thread && !parent && !channel))) {
+        NSArray *event = thread ? action(@"SetThreadReplyTarget",target ? @0 : mid,nil) : action(@"OpenThread",mid,nil);
+        NSButton *reply = [self button:card frame:NSMakeRect(right-24,5,24,24) title:thread ? @"Quote reply" : @"Reply in thread" icon:@"arrowshape.turn.up.left" event:event];
+        if (selected) reply.contentTintColor = accent;
+        right -= 25;
+    }
+    CGFloat inner = width-24;
+    CGFloat timeWidth = MIN(86,MIN((right-14)*.48,ceil([msg[@"time"] sizeWithAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:11]}].width)+6));
+    label(card,msg[@"time"],NSMakeRect(right-timeWidth,10,timeWidth,16),11,NSFontWeightRegular,NSColor.secondaryLabelColor);
+    NSString *sender = mine && bubble ? @"You" : msg[@"sender"];
+    label(card,sender,NSMakeRect(12,9,right-timeWidth-16,18),13,NSFontWeightSemibold,NSColor.labelColor);
+    CGFloat top = 29;
+    if (!deleted) {
+        NSMutableArray *tags = [NSMutableArray array];
+        NSInteger importance = [msg[@"importance"] integerValue];
+        if (importance) [tags addObject:importance==2 ? @"Urgent" : @"Important"];
+        if ([msg[@"urgent_acked"] boolValue]) [tags addObject:@"Acknowledged"];
+        if ([msg[@"pinned"] boolValue]) [tags addObject:@"Pinned"];
+        if ([msg[@"saved"] boolValue]) [tags addObject:@"Saved"];
+        if ([msg[@"reminder_due_ms"] longLongValue]>0) [tags addObject:@"Reminder set"];
+        if ([msg[@"edited"] boolValue]) [tags addObject:@"Edited"];
+        if ([msg[@"reply_to_sender"] length]) [tags addObject:[@"↳ " stringByAppendingString:msg[@"reply_to_sender"]]];
+        NSInteger delivery = [msg[@"delivery_state"] integerValue];
+        if (delivery == 1) [tags addObject:@"Sending…"];
+        if (delivery == 2) [tags addObject:@"Failed"];
+        if (!delivery && mine && !thread) [tags addObject:[msg[@"read"] boolValue] ? @"Seen" : @"Sent"];
+        NSColor *tone = (delivery==2 || importance==2) ? NSColor.systemRedColor : importance ? NSColor.systemOrangeColor : NSColor.secondaryLabelColor;
+        if (tags.count) top = paragraph(card,[tags componentsJoinedByString:@"  ·  "],12,top,inner,11,tone)+3;
+        if (!thread && delivery == 2) {
+            [self button:card frame:NSMakeRect(12,top,65,21) title:@"Retry" icon:nil event:action(@"RetryFailed",mid,nil)];
+            top+=23;
+        }
+        if (!thread && importance==2 && !mine && ![msg[@"urgent_acked"] boolValue]) {
+            [self button:card frame:NSMakeRect(12,top,105,22) title:@"Acknowledge" icon:nil event:action(@"AckUrgent",mid,nil)];
+            top+=24;
+        }
+    }
+    top = paragraph(card,msg[@"body"],12,top,inner,14,deleted ? NSColor.secondaryLabelColor : NSColor.labelColor);
+    if (!deleted && !thread) {
+        if ([msg[@"translated_body"] length]) {
+            NSString *translation = [NSString stringWithFormat:@"Translated (%@)  %@",msg[@"translated_lang"],msg[@"translated_body"]];
+            top = paragraph(card,translation,12,top+6,inner,13,NSColor.secondaryLabelColor);
+        }
+        top = [self attachments:msg in:card y:top width:inner];
+        top = [self footer:msg in:card y:top width:inner];
+    }
+    [card setFrameSize:NSMakeSize(width,top+10)];
+    return y + NSHeight(card.frame) + (thread?3:12);
+}
+
+- (CGFloat)divider:(NSView *)doc text:(NSString *)text y:(CGFloat)y {
+    CGFloat w = NSWidth(doc.bounds);
+    CGFloat space = MAX(0,(w-160)/2-15);
+    line(doc,15,y+12,space,1);
+    label(doc,text,NSMakeRect((w-160)/2,y+4,160,17),11,NSFontWeightSemibold,NSColor.secondaryLabelColor).alignment = NSTextAlignmentCenter;
+    line(doc,(w+160)/2,y+12,space,1);
+    return y+35;
+}
+
+- (void)timeline:(NSScrollView *)scroll frame:(NSRect)frame thread:(BOOL)thread {
+    NSView *doc = scroll.documentView;
+    CGFloat oldY = NSMinY(scroll.documentVisibleRect);
+    BOOL atBottom = NSMaxY(scroll.documentVisibleRect) >= NSHeight(doc.frame)-12;
+    scroll.frame = frame;
+    CGFloat width = floor(scroll.contentSize.width);
+    NSArray *old = thread ? _threadKey : _timelineKey;
+    NSArray *key = @[_model[@"room_id"] ?: @0,thread ? _parent[@"id"] : @0,@(width),
+                     thread ? _parent : (_model[@"messages"] ?: @[]),
+                     _model[@"room_channel"] ?: @NO, _model[@"room_loaded"] ?: @NO,
+                     _model[thread ? @"thread_reply_target_id" : @"editing_msg_id"] ?: @0,
+                     _model[@"open_thread_msg_id"] ?: @0];
+    BOOL changed = ![old.firstObject isEqual:key[0]] || ![old[1] isEqual:key[1]];
+    if (![old isEqual:key]) {
+        if (thread) _threadKey=key; else _timelineKey=key;
+        doc.subviews = @[];
+        [doc setFrameSize:NSMakeSize(width,1)];
+        CGFloat y = 12;
+        if (thread) {
+            y = [self message:_parent in:doc at:y thread:YES parent:YES];
+            y = [self divider:doc text:replyCount(_parent[@"replies"]) y:y+4];
+            for (NSDictionary *reply in _parent[@"replies"]) y=[self message:reply in:doc at:y thread:YES parent:NO];
+        } else {
+            NSDateFormatter *format = [NSDateFormatter new];
+            format.dateStyle = NSDateFormatterMediumStyle;
+            format.doesRelativeDateFormatting = YES;
+            NSString *previous = nil;
+            for (NSDictionary *msg in _model[@"messages"]) {
+                long long ms = [msg[@"arrival_ms"] longLongValue];
+                if (ms > 0) {
+                    NSString *day = [format stringFromDate:[NSDate dateWithTimeIntervalSince1970:ms/1000.]];
+                    if (![previous isEqual:day]) y = [self divider:doc text:day y:y];
+                    previous = day;
+                }
+                y = [self message:msg in:doc at:y thread:NO parent:NO];
+            }
+            if (![_model[@"messages"] count]) {
+                NSString *empty = [_model[@"room_loaded"] boolValue] ? @"No messages yet" : @"Loading messages…";
+                label(doc,empty,NSMakeRect(0,40,width,24),14,NSFontWeightMedium,NSColor.secondaryLabelColor).alignment = NSTextAlignmentCenter;
+                y = 80;
+            }
+        }
+        [doc setFrameSize:NSMakeSize(width,y+4)];
+    }
+    CGFloat bottom = MAX(0,NSHeight(doc.frame)-scroll.contentSize.height);
+    [doc scrollPoint:NSMakePoint(0,(changed || atBottom) ? bottom : MIN(oldY,bottom))];
+}
+
+- (CGFloat)header:(CGFloat)width {
+    BOOL channel = [_model[@"room_channel"] boolValue];
+    BOOL pinned = [_model[@"room_pinned"] boolValue];
+    BOOL muted = [_model[@"room_muted"] boolValue];
+    CGFloat x = width-42;
+    NSButton *more = [self button:_chrome frame:NSMakeRect(x,14,30,30) title:@"Conversation options" icon:@"ellipsis.circle" event:nil];
+    more.action = @selector(showMenu:);
+    NSMenu *menu = [NSMenu new];
+    [self item:menu title:channel ? @"Show posts" : @"Show chat" icon:@"bubble.left" event:action(@"ShowConversation",nil,nil)];
+    [self item:menu title:@"Chat tabs" icon:@"rectangle.split.3x1" event:action(@"ToggleTabsPanel",nil,nil)];
+    [self item:menu title:@"Meetings" icon:@"video" event:action(@"ToggleMeetingsPanel",nil,nil)];
+    [self item:menu title:@"People" icon:@"person.2" event:action(@"TogglePeoplePanel",nil,nil)];
+    [menu addItem:NSMenuItem.separatorItem];
+    [self item:menu title:pinned ? @"Unpin conversation" : @"Pin conversation" icon:@"pin" event:action(@"TogglePinRoom",nil,nil)];
+    [self item:menu title:muted ? @"Unmute" : @"Mute" icon:@"bell.slash" event:action(@"ToggleMuteRoom",nil,nil)];
+    [self item:menu title:@"Mark unread" icon:@"envelope.badge" event:action(@"MarkUnread",nil,nil)];
+    [self item:menu title:@"Manage…" icon:@"gearshape" event:action(@"ToggleManagePanel",nil,nil)];
+    more.menu = menu;
+    if (width >= 480) {
+        x -= 34;
+        [self button:_chrome frame:NSMakeRect(x,14,30,30) title:@"People" icon:@"person.2" event:action(@"TogglePeoplePanel",nil,nil)];
+        x -= 34;
+        [self button:_chrome frame:NSMakeRect(x,14,30,30) title:@"Meetings" icon:@"video" event:action(@"ToggleMeetingsPanel",nil,nil)];
+        x -= 34;
+        [self button:_chrome frame:NSMakeRect(x,14,30,30) title:@"Chat tabs" icon:@"rectangle.split.3x1" event:action(@"ToggleTabsPanel",nil,nil)];
+    }
+    avatar(_chrome,channel ? @"#" : _room[@"initials"],_model[@"room_title"],16,12,34);
+    label(_chrome,_model[@"room_title"],NSMakeRect(60,8,x-66,22),16,NSFontWeightSemibold,NSColor.labelColor);
+    NSMutableArray *details = [NSMutableArray array];
+    if (pinned) [details addObject:@"Pinned"];
+    if (muted) [details addObject:@"Muted"];
+    if (!channel && [_model[@"room_presence"] length]) [details addObject:_model[@"room_presence"]];
+    if ([_model[@"room_topic"] length]) [details addObject:_model[@"room_topic"]];
+    if (!details.count) [details addObject:channel ? @"Posts" : @"Chat"];
+    label(_chrome,[details componentsJoinedByString:@"  ·  "],NSMakeRect(60,31,x-66,18),12,NSFontWeightRegular,NSColor.secondaryLabelColor);
+    CGFloat y = 57;
+    line(_chrome,0,y,width,1);
+    for (NSDictionary *msg in _model[@"messages"]) {
+        if ([msg[@"pinned"] boolValue] && ![msg[@"deleted"] boolValue]) {
+            NSButton *pin = [self button:_chrome frame:NSMakeRect(16,y+4,width-32,24) title:msg[@"body"] icon:nil event:action(@"OpenThread",msg[@"id"],nil)];
+            pin.image = [NSImage imageWithSystemSymbolName:@"pin.fill" accessibilityDescription:@"Pinned"];
+            pin.imagePosition = NSImageLeading;
+            pin.alignment = NSTextAlignmentLeft;
+            y+=32;
+            line(_chrome,0,y,width,1);
+            break;
+        }
+    }
+    if ([_model[@"show_undo"] boolValue]) {
+        label(_chrome,@"Message deleted",NSMakeRect(16,y+7,width-100,18),13,NSFontWeightRegular,NSColor.labelColor);
+        [self button:_chrome frame:NSMakeRect(width-73,y+4,60,24) title:@"Undo" icon:nil event:action(@"UndoDeleteMsg",nil,nil)];
+        y+=32;
+    }
+    return y+1;
+}
+
+- (NSArray *)suggestions {
+    NSString *text = _model[@"composer"];
+    NSRange range = [text rangeOfString:@"(?:^|[\\s(])(:[a-zA-Z0-9_+\\-]{2,}|@[^\\s@]+)$" options:NSRegularExpressionSearch];
+    if (!text.length || range.location == NSNotFound) return @[];
+    NSString *token = [text substringFromIndex:range.location];
+    if (![token hasPrefix:@"@"] && ![token hasPrefix:@":"]) token = [token substringFromIndex:1];
+    NSString *query = [token substringFromIndex:1];
+    NSMutableArray *matches = [NSMutableArray array];
+    if ([token hasPrefix:@":"]) {
+        for (NSDictionary *entry in _model[@"emoji_catalog"]) {
+            if ([entry[@"code"] localizedCaseInsensitiveContainsString:query])
+                [matches addObject:@[[NSString stringWithFormat:@"%@  %@",entry[@"glyph"],entry[@"code"]],action(@"InsertShortcode",nil,entry[@"glyph"])]];
+            if (matches.count==6) break;
+        }
+    } else {
+        for (NSString *name in _model[@"mention_names"]) {
+            if ([name localizedCaseInsensitiveContainsString:query])
+                [matches addObject:@[[@"@" stringByAppendingString:name],action(@"InsertMention",nil,name)]];
+            if (matches.count==4) break;
+        }
+    }
+    return matches;
+}
+
+- (CGFloat)contextFor:(OTChatInput *)input x:(CGFloat)x y:(CGFloat)y width:(CGFloat)w {
+    if (input == _reply) {
+        if ([_model[@"room_channel"] boolValue]) return y;
+        NSDictionary *target = findBy(_parent[@"replies"],@"id",_model[@"thread_reply_target_id"]);
+        NSDictionary *quote = target ?: [_parent[@"replies"] lastObject] ?: _parent;
+        label(_chrome,[NSString stringWithFormat:@"Quoting %@",quote[@"sender"]],NSMakeRect(x,y-23,w-32,18),12,NSFontWeightMedium,NSColor.secondaryLabelColor);
+        if (target)
+            [self button:_chrome frame:NSMakeRect(x+w-26,y-27,25,24) title:@"Clear reply target" icon:@"xmark.circle" event:action(@"SetThreadReplyTarget",@0,nil)];
+        return y-30;
+    }
+    if (input == _edit) {
+        label(_chrome,@"Editing message",NSMakeRect(x,y-23,w-88,18),12,NSFontWeightSemibold,NSColor.controlAccentColor);
+        [self button:_chrome frame:NSMakeRect(x+w-76,y-28,76,26) title:@"Cancel" icon:nil event:action(@"CancelEdit",nil,nil)];
+        return y-30;
+    }
+    NSArray *suggestions = [self suggestions];
+    NSDictionary *preview = _model[@"composer_preview"];
+    NSString *url = _model[@"composer_url"];
+    if (suggestions.count) {
+        CGFloat part = floor(w/suggestions.count);
+        for (NSArray *match in suggestions) {
+            [self button:_chrome frame:NSMakeRect(x,y-28,part-3,24) title:match[0] icon:nil event:match[1]];
+            x+=part;
+        }
+        y-=32;
+    } else if ([preview[@"url"] length]) {
+        NSString *title = [preview[@"title"] length] ? preview[@"title"] : preview[@"url"];
+        label(_chrome,title,NSMakeRect(x,y-23,w-32,18),12,NSFontWeightMedium,NSColor.secondaryLabelColor).toolTip = preview[@"url"];
+        [self button:_chrome frame:NSMakeRect(x+w-26,y-27,25,24) title:@"Remove preview" icon:@"xmark.circle" event:action(@"ClearComposerPreview",nil,nil)];
+        y-=30;
+    } else if ([url.lowercaseString hasPrefix:@"http://"] || [url.lowercaseString hasPrefix:@"https://"]) {
+        label(_chrome,url,NSMakeRect(x,y-23,w-82,18),12,NSFontWeightRegular,NSColor.secondaryLabelColor);
+        [self button:_chrome frame:NSMakeRect(x+w-74,y-27,74,24) title:@"Preview" icon:nil event:action(@"FetchComposerPreview",nil,url)];
+        y-=30;
+    }
+    if ([_model[@"room_typing"] length]) {
+        NSString *typing = [NSString stringWithFormat:@"%@ is typing…",_model[@"room_typing"]];
+        label(_chrome,typing,NSMakeRect(x,y-22,w,18),12,NSFontWeightRegular,NSColor.secondaryLabelColor);
+        y-=24;
+    }
+    return y;
+}
+
+- (CGFloat)compose:(OTChatInput *)input x:(CGFloat)x width:(CGFloat)width {
+    CGFloat pad = width >= 450 ? 18 : 10;
+    CGFloat w = width-2*pad;
+    BOOL main = input == _composer;
+    BOOL editing = input == _edit;
+    CGFloat textWidth = w-(main ? 14 : editing ? 85 : 53);
+    NSScrollView *scroll = input.enclosingScrollView;
+    scroll.hidden = NO;
+    [scroll setFrameSize:NSMakeSize(textWidth,NSHeight(scroll.frame))];
+    NSLayoutManager *manager = input.layoutManager;
+    [manager ensureLayoutForTextContainer:input.textContainer];
+    CGFloat h = MIN(92,MAX(26,ceil(NSHeight([manager usedRectForTextContainer:input.textContainer]))+8));
+    CGFloat trayHeight = h+(main ? 47 : 18);
+    CGFloat y = NSHeight(self.bounds)-trayHeight-pad;
+    OTChatSurface *tray = surface(_chrome,NSMakeRect(x+pad,y,w,trayHeight),NSColor.controlBackgroundColor,12);
+    tray.stroke = self.window.firstResponder == input ? NSColor.controlAccentColor : NSColor.separatorColor;
+    scroll.frame = NSMakeRect(x+pad+7,y+8,textWidth,h);
+    CGFloat bottom = trayHeight-37;
+    if (main) {
+        NSInteger priority = [_model[@"composer_importance"] integerValue];
+        NSString *title = priority==2 ? @"Urgent" : priority==1 ? @"Important" : @"Normal";
+        NSArray *tools = @[
+            @[@"Emoji",@"face.smiling",@""],
+            @[@"Attach file",@"paperclip",@"PickFile"],
+            @[@"Attach image",@"photo",@"PickImage"],
+            @[@"GIF",@"film",@"ToggleGifPanel"],
+            @[@"Schedule a message",@"clock",@"ToggleSchedulePanel"],
+            @[title,priority ? @"exclamationmark.circle.fill" : @"exclamationmark.circle",@"CycleImportance"]
+        ];
+        CGFloat step = MIN(33,floor((w-50)/tools.count));
+        for (NSUInteger i=0;i<tools.count;i++) {
+            NSArray *tool = tools[i];
+            NSButton *button = [self button:tray frame:NSMakeRect(6+step*i,bottom,step,30) title:tool[0] icon:tool[1] event:action(tool[2],nil,nil)];
+            if (!i) { button.action = @selector(chooseEmoji:); button.cell.representedObject = nil; }
+            if (i == tools.count-1) {
+                button.toolTip = [@"Change importance • " stringByAppendingString:title];
+                [button setAccessibilityLabel:button.toolTip];
+                if (priority) button.contentTintColor = priority==2 ? NSColor.systemRedColor : NSColor.systemOrangeColor;
+                if (priority && w>=365)
+                    label(tray,title,NSMakeRect(8+step*tools.count,bottom+7,100,18),12,NSFontWeightMedium,button.contentTintColor);
+            }
+        }
+    }
+    CGFloat sendWidth = editing ? 68 : 32;
+    NSButton *send = [self button:tray frame:NSMakeRect(w-sendWidth-7,bottom,sendWidth,30)
+                           title:editing ? @"Save" : main ? @"Send message" : @"Send reply"
+                            icon:editing ? nil : @"arrow.up.circle.fill" event:action(input.submit,nil,nil)];
+    send.enabled = [input.string stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length>0 && !input.hasMarkedText;
+    send.contentTintColor = send.enabled ? NSColor.controlAccentColor : NSColor.disabledControlTextColor;
+    if (!editing) send.image = [send.image imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:22 weight:NSFontWeightMedium]];
+    return [self contextFor:input x:x+pad y:y width:w]-5;
+}
+
+- (void)textDidBeginEditing:(NSNotification *)note { _refresh = YES; self.needsLayout = YES; }
+- (void)textDidEndEditing:(NSNotification *)note { _refresh = YES; self.needsLayout = YES; }
+
+- (void)layout {
+    [super layout];
+    CGFloat width = NSWidth(self.bounds), height = NSHeight(self.bounds);
+    if (!_model || width < 200 || height < 280) return;
+    if (!_refresh && NSEqualRects(_chrome.frame,self.bounds)) return;
+    _refresh = NO;
+    _chrome.frame = self.bounds;
+    _chrome.subviews = @[];
+    BOOL threadOnly = _parent && width < 600;
+    BOOL editing = [_model[@"editing_msg_id"] unsignedLongLongValue] > 0;
+    _mainScroll.hidden = !_room || threadOnly;
+    _threadScroll.hidden = !_room || !_parent;
+    _composer.enclosingScrollView.hidden = _mainScroll.hidden || editing;
+    _edit.enclosingScrollView.hidden = _mainScroll.hidden || !editing;
+    _reply.enclosingScrollView.hidden = _threadScroll.hidden;
+    if (!_room) {
+        NSImageView *icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"bubble.left.and.bubble.right.fill" accessibilityDescription:@"Conversations"]];
+        icon.contentTintColor = NSColor.controlAccentColor;
+        icon.imageScaling = NSImageScaleProportionallyUpOrDown;
+        icon.frame = NSMakeRect((width-48)/2,height/2-72,48,48);
+        [_chrome addSubview:icon];
+        label(_chrome,@"No conversation selected",NSMakeRect(0,height/2-8,width,24),17,NSFontWeightSemibold,NSColor.labelColor).alignment = NSTextAlignmentCenter;
+        [self button:_chrome frame:NSMakeRect(width/2-90,height/2+22,180,30) title:@"Start a new chat" icon:nil event:action(@"OpenNewChat",nil,nil)];
+        return;
+    }
+    CGFloat threadWidth = threadOnly ? width : _parent ? MIN(395,MAX(280,floor(width*.37))) : 0;
+    CGFloat mainWidth = width-threadWidth;
+    if (!threadOnly) {
+        CGFloat top = [self header:mainWidth];
+        CGFloat bottom = [self compose:editing ? _edit : _composer x:0 width:mainWidth];
+        [self timeline:_mainScroll frame:NSMakeRect(0,top,mainWidth,MAX(1,bottom-top)) thread:NO];
+    }
+    if (_parent) {
+        line(_chrome,mainWidth,0,1,height);
+        label(_chrome,@"Thread",NSMakeRect(mainWidth+16,9,threadWidth-68,21),16,NSFontWeightSemibold,NSColor.labelColor);
+        label(_chrome,_model[@"room_title"],NSMakeRect(mainWidth+16,31,threadWidth-68,18),12,NSFontWeightRegular,NSColor.secondaryLabelColor);
+        [self button:_chrome frame:NSMakeRect(width-40,14,28,28) title:@"Close thread" icon:@"xmark" event:action(@"CloseThread",nil,nil)];
+        line(_chrome,mainWidth,57,threadWidth,1);
+        CGFloat bottom = [self compose:_reply x:mainWidth width:threadWidth];
+        [self timeline:_threadScroll frame:NSMakeRect(mainWidth+1,58,threadWidth-1,MAX(1,bottom-58)) thread:YES];
+    }
+    if (_focusOnLayout) {
+        _focusOnLayout = NO;
+        [self.window makeFirstResponder:editing && !threadOnly ? _edit : _parent ? _reply : _composer];
+    }
+}
+@end

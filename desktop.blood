@@ -1,0 +1,208 @@
+namespace openteams_blood
+
+extern service Desktop {
+    fn open() -> i32 = "ot_app_open"
+    fn next(wait_ms: u64, @ptr mut out: [u8], cap: u64) -> i64 = "ot_app_next"
+    fn present(@ptr data: [u8], length: u64) -> i32 = "ot_app_present"
+    fn now_ms() -> u64 = "ot_app_now_ms"
+    fn close() = "ot_app_close"
+}
+
+struct TextInput { value: str = "" }
+
+fn TextInput.set(mut field: TextInput, value: str) {
+    field.value = value.clone()
+}
+
+struct Deadline { at: u64, msg: Msg }
+
+struct Timers {
+    now: u64 = 0
+    pending: Vec<Deadline> = Vec.with_capacity<Deadline>(0)
+}
+
+fn Timers.after(mut timers: Timers, delay: u64, move msg: Msg) {
+    let at = timers.now.saturating_add(delay)
+    for item in mut timers.pending {
+        if item.msg == msg {
+            if at < item.at { item.at = at }
+            return
+        }
+    }
+    timers.pending.push(Deadline { at: at, msg: move msg })
+}
+
+fn Timers.first(timers: Timers) -> u64 {
+    let first = 0u64
+    for i in 0..timers.pending.len() {
+        if timers.pending[i].at < timers.pending[first].at { first = i }
+    }
+    first
+}
+
+fn Timers.wait_ms(timers: Timers) -> u64 {
+    if timers.pending.is_empty() { return std.u64.MAX }
+    let at = timers.pending[timers.first()].at
+    if at > timers.now { at - timers.now } else { 0u64 }
+}
+
+fn Timers.due(mut timers: Timers) -> Option<Msg> {
+    if timers.wait_ms() != 0 { return .None }
+    let index = timers.first()
+    let item = try { timers.pending.remove(index)? } catch { std.NotFound {} => return .None }
+    .Some(move item.msg)
+}
+
+@derive(std.Json)
+struct EditorUpdate {
+    editor_update: bool = true
+    composer: str
+    thread_composer: str
+    edit_field: str
+    composer_url: str
+    composer_preview: LinkCard
+}
+
+fn editor_json(s: State) -> str {
+    std.json.encode(EditorUpdate {
+        composer: s.composer.value.clone()
+        thread_composer: s.thread_composer.value.clone()
+        edit_field: s.edit_field.value.clone()
+        composer_url: links.extract_first_url(s.composer.value) ?? ""
+        composer_preview: link_card(s.composer_preview)
+    })
+}
+
+fn render_window(s: State, editor_only: bool) -> bool needs { Desktop } {
+    let json = if editor_only { editor_json(s) } else { view_json(s) }
+    let raw = std.bytes.of_str(json)
+    Desktop.present(raw, raw.len()) == 1
+}
+
+fn read_event(mut buffer: Vec<u8>, wait: u64) -> Option<NativeEvent> needs { Desktop } {
+    let cap = buffer.len()
+    let n = Desktop.next(wait, mut buffer, cap)
+    if n < 0 { return .Some(NativeEvent { action: "Quit" }) }
+    if n == 0 { return .None }
+    if n.to_u64() > cap {
+        let size = n.to_u64()
+        buffer = Vec.filled<u8>(size, 0u8)
+        n = Desktop.next(0, mut buffer, size)
+        if n <= 0 || n.to_u64() > size { return .None }
+    }
+    let .Some(json) = auth.decode_buf_utf8(buffer, n) else { return .None }
+    try { .Some(std.json.decode<NativeEvent>(json)?) } catch { std.json.Bad { .. } => .None }
+}
+
+fn run_window(move state: State, start_live: bool) -> u8 needs { Desktop, auth.MacNative, std.sys.Env, std.sys.Fs } {
+    if Desktop.open() != 1 { return 2u8 }
+    defer Desktop.close()
+    let buffer = Vec.filled<u8>(4096u64, 0u8)
+    let timers = Timers { now: Desktop.now_ms() }
+    if start_live {
+        timers = on(mut state, .SignIn, move timers)
+    }
+    if !render_window(state, false) { return 3u8 }
+    loop {
+        timers.now = Desktop.now_ms()
+        let event = read_event(mut buffer, timers.wait_ms())
+        timers.now = Desktop.now_ms()
+        let editor_only = false
+        state.needs_render = false
+        if event is .Some(e) {
+            if e.action == "Quit" { break }
+            if native_message(e) is .Some(msg) {
+                editor_only = msg is .ComposerChange(_) || msg is .EditFieldChange(_) || msg is .ThreadComposerChange(_)
+                if msg is .SignOut { timers = Timers { now: Desktop.now_ms() } }
+                timers = on(mut state, move msg, move timers)
+                state.needs_render = true
+            }
+        }
+        let dirty = state.needs_render
+        for _i in 0..32u64 {
+            let .Some(tick) = timers.due() else { break }
+            state.needs_render = true
+            timers = on(mut state, move tick, move timers)
+            if state.needs_render { editor_only = false }
+            dirty = dirty || state.needs_render
+        }
+        if dirty && !render_window(state, editor_only) { return 3u8 }
+    }
+    0u8
+}
+
+test "desktop timers use the earliest deadline and keep FIFO order on ties" {
+    let t = Timers { now: 50 }
+    assert t.wait_ms() == std.u64.MAX
+    t.after(30, .SyncTick)
+    t.after(10, .AuthTick)
+    t.after(10, .WriteTick)
+    assert t.wait_ms() == 10
+    assert t.due().is_none()
+    t.now = 62
+    assert t.due() is .Some(.AuthTick)
+    assert t.due() is .Some(.WriteTick)
+    assert t.wait_ms() == 18
+    t.now = 80
+    assert t.due() is .Some(.SyncTick)
+    assert t.due().is_none()
+    t.after(std.u64.MAX, .RealtimeTick)
+    assert t.wait_ms() == std.u64.MAX - 80
+}
+
+test "desktop restores the correct room draft and keeps history out of typing updates" {
+    let s = empty_state()
+    s.rooms.push(teams.Room {
+        id: 19, title: "Private room", initials: "P", topic: "", kind: .Direct, avatar_rgb: 0
+        unread: 0, draft: "Read https://example.org/today", messages: Vec.new<teams.Message>()
+    })
+    s.thread_composer.set("prior reply")
+    s.edit_field.set("prior edit")
+    s.open_thread_msg_id = .Some(4)
+    s.editing_msg_id = .Some(3)
+    restore_room(mut s, 0)
+    let json = editor_json(s)
+    assert !json.contains("Private room") && !json.contains("prior")
+    let edit = std.json.decode<EditorUpdate>(json)?
+    assert edit.editor_update && edit.composer == s.rooms[0].draft
+    assert edit.composer_url == "https://example.org/today"
+    assert s.open_thread_msg_id.is_none() && s.editing_msg_id.is_none()
+    s.rooms.clear()
+    restore_room(mut s, 0)
+    assert s.composer.value.is_empty()
+}
+
+test "desktop coalesces repeated sync requests at the earliest deadline" {
+    let t = Timers { now: 100 }
+    t.after(15000, .SyncTick)
+    t.after(150, .SyncTick)
+    t.after(500, .SyncTick)
+    assert t.wait_ms() == 150
+    t.now = 250
+    assert t.due() is .Some(.SyncTick)
+    assert t.pending.is_empty()
+}
+
+test "desktop keeps chat and channel identities distinct when late posts arrive" {
+    let s = empty_state()
+    let chats = Vec.new<teams.Room>()
+    chats.push(teams.Room {
+        id: 1, remote_id: "chat", title: "Chat", initials: "C", topic: "", kind: .Direct
+        avatar_rgb: 0, unread: 0, messages: Vec.new<teams.Message>()
+    })
+    merge_rooms(mut s, move chats)
+    let chat_id = s.rooms[0].id
+    let entries = Vec.new<channels.ChannelEntry>()
+    entries.push(channels.ChannelEntry { id: "a", name: "A", team_id: "team", team_name: "Team" })
+    merge_channel_rooms(mut s, channels.channels_to_rooms(entries))
+    let first_channel = s.rooms[0].id
+    assert first_channel != chat_id && room_index(s, chat_id) == .Some(1)
+    s.fetching_channel = .Some(first_channel)
+    entries.push(channels.ChannelEntry { id: "b", name: "B", team_id: "team", team_name: "Team" })
+    merge_channel_rooms(mut s, channels.channels_to_rooms(entries))
+    restore_room(mut s, 1)
+    apply_channel_posts(mut s)
+    assert s.rooms[0].messages_loaded && !s.rooms[1].messages_loaded
+    assert room_index(s, chat_id) == .Some(2)
+    assert room_index(s, 0).is_none()
+}

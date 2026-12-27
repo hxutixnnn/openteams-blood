@@ -1,0 +1,568 @@
+#import "OTUI.h"
+
+@interface OTInspectorDocument : NSView
+@end
+
+@implementation OTInspectorDocument
+- (BOOL)isFlipped { return YES; }
+@end
+
+@interface OTInspectorButton : NSButton
+@property(copy) NSString *event;
+@property(copy) NSString *value;
+@property(copy) NSString *extra;
+@property(copy) NSString *confirmation;
+@property unsigned long long number;
+@end
+
+@implementation OTInspectorButton
+@end
+
+static NSString *OTJoined(NSArray<NSString *> *parts) {
+    NSMutableArray *visible = [NSMutableArray array];
+    for (NSString *part in parts) if (part.length) [visible addObject:part];
+    return [visible componentsJoinedByString:@" · "];
+}
+
+static BOOL OTFileLink(NSString *link) {
+    if (![link hasPrefix:@"https://"] || [link lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 8192) return NO;
+    NSMutableCharacterSet *invalid = [NSCharacterSet.whitespaceAndNewlineCharacterSet mutableCopy];
+    [invalid formUnionWithCharacterSet:NSCharacterSet.controlCharacterSet];
+    [invalid addCharactersInString:@"\"'<>\\`"];
+    if ([link rangeOfCharacterFromSet:invalid].location != NSNotFound) return NO;
+    NSURLComponents *url = [NSURLComponents componentsWithString:link];
+    return url.host.length && !url.user && !url.password;
+}
+
+static const CGFloat OTInset = 16;
+static const CGFloat OTBodyWidth = 292;
+
+@interface OTInspector () <NSTextFieldDelegate>
+@end
+
+@implementation OTInspector {
+    OTEmit _emit;
+    NSScrollView *_scroll;
+    OTInspectorDocument *_body;
+    NSTextField *_heading;
+    NSTextField *_field;
+    NSString *_changeEvent;
+    NSString *_returnEvent;
+    NSString *_fieldKey;
+    NSString *_lastText;
+    NSDictionary *_state;
+    CGFloat _y;
+}
+
+- (BOOL)isFlipped { return YES; }
+
+- (instancetype)initWithEmit:(OTEmit)emit {
+    self = [super initWithFrame:NSMakeRect(0, 0, 340, 500)];
+    if (!self) return nil;
+    _emit = [emit copy];
+    _heading = [NSTextField labelWithString:@""];
+    _heading.font = [NSFont systemFontOfSize:16 weight:NSFontWeightSemibold];
+    _heading.frame = NSMakeRect(OTInset, 15, 263, 22);
+    [self addSubview:_heading];
+
+    NSButton *close = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"xmark.circle.fill"
+                                                     accessibilityDescription:@"Close inspector"]
+                                        target:self action:@selector(closePanel:)];
+    close.frame = NSMakeRect(294, 12, 28, 28);
+    close.bordered = NO;
+    close.contentTintColor = NSColor.secondaryLabelColor;
+    close.toolTip = @"Close (Esc)";
+    [self addSubview:close];
+
+    NSBox *line = [[NSBox alloc] initWithFrame:NSMakeRect(0, 50, 340, 1)];
+    line.boxType = NSBoxSeparator;
+    line.autoresizingMask = NSViewWidthSizable;
+    [self addSubview:line];
+
+    NSBox *divider = [[NSBox alloc] initWithFrame:NSMakeRect(0, 0, 1, NSHeight(self.bounds))];
+    divider.boxType = NSBoxSeparator;
+    divider.autoresizingMask = NSViewHeightSizable;
+    [self addSubview:divider];
+    _scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 51, 340, 449)];
+    _scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    _scroll.hasVerticalScroller = YES;
+    _scroll.drawsBackground = NO;
+    _body = [[OTInspectorDocument alloc] initWithFrame:NSMakeRect(0, 0, OTBodyWidth + 2 * OTInset, 1)];
+    _scroll.documentView = _body;
+    [self addSubview:_scroll];
+    return self;
+}
+
+- (void)closePanel:(id)sender {
+    NSString *action = @{
+        @"search": @"ToggleSearchPanel", @"status": @"ToggleStatusPanel", @"people": @"TogglePeoplePanel",
+        @"meetings": @"ToggleMeetingsPanel", @"tabs": @"ToggleTabsPanel", @"forward": @"CloseForward",
+        @"schedule": @"ToggleSchedulePanel", @"manage": @"ToggleManagePanel", @"gif": @"ToggleGifPanel",
+        @"file": @"CloseFilePreview", @"saved": @"ToggleSavedPanel"
+    }[_state[@"panel"] ?: @""];
+    if (action) _emit(action, 0, @"", @"");
+}
+
+- (void)performButton:(OTInspectorButton *)button {
+    if (!button.confirmation.length) {
+        if ([button.event isEqual:_returnEvent] || [button.event isEqual:@"CreateScheduledDraft"]) _lastText = nil;
+        _emit(button.event, button.number, button.value, button.extra);
+        return;
+    }
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = button.confirmation;
+    alert.alertStyle = NSAlertStyleWarning;
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert addButtonWithTitle:button.title].hasDestructiveAction = YES;
+    NSDictionary *context = _state;
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
+        if (result != NSAlertSecondButtonReturn || ![self->_state isEqual:context]) return;
+        self->_emit(button.event, button.number, button.value, button.extra);
+    }];
+}
+
+- (OTInspectorButton *)button:(NSString *)title event:(NSString *)event value:(NSString *)value {
+    OTInspectorButton *b = [[OTInspectorButton alloc] initWithFrame:NSZeroRect];
+    b.title = title;
+    b.bezelStyle = NSBezelStyleRounded;
+    b.target = self;
+    b.action = @selector(performButton:);
+    b.event = event;
+    b.value = value ?: @"";
+    b.extra = @"";
+    return b;
+}
+
+- (OTInspectorButton *)button:(NSString *)title event:(NSString *)event {
+    return [self button:title event:event value:@""];
+}
+
+- (OTInspectorButton *)danger:(NSString *)title event:(NSString *)event value:(NSString *)value
+                       prompt:(NSString *)prompt {
+    OTInspectorButton *button = [self button:title event:event value:value];
+    button.confirmation = prompt;
+    button.hasDestructiveAction = YES;
+    button.contentTintColor = NSColor.systemRedColor;
+    return button;
+}
+
+- (void)buttons:(NSArray<OTInspectorButton *> *)buttons {
+    CGFloat x = OTInset;
+    for (OTInspectorButton *button in buttons) {
+        CGFloat width = MIN(OTBodyWidth, ceil(button.intrinsicContentSize.width) + 4);
+        if (x + width > OTInset + OTBodyWidth) {
+            x = OTInset;
+            _y += 32;
+        }
+        button.frame = NSMakeRect(x, _y, width, 32);
+        [_body addSubview:button];
+        x += width + 4;
+    }
+    _y += 39;
+}
+
+- (void)label:(NSString *)text heading:(BOOL)heading {
+    if (!text.length) return;
+    NSTextField *label = [NSTextField wrappingLabelWithString:text];
+    label.font = heading ? [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold] : [NSFont systemFontOfSize:13];
+    label.textColor = heading ? NSColor.labelColor : NSColor.secondaryLabelColor;
+    label.selectable = YES;
+    label.lineBreakMode = NSLineBreakByWordWrapping;
+    label.preferredMaxLayoutWidth = OTBodyWidth;
+    CGFloat height = ceil([label.cell cellSizeForBounds:NSMakeRect(0, 0, OTBodyWidth, CGFLOAT_MAX)].height);
+    label.frame = NSMakeRect(OTInset, _y, OTBodyWidth, height + 2);
+    [_body addSubview:label];
+    _y += height + 7;
+}
+
+- (void)title:(NSString *)text { [self label:text heading:YES]; }
+- (void)detail:(NSString *)text { [self label:text heading:NO]; }
+
+- (void)separator {
+    NSBox *line = [[NSBox alloc] initWithFrame:NSMakeRect(OTInset, _y + 4, OTBodyWidth, 1)];
+    line.boxType = NSBoxSeparator;
+    [_body addSubview:line];
+    _y += 18;
+}
+
+- (void)field:(NSString *)placeholder key:(NSString *)key event:(NSString *)event
+       submit:(NSString *)submit title:(NSString *)title {
+    _changeEvent = event;
+    _returnEvent = submit;
+    _fieldKey = key;
+    if (!_field) {
+        _field = [NSTextField textFieldWithString:@""];
+        _field.delegate = self;
+        _field.usesSingleLineMode = YES;
+        _field.lineBreakMode = NSLineBreakByTruncatingTail;
+        [_body addSubview:_field];
+    }
+    _field.placeholderString = placeholder;
+    [_field setAccessibilityLabel:placeholder];
+    CGFloat width = OTBodyWidth;
+    if (title.length) {
+        OTInspectorButton *button = [self button:title event:submit];
+        CGFloat w = ceil(button.intrinsicContentSize.width) + 4;
+        width -= w + 6;
+        button.frame = NSMakeRect(OTInset + width + 6, _y - 3, w, 32);
+        [_body addSubview:button];
+    }
+    _field.frame = NSMakeRect(OTInset, _y, width, 25);
+    _y += 38;
+}
+
+- (void)controlTextDidChange:(NSNotification *)note {
+    if (note.object != _field || [(NSTextView *)_field.currentEditor hasMarkedText]) return;
+    _lastText = _field.stringValue;
+    _emit(_changeEvent, 0, _lastText, @"");
+}
+
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)editor doCommandBySelector:(SEL)command {
+    if (editor.hasMarkedText) return NO;
+    if (command == @selector(cancelOperation:)) {
+        [self closePanel:nil];
+        return YES;
+    }
+    if (command == @selector(insertNewline:) && _returnEvent.length) {
+        _lastText = nil;
+        _emit(_returnEvent, 0, @"", @"");
+        return YES;
+    }
+    return NO;
+}
+
+- (void)links:(NSString *)url title:(NSString *)title {
+    if (![url length]) return;
+    [self buttons:@[[self button:title event:@"OpenMsgUrl" value:url],
+                    [self button:@"Copy link" event:@"CopyText" value:url]]];
+}
+
+- (void)selectSearchTab:(NSSegmentedControl *)sender {
+    _emit(@"SetSearchTab", sender.selectedSegment, @"", @"");
+    [self.window makeFirstResponder:_field];
+}
+
+- (void)messages:(NSArray *)items saved:(BOOL)saved {
+    if (!items.count && ![_state[@"loading"] boolValue])
+        [self detail:saved ? @"No saved messages yet." : @"Search messages across Teams."];
+    for (NSDictionary *item in items) {
+        [self separator];
+        [self title:OTJoined(@[item[@"title"] ?: @"", item[@"sender"] ?: @""])];
+        [self detail:item[@"preview"]];
+        [self buttons:@[[self button:@"Open conversation" event:@"JumpToHit"
+                              value:item[saved ? @"chat_id" : @"chat"]]]];
+    }
+}
+
+- (void)search {
+    BOOL directory = [_state[@"search_tab"] boolValue];
+    NSSegmentedControl *tabs = [NSSegmentedControl segmentedControlWithLabels:@[@"Messages", @"New chat"]
+                                                                    trackingMode:NSSegmentSwitchTrackingSelectOne
+                                                                          target:self action:@selector(selectSearchTab:)];
+    tabs.selectedSegment = directory ? 1 : 0;
+    tabs.frame = NSMakeRect(OTInset, _y, OTBodyWidth, 28);
+    [_body addSubview:tabs];
+    _y += 38;
+    [self field:directory ? @"Search people" : @"Search messages" key:@"server_search"
+          event:@"ServerSearchChange" submit:@"RunServerSearch" title:@"Search"];
+    if (!directory) {
+        [self messages:_state[@"search_hits"] saved:NO];
+        return;
+    }
+    NSArray *people = _state[@"people_hits"];
+    if (!people.count && ![_state[@"loading"] boolValue]) [self detail:@"Find someone to start a one-on-one chat."];
+    for (NSDictionary *p in people) {
+        [self separator];
+        [self title:p[@"name"]];
+        [self detail:p[@"email"]];
+        OTInspectorButton *start = [self button:@"Start chat" event:@"StartChatWith" value:p[@"id"]];
+        start.extra = p[@"name"] ?: @"";
+        [self buttons:@[start]];
+    }
+}
+
+- (void)selectOption:(NSPopUpButton *)sender {
+    NSString *value = sender.selectedItem.representedObject;
+    _emit(value.length ? sender.identifier : @"ClearWorkLocation", 0, value ?: @"", @"");
+}
+
+- (void)options:(NSString *)label titles:(NSArray *)titles values:(NSArray *)values
+         active:(NSString *)active event:(NSString *)event {
+    [self title:label];
+    NSPopUpButton *menu = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(OTInset, _y, OTBodyWidth, 28) pullsDown:NO];
+    [menu setAccessibilityLabel:label];
+    [menu addItemsWithTitles:titles];
+    for (NSUInteger i = 0; i < values.count; i++) [menu itemAtIndex:i].representedObject = values[i];
+    NSUInteger index = [values indexOfObject:active ?: @""];
+    [menu selectItemAtIndex:index == NSNotFound ? -1 : (NSInteger)index];
+    menu.identifier = event;
+    menu.target = self;
+    menu.action = @selector(selectOption:);
+    [_body addSubview:menu];
+    _y += 40;
+}
+
+- (void)status {
+    [self title:_state[@"account_label"]];
+    [self detail:_state[@"status_detail"]];
+    OTInspectorButton *sync = [self button:@"Sync" event:@"RefreshSession"];
+    if ([_state[@"signed_out"] boolValue]) {
+        [self buttons:@[[self button:@"Sign in" event:@"SignIn"], sync]];
+    } else {
+        [self buttons:@[sync, [self danger:@"Sign out" event:@"SignOut" value:@"" prompt:@"Sign out of Teams?"]]];
+    }
+    [self separator];
+    [self options:@"Availability" titles:@[@"Available", @"Busy", @"Do not disturb", @"Away", @"Offline"]
+           values:@[@"Available", @"Busy", @"DoNotDisturb", @"Away", @"Offline"]
+           active:_state[@"own_availability"] event:@"SetOwnAvailability"];
+    [self field:@"Set a status message" key:@"status_note_field" event:@"StatusNoteChange"
+         submit:@"SaveOwnStatusNote" title:@"Save"];
+    [self options:@"Work location" titles:@[@"No location", @"Office", @"Remote", @"Time off"]
+           values:@[@"", @"Office", @"Remote", @"TimeOff"] active:_state[@"work_location"] event:@"SetWorkLocation"];
+    [self separator];
+    [self buttons:@[[self button:@"Saved" event:@"ToggleSavedPanel"],
+                    [self button:[_state[@"dark_mode"] boolValue] ? @"Use light theme" : @"Use dark theme"
+                           event:@"ToggleTheme"]]];
+}
+
+- (void)people {
+    [self field:@"Guest email" key:@"invite_email_field" event:@"InviteEmailChange" submit:@"InviteGuest" title:@"Invite"];
+    NSDictionary *invite = _state[@"last_invitation"];
+    if ([invite[@"email"] length]) {
+        [self detail:[@"Invited " stringByAppendingString:invite[@"email"]]];
+        [self links:invite[@"redeem_url"] title:@"Open invitation"];
+    }
+    NSDictionary *profile = _state[@"selected_profile"];
+    if ([profile[@"display_name"] length] || [profile[@"email"] length]) {
+        [self separator];
+        [self title:profile[@"display_name"]];
+        [self detail:profile[@"email"]];
+        [self detail:OTJoined(@[profile[@"job_title"] ?: @"", profile[@"department"] ?: @"",
+                                profile[@"company"] ?: @"", profile[@"office"] ?: @""])];
+        for (NSString *phone in profile[@"phones"]) [self detail:phone];
+    }
+    [self separator];
+    [self title:@"Contacts"];
+    if (![_state[@"contacts_list"] count] && ![_state[@"loading"] boolValue]) [self detail:@"No contacts loaded."];
+    for (NSDictionary *c in _state[@"contacts_list"]) {
+        [self title:c[@"display_name"]];
+        [self detail:OTJoined(@[c[@"email"] ?: @"", c[@"job_title"] ?: @""])];
+        [self buttons:@[[self button:@"View profile" event:@"ViewPersonProfile" value:c[@"id"]]]];
+    }
+}
+
+- (void)meetings {
+    [self field:@"Meeting subject" key:@"meeting_subject_field" event:@"MeetingSubjectChange"
+         submit:@"CreateMeeting" title:@"Create 30 min"];
+    NSDictionary *last = _state[@"last_meeting"];
+    [self title:last[@"subject"]];
+    [self links:last[@"join_web_url"] title:@"Join"];
+    [self separator];
+    [self title:@"Upcoming meetings"];
+    if (![_state[@"calendar_events"] count] && ![_state[@"loading"] boolValue]) [self detail:@"No upcoming events."];
+    for (NSDictionary *ev in _state[@"calendar_events"]) {
+        NSDictionary *start = ev[@"start"];
+        [self title:ev[@"subject"]];
+        [self detail:OTJoined(@[start[@"date_time"] ?: @"", start[@"time_zone"] ?: @""])];
+        [self links:ev[@"join_url"] title:@"Join"];
+    }
+}
+
+- (void)tabs {
+    [self field:@"Teams app ID" key:@"tab_app_field" event:@"TabAppChange" submit:@"AddChatTab" title:@"Add tab"];
+    if (![_state[@"chat_tabs"] count] && ![_state[@"loading"] boolValue]) [self detail:@"No chat tabs."];
+    for (NSDictionary *tab in _state[@"chat_tabs"]) {
+        [self separator];
+        [self title:tab[@"display_name"]];
+        [self detail:tab[@"app_name"]];
+        NSMutableArray *actions = [NSMutableArray array];
+        if ([tab[@"web_url"] length]) [actions addObject:[self button:@"Open" event:@"OpenMsgUrl" value:tab[@"web_url"]]];
+        NSString *prompt = [NSString stringWithFormat:@"Remove the tab “%@”?", tab[@"display_name"]];
+        [actions addObject:[self danger:@"Remove" event:@"DeleteChatTab" value:tab[@"id"] prompt:prompt]];
+        [self buttons:actions];
+    }
+}
+
+- (void)forward {
+    [self field:@"Optional note" key:@"forward_note" event:@"ForwardNoteChange" submit:nil title:nil];
+    [self title:@"Send to"];
+    if ([_state[@"rooms"] count] < 2) [self detail:@"No other conversations available."];
+    for (NSDictionary *room in _state[@"rooms"]) {
+        if ([room[@"index"] isEqual:_state[@"selected_room"]]) continue;
+        [self separator];
+        [self title:room[@"title"]];
+        OTInspectorButton *send = [self button:@"Forward" event:@"ConfirmForward"];
+        send.number = [room[@"id"] unsignedLongLongValue];
+        [self buttons:@[send]];
+    }
+}
+
+- (void)schedule:(BOOL)hasRoom {
+    if (hasRoom) {
+        [self field:@"Message to send later" key:@"schedule_field" event:@"ScheduleDraftFieldChange" submit:nil title:nil];
+        OTInspectorButton *hour = [self button:@"In 1 hour" event:@"CreateScheduledDraft"];
+        OTInspectorButton *day = [self button:@"In 24 hours" event:@"CreateScheduledDraft"];
+        hour.number = 3600000;
+        day.number = 86400000;
+        [self buttons:@[hour, day]];
+    }
+    if (![_state[@"scheduled_drafts"] count] && ![_state[@"loading"] boolValue]) [self detail:@"No scheduled messages."];
+    for (NSDictionary *draft in _state[@"scheduled_drafts"]) {
+        [self separator];
+        [self title:draft[@"content"]];
+        NSDate *date = [NSDate dateWithTimeIntervalSince1970:[draft[@"send_at_ms"] doubleValue] / 1000.0];
+        NSString *when = [NSDateFormatter localizedStringFromDate:date dateStyle:NSDateFormatterMediumStyle
+                                                        timeStyle:NSDateFormatterShortStyle];
+        [self detail:OTJoined(@[draft[@"room_title"] ?: draft[@"chat_id"] ?: @"", when])];
+        [self buttons:@[[self danger:@"Delete" event:@"DeleteScheduledDraft" value:draft[@"id"]
+                              prompt:@"Delete this scheduled message?"]]];
+    }
+}
+
+- (void)manage {
+    [self buttons:@[[self button:@"Mark unread" event:@"MarkUnread"]]];
+    if ([_state[@"room_channel"] boolValue]) {
+        [self detail:@"Rename, leave and delete are available for chats only."];
+        return;
+    }
+    [self field:@"Group name" key:@"rename_field" event:@"RenameFieldChange" submit:@"ConfirmRenameGroup" title:@"Rename"];
+    [self separator];
+    NSString *room = _state[@"room_title"];
+    [self buttons:@[[self danger:@"Leave" event:@"LeaveGroup" value:@""
+                          prompt:[NSString stringWithFormat:@"Leave “%@”?", room]],
+                    [self danger:@"Delete chat" event:@"DeleteCurrentChat" value:@""
+                          prompt:[NSString stringWithFormat:@"Delete the chat “%@”?", room]]]];
+}
+
+- (void)gifs {
+    [self detail:_state[@"gif_policy_label"]];
+    [self field:@"Search GIFs" key:@"gif_query_field" event:@"GifQueryChange" submit:@"RunGifSearch" title:@"Search"];
+    NSArray *results = _state[@"gif_results"];
+    if (!results.count && ![_state[@"loading"] boolValue]) [self detail:@"Search for a GIF to send."];
+    NSUInteger index = 0;
+    for (NSDictionary *gif in results) {
+        [self separator];
+        [self title:[gif[@"title"] length] ? gif[@"title"] : @"GIF"];
+        if ([gif[@"width"] integerValue] && [gif[@"height"] integerValue])
+            [self detail:[NSString stringWithFormat:@"%@ × %@", gif[@"width"], gif[@"height"]]];
+        NSMutableArray *actions = [NSMutableArray array];
+        NSString *url = [gif[@"preview"] length] ? gif[@"preview"] : gif[@"src"];
+        if (OTFileLink(url)) [actions addObject:[self button:@"Preview" event:@"OpenMsgUrl" value:url]];
+        OTInspectorButton *send = [self button:@"Send" event:@"SendGif"];
+        send.number = index++;
+        [actions addObject:send];
+        [self buttons:actions];
+    }
+}
+
+- (void)file {
+    [self title:_state[@"preview_file_name"]];
+    NSString *mime = _state[@"preview_file_mime"];
+    NSString *url = _state[@"preview_file_url"];
+    if (OTFileLink(url)) [self links:url title:@"Open"];
+    if ([_state[@"loading"] boolValue]) return;
+    if ([_state[@"preview_file_error"] length]) {
+        [self detail:_state[@"preview_file_error"]];
+        return;
+    }
+    [self detail:mime];
+    NSString *bytes = [NSString stringWithFormat:@"%@ bytes", _state[@"preview_file_bytes"]];
+    if ([mime isEqual:@"text/plain"]) {
+        NSString *text = _state[@"preview_file_text"] ?: @"";
+        [self detail:[bytes stringByAppendingString:@" · UTF-8"]];
+        [self buttons:@[[self button:@"Copy text" event:@"CopyText" value:text]]];
+        NSRange range = [text rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, MIN(1600, text.length))];
+        [self detail:[text substringWithRange:range]];
+        if (NSMaxRange(range) < text.length) [self detail:@"Preview shortened. Copy text includes the entire file."];
+    } else if ([mime hasPrefix:@"image/"]) {
+        [self detail:[bytes stringByAppendingString:@" · Signature verified"]];
+    } else {
+        [self detail:@"Preview supports text and image files."];
+    }
+}
+
+- (void)apply:(NSDictionary *)model {
+    NSString *panel = model[@"panel"] ?: @"";
+    NSDictionary *titles = @{
+        @"search": @"Search", @"status": @"Status & account", @"people": @"People & guests",
+        @"meetings": @"Meetings & calendar", @"tabs": @"Chat tabs", @"forward": @"Forward message",
+        @"schedule": @"Scheduled messages", @"manage": @"Manage conversation", @"gif": @"GIFs",
+        @"file": @"File preview", @"saved": @"Saved messages"
+    };
+    BOOL roomPanel = [@[@"tabs", @"forward", @"schedule", @"manage", @"gif"] containsObject:panel];
+    BOOL hasRoom = [model[@"selected_room"] unsignedIntegerValue] < [model[@"rooms"] count];
+    BOOL switched = ![panel isEqual:_state[@"panel"]] ||
+        (roomPanel && (![_state[@"room_id"] isEqual:model[@"room_id"]] ||
+                       [_state[@"hasRoom"] boolValue] != hasRoom));
+    if (switched) {
+        _field.delegate = nil;
+        [_field removeFromSuperview];
+        _field = nil;
+        _fieldKey = nil;
+        _lastText = nil;
+    }
+    if (!titles[panel]) {
+        if (!_state) return;
+        _state = nil;
+        _body.subviews = @[];
+        return;
+    }
+    NSDictionary *keys = @{
+        @"search": @[@"search_tab", @"search_hits", @"people_hits"],
+        @"status": @[@"account_label", @"status_detail", @"signed_out", @"dark_mode", @"own_availability", @"work_location"],
+        @"people": @[@"last_invitation", @"contacts_list", @"selected_profile"],
+        @"meetings": @[@"last_meeting", @"calendar_events"],
+        @"tabs": @[@"chat_tabs"],
+        @"forward": @[@"rooms", @"selected_room"],
+        @"schedule": @[@"scheduled_drafts"],
+        @"gif": @[@"gif_policy_label", @"gif_results"],
+        @"file": @[@"preview_file_name", @"preview_file_url", @"preview_file_mime", @"preview_file_error",
+                   @"preview_file_bytes", @"preview_file_text"],
+        @"saved": @[@"saved_entries"]
+    };
+    NSMutableDictionary *state = [@{@"panel": panel, @"loading": model[@"loading"] ?: @NO} mutableCopy];
+    for (NSString *key in keys[panel]) state[key] = model[key];
+    if (roomPanel) {
+        state[@"hasRoom"] = @(hasRoom);
+        state[@"room_id"] = model[@"room_id"];
+        state[@"room_title"] = model[@"room_title"];
+        state[@"room_channel"] = model[@"room_channel"];
+    }
+    if (![_state isEqual:state]) {
+        BOOL resetScroll = switched || ![state[@"search_tab"] ?: @0 isEqual:_state[@"search_tab"] ?: @0]
+            || ![state[@"selected_profile"] ?: @{} isEqual:_state[@"selected_profile"] ?: @{}];
+        _state = state;
+        _heading.stringValue = titles[panel];
+        for (NSView *view in _body.subviews.copy) if (view != _field) [view removeFromSuperview];
+        _y = 16;
+        if (roomPanel) [self title:hasRoom ? state[@"room_title"] : @"Select a conversation first."];
+        if ([panel isEqual:@"search"]) [self search];
+        if ([panel isEqual:@"status"]) [self status];
+        if ([panel isEqual:@"people"]) [self people];
+        if ([panel isEqual:@"meetings"]) [self meetings];
+        if ([panel isEqual:@"tabs"] && hasRoom) [self tabs];
+        if ([panel isEqual:@"forward"] && hasRoom) [self forward];
+        if ([panel isEqual:@"schedule"]) [self schedule:hasRoom];
+        if ([panel isEqual:@"manage"] && hasRoom) [self manage];
+        if ([panel isEqual:@"gif"] && hasRoom) [self gifs];
+        if ([panel isEqual:@"file"]) [self file];
+        if ([panel isEqual:@"saved"]) [self messages:state[@"saved_entries"] saved:YES];
+        if ([state[@"loading"] boolValue]) [self detail:@"Loading…"];
+        [_body setFrameSize:NSMakeSize(OTBodyWidth + 2 * OTInset, _y + 16)];
+        if (resetScroll) [_body scrollPoint:NSZeroPoint];
+    }
+    if (!_field) return;
+    NSString *text = model[_fieldKey] ?: @"";
+    if ([_lastText isEqual:text]) _lastText = nil;
+    if (!_lastText && ![_field.stringValue isEqual:text] && ![(NSTextView *)_field.currentEditor hasMarkedText]) {
+        _field.stringValue = text;
+    }
+    if (switched) {
+        __weak NSTextField *field = _field;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (field && !field.isHiddenOrHasHiddenAncestor) [field.window makeFirstResponder:field];
+        });
+    }
+}
+
+@end

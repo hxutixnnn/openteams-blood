@@ -1,0 +1,54 @@
+# OpenTeams Blood for macOS
+
+OpenTeams Blood is an unofficial Microsoft Teams client. Blood handles sessions, synchronization, the message outbox and application state. AppKit provides the window, controls, menus, text editing and accessibility. Microsoft sign-in still uses WebKit.
+
+## Build and try
+
+Use a Mac with Blood and the Xcode command line tools. The bundle targets macOS 13 or later. These commands build and sign a separate local copy. They leave Applications untouched.
+
+```sh
+blood build openteams_blood.main --release -o ./openteams-blood
+scripts/build_app_bundle.sh --skip-build --sign-identity -
+"build/OpenTeams Blood.app/Contents/MacOS/openteams-blood" --signed-out
+```
+
+A normal launch attempts to resume your saved session. Use `--signed-out` to skip automatic login. Use `--headless-render /tmp/openteams.png --theme light` to capture the signed-out content without opening a visible window. Both modes leave the saved session in place.
+
+## Keyboard
+
+| Shortcut | Action |
+| --- | --- |
+| ⌘F | Filter conversations on this Mac |
+| ⌘K | Search Teams |
+| ⌘N | New chat |
+| ⌘L | Focus the message editor |
+| Return / Shift-Return | Send / insert a line break |
+| ⌘1 through ⌘5 | Jump to a conversation by position in the room list |
+| ⌥↑ / ⌥↓ | Previous / next conversation |
+| ⌘\\ | Toggle sidebar |
+| ⇧⌘L | Switch light and dark appearance |
+| Esc | Cancel editing, close a panel or leave a thread |
+
+## Where to change a screen
+
+- `desktop.blood` runs the main thread and schedules work. While idle, AppKit waits for an event or the next Blood deadline.
+- `events.blood` maps native actions to the messages handled by `main.blood`. A new action needs an explicit mapping here.
+- `view_model.blood` selects display fields. Keep session objects and service credentials out of this boundary. Edits in the message, reply and edit fields send a small update back to AppKit unless another visible change needs a full refresh.
+- `native/OTApp.m` owns the window, toolbar and menu. `OTSidebar.m`, `OTConversation.m` and `OTInspector.m` render the three panes. `native/openteams_mac.m` provides platform services.
+
+## Check
+
+```sh
+blood check
+blood lint
+blood test
+blood test --engine vm
+```
+
+After building the binary, run the integration scripts from the repository root on a Mac with a window session. They use mock services. The authentication script opens temporary WebKit windows and tests a disposable Keychain entry. Render checks write local PNG files.
+
+```sh
+for test in scripts/e2e_p0_*.py; do python3 "$test" || exit 1; done
+```
+
+The mock checks do not verify a real Microsoft account or live message delivery.

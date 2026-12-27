@@ -1,0 +1,450 @@
+namespace openteams_blood
+
+@derive(std.Json)
+struct RoomRow {
+    index: u64
+    id: u64
+    title: str
+    topic: str
+    initials: str
+    preview: str
+    unread: u64
+    pinned: bool
+    muted: bool
+    channel: bool
+    availability: str
+    draft: bool
+}
+
+@derive(std.Json)
+struct ReplyRow {
+    id: u64
+    sender: str
+    initials: str
+    time: str
+    body: str
+    from_me: bool
+    edited: bool
+    deleted: bool
+    delivery_state: u8
+    reply_to_sender: str
+}
+
+@derive(std.Json)
+struct LinkCard {
+    title: str = ""
+    description: str = ""
+    url: str = ""
+}
+
+@derive(std.Json)
+struct MessageRow {
+    id: u64
+    sender: str
+    initials: str
+    time: str
+    arrival_ms: i64
+    body: str
+    from_me: bool
+    edited: bool
+    deleted: bool
+    delivery_state: u8
+    pinned: bool
+    saved: bool
+    importance: u8
+    urgent_acked: bool
+    translated_body: str
+    translated_lang: str
+    reminder_due_ms: i64
+    link_preview: LinkCard
+    file_attachments: Vec<teams.FileAttachment>
+    attachments: Vec<str>
+    likes: u64
+    liked_by_me: bool
+    reactions: Vec<teams.ReactionEntry>
+    replies: Vec<ReplyRow>
+    url: str
+    read: bool
+}
+
+@derive(std.Json)
+struct DraftRow {
+    id: str
+    chat_id: str
+    send_at_ms: i64
+    content: str
+}
+
+@derive(std.Json)
+struct GifRow {
+    title: str
+    preview: str
+    src: str
+    width: u64
+    height: u64
+}
+
+@derive(std.Json)
+struct CustomEmojiRow {
+    display_name: str
+}
+
+@derive(std.Json)
+struct ReactionChoice {
+    key: str
+    glyph: str
+    label: str
+}
+
+priv fn link_card(value: Option<preview.Preview>) -> LinkCard {
+    let .Some(p) = value else { return LinkCard {} }
+    LinkCard { title: p.title.clone(), description: p.description.clone(), url: p.url.clone() }
+}
+
+priv fn message_row(m: teams.Message, read_through: i64) -> MessageRow {
+    let replies = Vec.with_capacity<ReplyRow>(m.replies.len())
+    for r in m.replies {
+        replies.push(ReplyRow {
+            id: r.id
+            sender: r.sender.clone()
+            initials: r.initials.clone()
+            time: r.time.clone()
+            body: r.body.clone()
+            from_me: r.from_me
+            edited: r.edited
+            deleted: r.deleted
+            delivery_state: r.delivery_state
+            reply_to_sender: r.reply_to_sender.clone()
+        })
+    }
+    MessageRow {
+        id: m.id
+        sender: m.sender.clone()
+        initials: m.initials.clone()
+        time: m.time.clone()
+        arrival_ms: m.arrival_ms
+        body: m.body.clone()
+        from_me: m.from_me
+        edited: m.edited
+        deleted: m.deleted
+        delivery_state: m.delivery_state
+        pinned: m.pinned
+        saved: m.saved
+        importance: m.importance
+        urgent_acked: m.urgent_acked
+        translated_body: m.translated_body.clone()
+        translated_lang: m.translated_lang.clone()
+        reminder_due_ms: m.reminder_due_ms
+        link_preview: link_card(m.link_preview)
+        file_attachments: m.file_attachments.clone()
+        attachments: m.attachments.clone()
+        likes: m.likes
+        liked_by_me: m.liked_by_me
+        reactions: m.reactions.clone()
+        replies: move replies
+        url: links.extract_first_url(m.body) ?? ""
+        read: m.from_me && !m.deleted && m.delivery_state == 0u8 && m.arrival_ms > 0 && m.arrival_ms <= read_through
+    }
+}
+
+priv fn active_panel(s: State) -> str {
+    if s.status_panel_open { return "status" }
+    if s.search_panel_open { return "search" }
+    if s.saved_panel_open { return "saved" }
+    if s.schedule_panel_open { return "schedule" }
+    if s.manage_panel_open { return "manage" }
+    if s.people_panel_open { return "people" }
+    if s.meetings_panel_open { return "meetings" }
+    if s.tabs_panel_open { return "tabs" }
+    if s.gif_panel_open { return "gif" }
+    if s.file_preview_panel_open { return "file" }
+    if s.forward_msg_id.is_some() { return "forward" }
+    ""
+}
+
+priv fn panel_loading(s: State, panel: str) -> bool {
+    if panel == "status" { return s.pres_sync.pending || s.people_sync.pending != .Idle }
+    if panel == "search" { return s.search_sync.pending != .Idle }
+    if panel == "saved" { return s.controls_sync.saved_in_flight }
+    if panel == "schedule" { return s.sched_sync.pending != .Idle }
+    if panel == "manage" || panel == "forward" { return s.action_sync.pending }
+    if panel == "people" { return s.people_sync.pending != .Idle || s.ws_sync.pending == .InviteGuest }
+    if panel == "meetings" { return s.ws_sync.pending == .CreateMeeting || s.ws_sync.pending == .ListEvents }
+    if panel == "tabs" { return s.ws_sync.pending == .ListTabs || s.ws_sync.pending == .AddTab || s.ws_sync.pending == .DeleteTab }
+    if panel == "gif" { return s.gif_sync.phase != .Idle }
+    if panel == "file" { return s.file_sync.phase != .Idle }
+    false
+}
+
+priv fn location_label(s: State) -> str {
+    if s.work_location == .Some(.Office) { return "Office" }
+    if s.work_location == .Some(.Remote) { return "Remote" }
+    if s.work_location == .Some(.TimeOff) { return "TimeOff" }
+    ""
+}
+
+@derive(std.Json)
+struct DesktopView {
+    dark_mode: bool
+    sidebar_visible: bool
+    filter_tab: u64
+    search: str
+    selected_room: u64
+    collapsed_pinned: bool
+    collapsed_chats: bool
+    collapsed_channels: bool
+    account_label: str
+    status_detail: str
+    status_banner: str
+    signed_out: bool
+    live: bool
+    own_availability: str
+    rt_connected: bool
+    own_status_note: str
+    work_location: str
+    room_title: str = ""
+    room_topic: str = ""
+    room_id: u64 = 0
+    room_pinned: bool = false
+    room_muted: bool = false
+    room_channel: bool = false
+    room_typing: str = ""
+    room_presence: str = ""
+    room_loaded: bool = false
+    show_undo: bool = false
+    rooms: Vec<RoomRow>
+    messages: Vec<MessageRow> = Vec.new<MessageRow>()
+    composer: str
+    thread_composer: str
+    edit_field: str
+    editing_msg_id: u64
+    open_thread_msg_id: u64
+    thread_reply_target_id: u64
+    composer_importance: u8
+    composer_preview: LinkCard
+    composer_url: str
+    custom_emojis: Vec<CustomEmojiRow>
+    recent_emojis: Vec<str>
+    emoji_catalog: Vec<emoji.ShortcodeHit>
+    reaction_keys: Vec<ReactionChoice>
+    mention_names: Vec<str>
+    panel: str
+    server_search: str
+    search_tab: u64
+    search_hits: Vec<search.SearchHit>
+    people_hits: Vec<search.PersonHit>
+    contacts_list: Vec<people.Person>
+    selected_profile: people.Person
+    last_invitation: workspace.Invitation
+    last_meeting: workspace.Meeting
+    calendar_events: Vec<workspace.CalendarEvent>
+    chat_tabs: Vec<workspace.ChatTab>
+    scheduled_drafts: Vec<DraftRow>
+    gif_results: Vec<GifRow>
+    saved_entries: Vec<controls.SavedEntry>
+    status_note_field: str
+    invite_email_field: str
+    meeting_subject_field: str
+    tab_app_field: str
+    forward_note: str
+    schedule_field: str
+    rename_field: str
+    gif_query_field: str
+    gif_policy_label: str
+    preview_file_name: str
+    preview_file_url: str
+    preview_file_mime: str
+    preview_file_text: str
+    preview_file_bytes: u64
+    preview_file_error: str
+    loading: bool
+}
+
+priv fn populate_rooms(mut model: DesktopView, s: State) {
+    for i in 0..s.rooms.len() {
+        let r = s.rooms[i]
+        model.rooms.push(RoomRow {
+            index: i
+            id: r.id
+            title: r.title.clone()
+            topic: r.topic.clone()
+            initials: r.initials.clone()
+            preview: r.preview.clone()
+            unread: r.unread
+            pinned: r.pinned
+            muted: r.muted
+            channel: r.kind == .Channel
+            availability: r.availability.clone()
+            draft: if i == s.selected_room { !s.composer.value.is_empty() } else { !r.draft.is_empty() }
+        })
+        if r.kind == .Direct { model.mention_names.push(r.title.clone()) }
+    }
+    if s.selected_room >= s.rooms.len() { return }
+    let room = s.rooms[s.selected_room]
+    model.room_title = room.title.clone()
+    model.room_topic = room.topic.clone()
+    model.room_id = room.id
+    model.room_pinned = room.pinned
+    model.room_muted = room.muted
+    model.room_channel = room.kind == .Channel
+    model.room_typing = room.typing_who.clone()
+    model.room_presence = room.availability.clone()
+    model.room_loaded = room.messages_loaded
+    model.show_undo = s.deleted_undo_room == .Some(s.selected_room) && s.deleted_undo_msg_id.is_some()
+    model.messages = Vec.with_capacity<MessageRow>(room.messages.len())
+    for m in room.messages { model.messages.push(message_row(m, room.read_by_peer_ms)) }
+}
+
+fn view_json(s: State) -> str {
+    let panel = active_panel(s)
+    let keys = emoji.reaction_keys()
+    let model = DesktopView {
+        dark_mode: s.dark_mode
+        sidebar_visible: s.sidebar_visible
+        filter_tab: s.filter_tab
+        search: s.search.value.clone()
+        selected_room: s.selected_room
+        collapsed_pinned: s.collapsed_pinned
+        collapsed_chats: s.collapsed_chats
+        collapsed_channels: s.collapsed_channels
+        account_label: s.auth_ctrl.account_label.clone()
+        status_detail: s.auth_ctrl.status_detail.clone()
+        status_banner: s.status_banner.clone()
+        signed_out: s.auth_ctrl.tier == .SignedOut && s.rooms.is_empty()
+        live: s.auth_ctrl.tier == .Live
+        own_availability: s.own_availability.clone()
+        rt_connected: s.rt_connected
+        own_status_note: s.own_status_note.clone()
+        work_location: location_label(s)
+        rooms: Vec.with_capacity<RoomRow>(s.rooms.len())
+        composer: s.composer.value.clone()
+        thread_composer: s.thread_composer.value.clone()
+        edit_field: s.edit_field.value.clone()
+        editing_msg_id: s.editing_msg_id ?? 0u64
+        open_thread_msg_id: s.open_thread_msg_id ?? 0u64
+        thread_reply_target_id: s.thread_reply_target_id ?? 0u64
+        composer_importance: s.composer_importance
+        composer_preview: link_card(s.composer_preview)
+        composer_url: links.extract_first_url(s.composer.value) ?? ""
+        custom_emojis: Vec.with_capacity<CustomEmojiRow>(s.custom_emojis.len())
+        recent_emojis: Vec.with_capacity<str>(s.recent_emojis.len())
+        emoji_catalog: emoji.catalog()
+        reaction_keys: Vec.with_capacity<ReactionChoice>(keys.len())
+        mention_names: Vec.with_capacity<str>(s.rooms.len())
+        panel: panel.clone()
+        server_search: s.server_search.value.clone()
+        search_tab: s.search_tab
+        search_hits: s.search_hits.clone()
+        people_hits: s.people_hits.clone()
+        contacts_list: s.contacts_list.clone()
+        selected_profile: s.selected_profile.clone() ?? people.Person {
+            id: "", display_name: "", email: "", phones: Vec.new<str>(), job_title: "", department: "", company: "", office: ""
+        }
+        last_invitation: s.last_invitation.clone() ?? workspace.Invitation { id: "", email: "", redeem_url: "" }
+        last_meeting: s.last_meeting.clone() ?? workspace.Meeting { id: "", subject: "", join_web_url: "" }
+        calendar_events: s.calendar_events.clone()
+        chat_tabs: s.chat_tabs.clone()
+        scheduled_drafts: Vec.with_capacity<DraftRow>(s.scheduled_drafts.len())
+        gif_results: Vec.with_capacity<GifRow>(s.gif_results.len())
+        saved_entries: s.saved_entries.clone()
+        status_note_field: s.status_note_field.value.clone()
+        invite_email_field: s.invite_email_field.value.clone()
+        meeting_subject_field: s.meeting_subject_field.value.clone()
+        tab_app_field: s.tab_app_field.value.clone()
+        forward_note: s.forward_note.value.clone()
+        schedule_field: s.schedule_field.value.clone()
+        rename_field: s.rename_field.value.clone()
+        gif_query_field: s.gif_query_field.value.clone()
+        gif_policy_label: s.gif_policy_label.clone()
+        preview_file_name: s.preview_file_name.clone()
+        preview_file_url: s.preview_file_url.clone()
+        preview_file_mime: s.preview_file_mime.clone()
+        preview_file_text: s.preview_file_text.clone()
+        preview_file_bytes: s.preview_file_bytes
+        preview_file_error: s.preview_file_error.clone()
+        loading: panel_loading(s, panel)
+    }
+    populate_rooms(mut model, s)
+    for key in keys {
+        model.reaction_keys.push(ReactionChoice { key: key.clone(), glyph: emoji.reaction_glyph(key), label: emoji.reaction_label(key) })
+    }
+    for item in s.custom_emojis { model.custom_emojis.push(CustomEmojiRow { display_name: item.display_name.clone() }) }
+    for item in s.recent_emojis { model.recent_emojis.push(item.key.clone()) }
+    for d in s.scheduled_drafts {
+        model.scheduled_drafts.push(DraftRow { id: d.id.clone(), chat_id: d.chat_id.clone(), content: d.content.clone(), send_at_ms: d.send_at_ms })
+    }
+    for g in s.gif_results {
+        model.gif_results.push(GifRow { title: g.title.clone(), preview: g.preview.clone(), src: g.src.clone(), width: g.width, height: g.height })
+    }
+    std.json.encode(model)
+}
+
+test "desktop snapshot has usable defaults before sign-in" {
+    let json = view_json(empty_state())
+    let model = std.json.decode<DesktopView>(json)?
+    assert model.signed_out && !model.live && !model.show_undo
+    assert model.room_id == 0 && model.rooms.is_empty() && model.messages.is_empty()
+    assert model.selected_profile.phones.is_empty() && model.last_meeting.id.is_empty()
+    assert model.open_thread_msg_id == 0 && model.composer_preview.url.is_empty()
+    assert !json.contains(":null")
+}
+
+test "desktop snapshot exposes selected messages and keeps private transport fields out" {
+    let state = empty_state()
+    let replies = Vec.new<teams.Reply>()
+    replies.push(teams.Reply {
+        id: 8, sender: "Demo", initials: "D", time: "10:15", body: "Yes", from_me: false
+        reply_to_sender: "Me", remote_id: "transport-only"
+    })
+    let messages = Vec.new<teams.Message>()
+    messages.push(teams.Message {
+        id: 7, remote_id: "transport-only", sender_id: "transport-only", client_message_id: "transport-only"
+        sender: "Me", initials: "M", time: "10:14", arrival_ms: 12
+        body: "Xin chào 👋 https://example.com/guide", from_me: true
+        likes: 1, liked_by_me: false, replies: move replies
+    })
+    state.rooms.push(teams.Room {
+        id: 9, title: "Demo", initials: "D", topic: "Direct", kind: .Direct, avatar_rgb: 0
+        unread: 0, read_by_peer_ms: 12, messages: move messages
+    })
+    state.rooms.push(teams.Room {
+        id: 10, title: "Channel", initials: "C", topic: "", kind: .Channel, avatar_rgb: 0
+        unread: 1, messages: Vec.new<teams.Message>(), draft: "unselected draft"
+    })
+    state.deleted_undo_room = .Some(0)
+    state.deleted_undo_msg_id = .Some(7)
+    state.search_panel_open = true
+    state.search_sync.pending = .Messages
+    let json = view_json(state)
+    assert !json.contains("transport-only") && !json.contains("unselected draft")
+    let model = std.json.decode<DesktopView>(json)?
+    assert !model.signed_out && !model.live && model.show_undo
+    assert model.panel == "search" && model.loading
+    assert model.rooms.len() == 2 && model.rooms[1].draft && model.rooms[1].channel
+    assert model.messages.len() == 1 && model.messages[0].read
+    assert model.messages[0].url == "https://example.com/guide"
+    assert model.messages[0].replies[0].reply_to_sender == "Me"
+    state.selected_room = 1
+    let other = std.json.decode<DesktopView>(view_json(state))?
+    assert other.room_id == 10 && !other.show_undo && other.messages.is_empty()
+}
+
+test "desktop snapshot tracks active inspector and filters delivery metadata" {
+    let state = empty_state()
+    state.schedule_panel_open = true
+    state.search_sync.pending = .Messages
+    state.work_location = .Some(.TimeOff)
+    state.scheduled_drafts.push(schedule.Draft {
+        id: "draft", chat_id: "chat", client_id: "delivery-only", content: "Lunch?", send_at_ms: 18
+    })
+    state.gif_results.push(gif.Gif {
+        title: "Party", preview: "preview", src: "media", width: 320, height: 180, rating: .Strict
+    })
+    let json = view_json(state)
+    assert !json.contains("delivery-only")
+    let model = std.json.decode<DesktopView>(json)?
+    assert model.panel == "schedule" && !model.loading
+    assert model.work_location == "TimeOff"
+    assert model.scheduled_drafts[0].chat_id == "chat" && model.scheduled_drafts[0].send_at_ms == 18
+    assert model.gif_results[0].width == 320 && model.gif_results[0].height == 180
+}

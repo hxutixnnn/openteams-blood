@@ -1,13 +1,14 @@
 namespace openteams_blood
 
+@derive(Eq)
 enum Msg {
     SelectRoom(u64)
     SetFilter(u64)
-    SearchChange(ui.FieldChange)
-    ComposerChange(ui.FieldChange)
-    ThreadComposerChange(ui.FieldChange)
-    EditFieldChange(ui.FieldChange)
-    ServerSearchChange(ui.FieldChange)
+    SearchChange(str)
+    ComposerChange(str)
+    ThreadComposerChange(str)
+    EditFieldChange(str)
+    ServerSearchChange(str)
     SendMessage
     SendThreadReply
     OpenThread(u64)
@@ -46,11 +47,9 @@ enum Msg {
     PresenceTick
     ToggleStatusPanel
     SetOwnAvailability(str)
-    StatusNoteChange(ui.FieldChange)
+    StatusNoteChange(str)
     SaveOwnStatusNote
-    ToggleEmojiBar
     InsertShortcode(str)
-    ToggleMoreReactions(u64)
     CopyMsgLink(u64)
     OpenMsgUrl(str)
     InsertMention(str)
@@ -60,14 +59,14 @@ enum Msg {
     AckUrgent(u64)
     OpenForward(u64)
     CloseForward
-    ForwardNoteChange(ui.FieldChange)
+    ForwardNoteChange(str)
     ConfirmForward(u64)
     ToggleSchedulePanel
-    ScheduleDraftFieldChange(ui.FieldChange)
+    ScheduleDraftFieldChange(str)
     CreateScheduledDraft(i64)
     DeleteScheduledDraft(str)
     ToggleManagePanel
-    RenameFieldChange(ui.FieldChange)
+    RenameFieldChange(str)
     ConfirmRenameGroup
     LeaveGroup
     DeleteCurrentChat
@@ -84,21 +83,19 @@ enum Msg {
     ClearWorkLocation
     TogglePeoplePanel
     ViewPersonProfile(str)
-    InviteEmailChange(ui.FieldChange)
+    InviteEmailChange(str)
     InviteGuest
     ToggleMeetingsPanel
-    MeetingSubjectChange(ui.FieldChange)
+    MeetingSubjectChange(str)
     CreateMeeting
     ToggleTabsPanel
-    TabAppChange(ui.FieldChange)
+    TabAppChange(str)
     AddChatTab
     DeleteChatTab(str)
     CopyText(str)
-    ToggleMsgActions(u64)
     SetThreadReplyTarget(Option<u64>)
     ToggleSidebar
     ToggleTheme
-    ToggleFilterBar
     ToggleSection(u8)
     ShowConversation
     PreviewTick
@@ -109,7 +106,7 @@ enum Msg {
     ClearComposerPreview
     FetchMsgPreview(u64, str)
     ToggleGifPanel
-    GifQueryChange(ui.FieldChange)
+    GifQueryChange(str)
     RunGifSearch
     SendGif(u64)
     InsertCustomEmoji(str)
@@ -120,15 +117,16 @@ enum Msg {
 }
 
 struct State {
+    needs_render: bool = true
     rooms: Vec<teams.Room>
     selected_room: u64
     open_thread_msg_id: Option<u64>
     filter_tab: u64
-    search: ui.TextField = ui.TextField {}
-    composer: ui.TextField = ui.TextField {}
-    thread_composer: ui.TextField = ui.TextField {}
-    edit_field: ui.TextField = ui.TextField {}
-    server_search: ui.TextField = ui.TextField {}
+    search: TextInput = TextInput {}
+    composer: TextInput = TextInput {}
+    thread_composer: TextInput = TextInput {}
+    edit_field: TextInput = TextInput {}
+    server_search: TextInput = TextInput {}
     editing_msg_id: Option<u64> = .None
     deleted_undo_room: Option<u64> = .None
     deleted_undo_msg_id: Option<u64> = .None
@@ -150,14 +148,10 @@ struct State {
     own_availability: str = "Available"
     own_status_note: str = ""
     status_panel_open: bool = false
-    status_note_field: ui.TextField = ui.TextField {}
-    emoji_bar_open: bool = false
-    expanded_reactions_msg_id: Option<u64> = .None
-    expanded_actions_msg_id: Option<u64> = .None
+    status_note_field: TextInput = TextInput {}
     thread_reply_target_id: Option<u64> = .None
     sidebar_visible: bool = true
     dark_mode: bool = true
-    filter_bar_open: bool = false
     collapsed_pinned: bool = false
     collapsed_chats: bool = false
     collapsed_channels: bool = false
@@ -167,11 +161,11 @@ struct State {
     scheduled_drafts: Vec<schedule.Draft> = Vec.with_capacity<schedule.Draft>(0)
     composer_importance: u8 = 0
     forward_msg_id: Option<u64> = .None
-    forward_note: ui.TextField = ui.TextField {}
+    forward_note: TextInput = TextInput {}
     schedule_panel_open: bool = false
-    schedule_field: ui.TextField = ui.TextField {}
+    schedule_field: TextInput = TextInput {}
     manage_panel_open: bool = false
-    rename_field: ui.TextField = ui.TextField {}
+    rename_field: TextInput = TextInput {}
     cache_hydrated: bool = false
     pending_delete_room: Option<u64> = .None
     media_sync: media.MediaSync = media.MediaSync {}
@@ -186,15 +180,15 @@ struct State {
     people_panel_open: bool = false
     contacts_list: Vec<people.Person> = Vec.with_capacity<people.Person>(0)
     selected_profile: Option<people.Person> = .None
-    invite_email_field: ui.TextField = ui.TextField {}
+    invite_email_field: TextInput = TextInput {}
     last_invitation: Option<workspace.Invitation> = .None
     meetings_panel_open: bool = false
-    meeting_subject_field: ui.TextField = ui.TextField {}
+    meeting_subject_field: TextInput = TextInput {}
     last_meeting: Option<workspace.Meeting> = .None
     calendar_events: Vec<workspace.CalendarEvent> = Vec.with_capacity<workspace.CalendarEvent>(0)
     tabs_panel_open: bool = false
     chat_tabs: Vec<workspace.ChatTab> = Vec.with_capacity<workspace.ChatTab>(0)
-    tab_app_field: ui.TextField = ui.TextField {}
+    tab_app_field: TextInput = TextInput {}
     pending_delete_tab_id: str = ""
     chan_teams: Vec<channels.TeamEntry> = Vec.with_capacity<channels.TeamEntry>(0)
     chan_team_cursor: u64 = 0
@@ -217,7 +211,7 @@ struct State {
     pending_preview_msg_room: Option<u64> = .None
     pending_preview_msg_id: Option<u64> = .None
     gif_panel_open: bool = false
-    gif_query_field: ui.TextField = ui.TextField {}
+    gif_query_field: TextInput = TextInput {}
     gif_results: Vec<gif.Gif> = Vec.with_capacity<gif.Gif>(0)
     gif_policy_label: str = ""
     custom_emojis: Vec<custom_emoji.CustomEmoji> = Vec.with_capacity<custom_emoji.CustomEmoji>(0)
@@ -235,6 +229,8 @@ struct State {
     pending_upload_room: Option<u64> = .None
     pending_upload_name: str = ""
     next_id: u64 = 200
+    next_room_id: u64 = 1
+    fetching_channel: Option<u64> = .None
     seq: u64 = 1
 }
 
@@ -316,41 +312,6 @@ fn save_dark_mode(dark: bool) -> bool needs { std.sys.Env, std.sys.Fs } {
     }
 }
 
-fn room_matches(r: teams.Room, filter_tab: u64, query: str) -> bool {
-    if filter_tab == 1 && r.unread == 0 { return false }
-    if filter_tab == 2 && r.kind != .Direct { return false }
-    if filter_tab == 3 && r.kind != .Channel { return false }
-    let q = query.trim()
-    if q.is_empty() { return true }
-    if r.title.contains(q) { return true }
-    if r.topic.contains(q) { return true }
-    if r.preview.contains(q) { return true }
-    false
-}
-
-fn tier_badge_tone(tier: auth.AuthTier) -> ui_theme.ChipTone {
-    match tier {
-        .Live => .Ok
-        .SignedOut => .Neutral
-        .ProactiveRenew => .Warn
-        .SilentWebAuth => .Warn
-        .VisibleSignIn => .Danger
-    }
-}
-
-fn short_line(text: str, max_chars: u64) -> str {
-    let count: u64 = 0
-    for i in 0..text.len() {
-        if text.is_char_boundary(i) {
-            if count == max_chars {
-                return "${text[0..i]}…"
-            }
-            count += 1
-        }
-    }
-    text.clone()
-}
-
 fn close_all_panels(mut s: State) {
     s.search_panel_open = false
     s.status_panel_open = false
@@ -364,7 +325,6 @@ fn close_all_panels(mut s: State) {
     s.file_preview_panel_open = false
     s.forward_msg_id = .None
     s.forward_note.set("")
-    s.emoji_bar_open = false
 }
 
 fn has_open_panel(s: State) -> bool {
@@ -379,10 +339,6 @@ fn has_open_panel(s: State) -> bool {
     s.gif_panel_open ||
     s.file_preview_panel_open ||
     s.forward_msg_id.is_some()
-}
-
-fn is_builtin_reaction(key: str) -> bool {
-    key == "like" || key == "heart" || key == "laugh" || key == "surprised" || key == "sad" || key == "angry" || key == "celebrate" || key == "yes"
 }
 
 fn recent_emoji_dir() -> Option<str> needs { std.sys.Env } {
@@ -409,10 +365,6 @@ fn record_recent_emoji(mut s: State, key: str) needs { std.sys.Env, std.sys.Fs }
     let _ = custom_emoji.save_recent(dir, s.recent_emojis)
 }
 
-fn reaction_label(key: str) -> str {
-    emoji.reaction_label(key)
-}
-
 fn copy_to_clipboard(text: str) -> bool needs { auth.MacNative } {
     let ok = false
     provide { std.mem.Arena } {
@@ -427,10 +379,14 @@ fn copy_to_clipboard(text: str) -> bool needs { auth.MacNative } {
 }
 
 fn open_external_url(url: str) -> bool needs { auth.MacNative } {
+    let destination = if url.trim().starts_with("msteams:") {
+        let .Some(web) = links.normalize_teams_url(url) else { return false }
+        web.clone()
+    } else { url.clone() }
     let ok = false
     provide { std.mem.Arena } {
         ok = try {
-            let cs = std.ffi.CStr.from_str(url)?
+            let cs = std.ffi.CStr.from_str(destination)?
             auth.MacNative.open_url(cs) == 0i32
         } catch {
             std.Malformed { .. } => false
@@ -525,10 +481,6 @@ fn post_native_notification(n: NativeNotice) needs { auth.MacNative } {
     }
 }
 
-fn draw_presence_dot(mut v: ui.View<Msg>, t: ui_theme.AppTheme, key: str, avail: str) {
-    ui_theme.presence_dot(mut v, t, key, avail)
-}
-
 fn same_mri(a: str, b: str) -> bool {
     if a.is_empty() || b.is_empty() { return false }
     a == b || a == "8:orgid:${b}" || b == "8:orgid:${a}"
@@ -566,1746 +518,128 @@ fn start_presence_batch(mut s: State, sess: auth.TeamsSession) -> bool needs { a
     started
 }
 
-fn draw_room_row(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme, i: u64, key_prefix: str) {
-    let is_sel = i == s.selected_room
-    let room = s.rooms[i]
-    let row_bg = if is_sel { t.bg_selected } else { ui.Color.clear() }
-    let row_st = v.style(ui.Style {
-        radius: 6.0
-        corners: .Rounded
-        bg: .Some(row_bg)
-        hover_bg: .Some(if is_sel { t.bg_selected } else { t.bg_hover })
-        border_w: if is_sel { 1.0 } else { 0.0 }
-        border: .Some(t.border_hairline)
-        pad: ui.Insets.xy(10.0, 8.0)
-    })
-    let title_st = v.style(ui.Style {
-        font: ui.Font.sized(13.5, if room.unread > 0 { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
-        color: .Some(t.text_primary)
-    })
-    let time_st = v.style(ui.Style {
-        font: ui.Font.sized(11.0, ui.FACE_REGULAR)
-        color: .Some(t.text_muted)
-    })
-    let prev_st = v.style(ui.Style {
-        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
-        color: .Some(if room.unread > 0 { t.text_secondary } else { t.text_muted })
-    })
-    let draft_st = v.style(ui.Style {
-        font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
-        color: .Some(t.status_danger_text)
-    })
-    let unread_dot_st = v.style(ui.Style {
-        radius: 4.0
-        corners: .Circle
-        bg: .Some(t.accent)
-    })
-    let av_bg = ui.Color.from_rgb(room.avatar_rgb, 1.0)
-    let av_shape = if room.kind == .Channel { ui.kit.AvatarShape.Rounded } else { ui.kit.AvatarShape.Circle }
-    let ts_label = if room.last_arrival_ms > 0 { teams.format_time_label(room.last_arrival_ms) } else { "" }
-    let has_draft = !room.draft.trim().is_empty() && !is_sel
-
-    v.row("${key_prefix}_${i}", ui.Box { align: .Center, gap: 10.0, style: row_st }) { mut v =>
-        v.on_click(.SelectRoom(i))
-        ui.kit.avatar_initials(mut v, "${key_prefix}_av_${i}", room.initials, 32.0, av_bg, t.white, av_shape)
-        v.col("${key_prefix}_col_${i}", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-            v.row("${key_prefix}_l1_${i}", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
-                if room.kind == .Direct && !room.availability.is_empty() {
-                    ui_theme.presence_dot(mut v, t, "${key_prefix}_pd_${i}", room.availability)
-                }
-                v.text("${key_prefix}_t_${i}", short_line(room.title, 22u64), title_st)
-                v.space()
-                if !ts_label.is_empty() {
-                    v.text("${key_prefix}_ts_${i}", ts_label, time_st)
-                }
-                if room.muted {
-                    v.system_symbol("${key_prefix}_m_${i}", "bell.slash", 12.0, 11.0, 1u8, ui.IconTint.Color { color: t.text_muted })
-                }
-                if room.unread > 0 {
-                    v.row("${key_prefix}_ud_${i}", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: unread_dot_st }) { mut _v => () }
-                }
-            }
-            if has_draft {
-                v.text("${key_prefix}_d_${i}", "Draft: ${short_line(room.draft, 26u64)}", draft_st)
-            } else {
-                let sub_txt = if !room.preview.is_empty() { room.preview.clone() } else { room.topic.clone() }
-                v.text("${key_prefix}_p_${i}", short_line(sub_txt, 30u64), prev_st)
-            }
-        }
-    }
-}
-
-fn draw_section_hdr(mut v: ui.View<Msg>, t: ui_theme.AppTheme, key: str, title: str, collapsed: bool, sec_id: u8) {
-    let hdr_st = v.style(ui.Style {
-        radius: 4.0
-        hover_bg: .Some(t.bg_hover)
-        pad: ui.Insets.xy(6.0, 4.0)
-    })
-    let sec_font = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(t.text_muted) })
-    v.row(key, ui.Box { align: .Center, gap: 4.0, style: hdr_st }) { mut v =>
-        v.on_click(.ToggleSection(sec_id))
-        let chev = if collapsed { "chevron.right" } else { "chevron.down" }
-        v.system_symbol("${key}_cv", chev, 12.0, 10.0, 1u8, ui.IconTint.Color { color: t.text_muted })
-        v.text("${key}_lbl", title, sec_font)
-        v.space()
-    }
-}
-
-fn draw_pinned_group(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
-    let any = for i in 0..s.rooms.len() {
-        if s.rooms[i].pinned && room_matches(s.rooms[i], s.filter_tab, s.search.value) {
-            break true
-        }
-    } else {
-        false
-    }
-    if !any { return }
-    v.col("pin_grp", ui.Box { gap: 2.0 }) { mut v =>
-        draw_section_hdr(mut v, t, "pin_hdr", "Pinned", s.collapsed_pinned, 0u8)
-        if !s.collapsed_pinned {
-            for i in 0..s.rooms.len() {
-                if s.rooms[i].pinned && room_matches(s.rooms[i], s.filter_tab, s.search.value) {
-                    draw_room_row(s, mut v, t, i, "pin")
-                }
-            }
-        }
-    }
-}
-
-fn draw_room_group(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme, kind: teams.RoomKind, section_title: str, key_prefix: str, collapsed: bool, sec_id: u8) {
-    let any = for i in 0..s.rooms.len() {
-        if !s.rooms[i].pinned && s.rooms[i].kind == kind && room_matches(s.rooms[i], s.filter_tab, s.search.value) {
-            break true
-        }
-    } else {
-        false
-    }
-    if !any { return }
-    v.col("${key_prefix}_grp", ui.Box { gap: 2.0 }) { mut v =>
-        draw_section_hdr(mut v, t, "${key_prefix}_hdr", section_title, collapsed, sec_id)
-        if !collapsed {
-            for i in 0..s.rooms.len() {
-                if !s.rooms[i].pinned && s.rooms[i].kind == kind && room_matches(s.rooms[i], s.filter_tab, s.search.value) {
-                    draw_room_row(s, mut v, t, i, key_prefix)
-                }
-            }
-        }
-    }
-}
-
-fn draw_top_bar(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
-    let bar_st = v.style(ui.Style {
-        bg: .Some(t.bg_titlebar)
-        pad: ui.Insets.xy(12.0, 0.0)
-    })
-    let brand_st = v.style(ui.Style {
-        font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD)
-        color: .Some(t.text_primary)
-    })
-    let search_pill_st = v.style(ui.Style {
-        bg: .Some(t.bg_input)
-        hover_bg: .Some(t.bg_hover)
-        border_w: 1.0
-        border: .Some(t.border_hairline)
-        hover_border: .Some(t.border_strong)
-        radius: 6.0
-        corners: .Rounded
-        pad: ui.Insets.xy(10.0, 0.0)
-    })
-    let search_txt_st = v.style(ui.Style {
-        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
-        color: .Some(t.text_muted)
-    })
-    let prof_btn_st = v.style(ui.Style {
-        bg: .Some(if s.status_panel_open { t.accent_soft } else { ui.Color.clear() })
-        hover_bg: .Some(t.bg_hover)
-        radius: 16.0
-        corners: .Capsule
-        pad: ui.Insets.xy(4.0, 2.0)
-    })
-    let is_unauth = s.auth_ctrl.tier == .SignedOut
-    let prof_initials = if is_unauth { "?" } else { teams.initials_for(s.auth_ctrl.account_label) }
-    let prof_bg = if is_unauth { t.status_offline } else { t.accent }
-    let prof_avail = if is_unauth { "Offline" } else { s.own_availability }
-
-    v.row("top_bar", ui.Box { w: .Fill, h: .Fixed(48.0), align: .Center, gap: 10.0, style: bar_st }) { mut v =>
-        v.col("mac_window_controls", ui.Box { w: .Fixed(60.0) }) { mut _v => () }
-        ui_theme.icon_btn(mut v, t, "toggle_sb_top", "sidebar.left", !s.sidebar_visible, .ToggleSidebar)
-        v.system_symbol("brand_ic", "bubble.left.and.bubble.right.fill", 18.0, 14.0, 1u8, ui.IconTint.Color { color: t.accent })
-        v.text("brand_lbl", "OpenTeams", brand_st)
-        v.space()
-        v.row("top_search_pill", ui.Box { w: .Fixed(420.0), h: .Fixed(30.0), align: .Center, gap: 8.0, style: search_pill_st }) { mut v =>
-            v.on_click(.ToggleSearchPanel)
-            v.system_symbol("top_search_ic", "magnifyingglass", 14.0, 12.5, 1u8, ui.IconTint.Color { color: t.text_muted })
-            v.text("top_search_lbl", "Search (⌘K)", search_txt_st)
-            v.space()
-        }
-        v.space()
-        let theme_ic = if s.dark_mode { "sun.max" } else { "moon" }
-        ui_theme.icon_btn(mut v, t, "theme_toggle_btn", theme_ic, false, .ToggleTheme)
-        v.row("top_prof_btn", ui.Box { align: .Center, gap: 4.0, style: prof_btn_st }) { mut v =>
-            v.on_click(.ToggleStatusPanel)
-            ui.kit.avatar_initials(mut v, "top_prof_av", prof_initials, 26.0, prof_bg, t.white, .Circle)
-            ui_theme.presence_dot(mut v, t, "top_prof_pd", prof_avail)
-        }
-    }
-}
-
-fn draw_sidebar(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
-    let sidebar_bg = v.style(ui.Style { bg: .Some(t.bg_sidebar) })
-    let hdr_st = v.style(ui.Style { pad: ui.Insets.xy(14.0, 0.0) })
-    let filter_input_pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 4.0) })
-    let pill_pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 6.0) })
-    let pad_list = v.style(ui.Style { pad: ui.Insets.xy(8.0, 6.0) })
-    let title_st = v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_BOLD), color: .Some(t.text_primary) })
-    let sub_font = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.text_muted) })
-    let unread_total = total_unread(s)
-
-    v.col("sidebar", ui.Box { w: .Fixed(304.0), h: .Fill, style: sidebar_bg }) { mut v =>
-        v.row("sb_hdr", ui.Box { h: .Fixed(48.0), align: .Center, gap: 4.0, style: hdr_st }) { mut v =>
-            v.text("sb_title", "Chat", title_st)
-            v.space()
-            ui_theme.icon_btn(mut v, t, "sb_filter_btn", "line.3.horizontal.decrease", s.filter_bar_open || !s.search.value.is_empty(), .ToggleFilterBar)
-            ui_theme.icon_btn(mut v, t, "sb_new_chat_btn", "square.and.pencil", s.search_panel_open && s.search_tab == 1, .OpenNewChat)
-        }
-        if s.filter_bar_open || !s.search.value.is_empty() {
-            v.col("sb_filter_wrap", ui.Box { style: filter_input_pad }) { mut v =>
-                ui_theme.input_field(mut v, t, "search_field", "Filter by name", s.search) { move ch => .SearchChange(move ch) }
-            }
-        }
-        v.row("sb_pills", ui.Box { align: .Center, gap: 6.0, style: pill_pad }) { mut v =>
-            ui_theme.filter_pill(mut v, t, "fp_unread", "Unread", s.filter_tab == 1, .SetFilter(if s.filter_tab == 1 { 0u64 } else { 1u64 }))
-            ui_theme.filter_pill(mut v, t, "fp_chats", "Chats", s.filter_tab == 2, .SetFilter(if s.filter_tab == 2 { 0u64 } else { 2u64 }))
-            ui_theme.filter_pill(mut v, t, "fp_chans", "Channels", s.filter_tab == 3, .SetFilter(if s.filter_tab == 3 { 0u64 } else { 3u64 }))
-            v.space()
-            if unread_total > 0 {
-                ui_theme.icon_btn_xs(mut v, t, "mark_all_read", "checkmark.circle", false, .MarkAllRead)
-            }
-        }
-        ui_theme.hairline_h(mut v, t, "sb_top_div")
-
-        v.scroll("room_list", ui.Box { h: .Fill, gap: 8.0, style: pad_list }) { mut v =>
-            if s.rooms.is_empty() {
-                let empty_sb = if s.auth_ctrl.tier == .SignedOut {
-                    "Sign in to see your chats and channels"
-                } else if s.auth_ctrl.tier != .Live || s.sync.chats_in_flight {
-                    "Loading chats..."
-                } else {
-                    "No conversations yet"
-                }
-                v.col("sb_empty_box", ui.Box { align: .Start, style: v.style(ui.Style { pad: ui.Insets.xy(10.0, 12.0) }) }) { mut v =>
-                    v.text("sb_empty_lbl", empty_sb, sub_font)
-                }
-            } else {
-                draw_pinned_group(s, mut v, t)
-                draw_room_group(s, mut v, t, .Direct, "Chats", "dm", s.collapsed_chats, 1u8)
-                draw_room_group(s, mut v, t, .Channel, "Channels", "ch", s.collapsed_channels, 2u8)
-            }
-        }
-    }
-    ui_theme.hairline_v(mut v, t, "sb_edge")
-}
-
-fn draw_search_panel(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
-    let panel_st = ui_theme.panel_style(mut v, t)
-    let row_st = v.style(ui.Style {
-        radius: 6.0
-        corners: .Squircle
-        bg: .Some(t.bg_sidebar)
-        hover_bg: .Some(t.bg_hover)
-        pad: ui.Insets.xy(10.0, 7.0)
-    })
-    let label_font = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.text_primary) })
-    let sub_font = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.text_muted) })
-
-    v.col("search_panel", ui.Box { gap: 8.0, style: panel_st }) { mut v =>
-        v.row("sp_hdr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.col("sp_tabs_w", ui.Box { w: .Fixed(190.0) }) { mut v =>
-                ui_theme.segmented_two(mut v, t, "sp_tabs", ui_theme.SegPair { left_label: "Messages", right_label: "New chat", active: s.search_tab }, .SetSearchTab(0u64), .SetSearchTab(1u64))
-            }
-            v.space()
-            ui_theme.kbd_hint(mut v, t, "sp_esc", "Esc")
-            ui_theme.btn(mut v, t, "sp_close", "Close", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .ToggleSearchPanel)
-        }
-        v.row("sp_bar", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.col("sp_field_w", ui.Box { w: .Fill }) { mut v =>
-                v.key(ui.KeyIn.Enter, ui.Mods {}, .RunServerSearch)
-                let ph = if s.search_tab == 0 { "Search across Teams messages" } else { "Search people to start a chat" }
-                ui_theme.input_field(mut v, t, "sp_field", ph, s.server_search) { move ch => .ServerSearchChange(move ch) }
-            }
-            ui_theme.btn(mut v, t, "sp_go", "Search", ui_theme.BtnSpec { variant: .Primary, size: .Sm }, .RunServerSearch)
-        }
-        if s.search_tab == 0 {
-            if s.search_hits.is_empty() {
-                v.text("sp_empty_m", "Type a query and press Enter to search messages.", sub_font)
-            }
-            for i in 0..s.search_hits.len() {
-                let hit = s.search_hits[i]
-                v.row("sp_hit_${i}", ui.Box { align: .Center, gap: 8.0, style: row_st }) { mut v =>
-                    v.on_click(.JumpToHit(hit.chat.clone()))
-                    v.col("sp_hc_${i}", ui.Box { gap: 2.0 }) { mut v =>
-                        v.text("sp_ht_${i}", "${hit.title} · ${hit.sender}", label_font)
-                        v.text("sp_hp_${i}", hit.preview, sub_font)
-                    }
-                    v.space()
-                }
-            }
-        } else {
-            if s.people_hits.is_empty() {
-                v.text("sp_empty_p", "Search directory to start a 1:1 chat.", sub_font)
-            }
-            for i in 0..s.people_hits.len() {
-                let p = s.people_hits[i]
-                v.row("sp_per_${i}", ui.Box { align: .Center, gap: 8.0, style: row_st }) { mut v =>
-                    v.on_click(.StartChatWith(p.id.clone(), p.name.clone()))
-                    v.col("sp_pc_${i}", ui.Box { gap: 2.0 }) { mut v =>
-                        v.text("sp_pn_${i}", p.name, label_font)
-                        v.text("sp_pe_${i}", p.email, sub_font)
-                    }
-                    v.space()
-                }
-            }
-        }
-    }
-}
-
-fn draw_status_panel(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
-    let panel_st = ui_theme.panel_style(mut v, t)
-    let label_font = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(t.text_primary) })
-    let sub_font = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.text_muted) })
-    let is_unauth = s.auth_ctrl.tier == .SignedOut
-    let prof_initials = if is_unauth { "?" } else { teams.initials_for(s.auth_ctrl.account_label) }
-    let prof_bg = if is_unauth { t.status_offline } else { t.accent }
-    let prof_avail = if is_unauth { "Offline" } else { s.own_availability }
-
-    v.col("status_panel", ui.Box { gap: 10.0, style: panel_st }) { mut v =>
-        v.row("stp_hdr", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-            ui.kit.avatar_initials(mut v, "stp_av", prof_initials, 34.0, prof_bg, t.white, .Circle)
-            v.col("stp_acct_col", ui.Box { gap: 1.0 }) { mut v =>
-                v.row("stp_name_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                    v.text("stp_title", short_line(s.auth_ctrl.account_label, 28u64), label_font)
-                    ui_theme.presence_dot(mut v, t, "stp_dot", prof_avail)
-                    ui_theme.chip(mut v, t, "stp_tier", auth.tier_name(s.auth_ctrl.tier), tier_badge_tone(s.auth_ctrl.tier))
-                }
-                v.text("stp_detail", short_line(s.auth_ctrl.status_detail, 42u64), sub_font)
-            }
-            v.space()
-            if is_unauth {
-                ui_theme.btn(mut v, t, "stp_signin", "Sign in", ui_theme.BtnSpec { variant: .Primary, size: .Sm }, .SignIn)
-                ui_theme.btn(mut v, t, "stp_sync", "Sync", ui_theme.BtnSpec { variant: .Secondary, size: .Sm }, .RefreshSession)
-            } else {
-                ui_theme.btn(mut v, t, "stp_sync", "Sync", ui_theme.BtnSpec { variant: .Secondary, size: .Sm }, .RefreshSession)
-                ui_theme.btn(mut v, t, "stp_out", "Sign out", ui_theme.BtnSpec { variant: .Ghost, size: .Sm }, .SignOut)
-            }
-            ui_theme.icon_btn_xs(mut v, t, "stp_close", "xmark", false, .ToggleStatusPanel)
-        }
-        ui_theme.hairline_h(mut v, t, "stp_div1")
-        v.row("stp_choices", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-            let avail_list = ["Available", "Busy", "DoNotDisturb", "Away", "Offline"]
-            for k in 0..5u64 {
-                let opt = avail_list[k].clone()
-                let active = s.own_availability == opt
-                let av_var = if active { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Secondary }
-                let lbl = if opt == "DoNotDisturb" { "DND" } else { opt.clone() }
-                ui_theme.btn(mut v, t, "stp_av_${k}", lbl, ui_theme.BtnSpec { variant: av_var, size: .Xs }, .SetOwnAvailability(move opt))
-            }
-        }
-        v.row("stp_note_row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.col("stp_note_w", ui.Box { w: .Fill }) { mut v =>
-                v.key(ui.KeyIn.Enter, ui.Mods {}, .SaveOwnStatusNote)
-                ui_theme.input_field(mut v, t, "stp_note_field", "Set status message", s.status_note_field) { move ch => .StatusNoteChange(move ch) }
-            }
-            ui_theme.btn(mut v, t, "stp_save", "Save", ui_theme.BtnSpec { variant: .Primary, size: .Sm }, .SaveOwnStatusNote)
-        }
-        v.row("stp_loc_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-            v.text("stp_loc_lbl", "Work location", sub_font)
-            let off_v = if s.work_location == .Some(.Office) { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Secondary }
-            ui_theme.btn(mut v, t, "stp_loc_off", "Office", ui_theme.BtnSpec { variant: off_v, size: .Xs }, .SetWorkLocation(.Office))
-            let rem_v = if s.work_location == .Some(.Remote) { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Secondary }
-            ui_theme.btn(mut v, t, "stp_loc_rem", "Remote", ui_theme.BtnSpec { variant: rem_v, size: .Xs }, .SetWorkLocation(.Remote))
-            let to_v = if s.work_location == .Some(.TimeOff) { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Secondary }
-            ui_theme.btn(mut v, t, "stp_loc_to", "Time off", ui_theme.BtnSpec { variant: to_v, size: .Xs }, .SetWorkLocation(.TimeOff))
-            ui_theme.btn(mut v, t, "stp_loc_clr", "Clear", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .ClearWorkLocation)
-        }
-        ui_theme.hairline_h(mut v, t, "stp_div2")
-        v.row("stp_foot", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            let saved_st = v.style(ui.Style { bg: .Some(t.bg_sidebar), hover_bg: .Some(t.bg_hover), radius: 6.0, pad: ui.Insets.xy(10.0, 5.0) })
-            v.row("stp_saved_btn", ui.Box { align: .Center, gap: 6.0, style: saved_st }) { mut v =>
-                v.on_click(.ToggleSavedPanel)
-                v.system_symbol("stp_sv_ic", "bookmark", 14.0, 12.0, 1u8, ui.IconTint.Color { color: t.text_secondary })
-                v.text("stp_sv_lbl", "Saved", sub_font)
-            }
-            v.row("stp_theme_btn", ui.Box { align: .Center, gap: 6.0, style: saved_st }) { mut v =>
-                v.on_click(.ToggleTheme)
-                let t_ic = if s.dark_mode { "sun.max" } else { "moon" }
-                let t_lbl = if s.dark_mode { "Switch to Light" } else { "Switch to Dark" }
-                v.system_symbol("stp_th_ic", t_ic, 14.0, 12.0, 1u8, ui.IconTint.Color { color: t.text_secondary })
-                v.text("stp_th_lbl", t_lbl, sub_font)
-            }
-            v.space()
-            ui_theme.kbd_hint(mut v, t, "stp_esc", "Esc")
-        }
-    }
-}
-
-fn draw_people_panel(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
-    let panel_st = ui_theme.panel_style(mut v, t)
-    let row_st = v.style(ui.Style {
-        radius: 6.0
-        corners: .Squircle
-        bg: .Some(t.bg_sidebar)
-        hover_bg: .Some(t.bg_hover)
-        pad: ui.Insets.xy(10.0, 7.0)
-    })
-    let label_font = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.text_primary) })
-    let sub_font = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.text_muted) })
-
-    v.col("people_panel", ui.Box { gap: 8.0, style: panel_st }) { mut v =>
-        v.row("ppl_hdr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.text("ppl_title", "People & guests", label_font)
-            v.space()
-            ui_theme.kbd_hint(mut v, t, "ppl_esc", "Esc")
-            ui_theme.btn(mut v, t, "ppl_close", "Close", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .TogglePeoplePanel)
-        }
-        if s.selected_profile is .Some(prof) {
-            v.col("ppl_prof", ui.Box { gap: 2.0, style: row_st }) { mut v =>
-                v.text("ppl_pn", prof.display_name, label_font)
-                if !prof.email.is_empty() {
-                    v.text("ppl_pe", prof.email, sub_font)
-                }
-                let meta = ""
-                if !prof.job_title.is_empty() { meta = prof.job_title.clone() }
-                if !prof.department.is_empty() { meta = if meta.is_empty() { prof.department.clone() } else { "${meta} · ${prof.department}" } }
-                if !prof.company.is_empty() { meta = if meta.is_empty() { prof.company.clone() } else { "${meta} · ${prof.company}" } }
-                if !prof.office.is_empty() { meta = if meta.is_empty() { prof.office.clone() } else { "${meta} · ${prof.office}" } }
-                if !meta.is_empty() {
-                    v.text("ppl_pm", meta, sub_font)
-                }
-                if !prof.phones.is_empty() {
-                    v.text("ppl_pp", prof.phones[0], sub_font)
-                }
-            }
-        }
-        let max_c = if s.contacts_list.len() > 6u64 { 6u64 } else { s.contacts_list.len() }
-        if max_c == 0u64 {
-            v.text("ppl_empty", "No contacts loaded.", sub_font)
-        }
-        for i in 0..max_c {
-            let c = s.contacts_list[i]
-            v.row("ppl_c_${i}", ui.Box { align: .Center, gap: 8.0, style: row_st }) { mut v =>
-                v.on_click(.ViewPersonProfile(c.id.clone()))
-                v.col("ppl_cc_${i}", ui.Box { gap: 2.0 }) { mut v =>
-                    v.text("ppl_cn_${i}", c.display_name, label_font)
-                    let desc = if !c.job_title.is_empty() && !c.email.is_empty() { "${c.email} · ${c.job_title}" } else if !c.email.is_empty() { c.email.clone() } else { c.job_title.clone() }
-                    if !desc.is_empty() {
-                        v.text("ppl_ce_${i}", desc, sub_font)
-                    }
-                }
-                v.space()
-            }
-        }
-        v.row("ppl_inv_row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.col("ppl_inv_w", ui.Box { w: .Fill }) { mut v =>
-                v.key(ui.KeyIn.Enter, ui.Mods {}, .InviteGuest)
-                ui_theme.input_field(mut v, t, "ppl_inv_field", "Invite guest email", s.invite_email_field) { move ch => .InviteEmailChange(move ch) }
-            }
-            ui_theme.btn(mut v, t, "ppl_inv_btn", "Invite", ui_theme.BtnSpec { variant: .Primary, size: .Sm }, .InviteGuest)
-        }
-        if s.last_invitation is .Some(inv) {
-            v.row("ppl_inv_res", ui.Box { align: .Center, gap: 6.0, style: row_st }) { mut v =>
-                v.text("ppl_inv_lbl", "Invited ${inv.email}", sub_font)
-                v.space()
-                ui_theme.btn(mut v, t, "ppl_inv_cp", "Copy", ui_theme.BtnSpec { variant: .Secondary, size: .Xs }, .CopyText(inv.redeem_url.clone()))
-                ui_theme.btn(mut v, t, "ppl_inv_op", "Open", ui_theme.BtnSpec { variant: .Secondary, size: .Xs }, .OpenMsgUrl(inv.redeem_url.clone()))
-            }
-        }
-    }
-}
-
-fn draw_meetings_panel(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
-    let panel_st = ui_theme.panel_style(mut v, t)
-    let row_st = v.style(ui.Style {
-        radius: 6.0
-        corners: .Squircle
-        bg: .Some(t.bg_sidebar)
-        pad: ui.Insets.xy(10.0, 7.0)
-    })
-    let label_font = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.text_primary) })
-    let sub_font = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.text_muted) })
-
-    v.col("meetings_panel", ui.Box { gap: 8.0, style: panel_st }) { mut v =>
-        v.row("mt_hdr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.text("mt_title", "Meetings & calendar", label_font)
-            v.space()
-            ui_theme.kbd_hint(mut v, t, "mt_esc", "Esc")
-            ui_theme.btn(mut v, t, "mt_close", "Close", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .ToggleMeetingsPanel)
-        }
-        v.row("mt_new_row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.col("mt_sub_w", ui.Box { w: .Fill }) { mut v =>
-                v.key(ui.KeyIn.Enter, ui.Mods {}, .CreateMeeting)
-                ui_theme.input_field(mut v, t, "mt_sub_field", "Meeting subject", s.meeting_subject_field) { move ch => .MeetingSubjectChange(move ch) }
-            }
-            ui_theme.btn(mut v, t, "mt_create_btn", "Create 30m", ui_theme.BtnSpec { variant: .Primary, size: .Sm }, .CreateMeeting)
-        }
-        if s.last_meeting is .Some(mt) {
-            v.row("mt_last_row", ui.Box { align: .Center, gap: 6.0, style: row_st }) { mut v =>
-                v.text("mt_last_lbl", mt.subject, label_font)
-                v.space()
-                ui_theme.btn(mut v, t, "mt_last_join", "Join", ui_theme.BtnSpec { variant: .Secondary, size: .Xs }, .OpenMsgUrl(mt.join_web_url.clone()))
-                ui_theme.btn(mut v, t, "mt_last_cp", "Copy", ui_theme.BtnSpec { variant: .Secondary, size: .Xs }, .CopyText(mt.join_web_url.clone()))
-            }
-        }
-        let max_e = if s.calendar_events.len() > 6u64 { 6u64 } else { s.calendar_events.len() }
-        if max_e == 0u64 {
-            v.text("mt_empty", "No upcoming events.", sub_font)
-        }
-        for i in 0..max_e {
-            let ev = s.calendar_events[i]
-            v.row("mt_ev_${i}", ui.Box { align: .Center, gap: 8.0, style: row_st }) { mut v =>
-                v.col("mt_ec_${i}", ui.Box { gap: 2.0 }) { mut v =>
-                    v.text("mt_es_${i}", ev.subject, label_font)
-                    if !ev.start.date_time.is_empty() {
-                        v.text("mt_et_${i}", ev.start.date_time, sub_font)
-                    }
-                }
-                v.space()
-                if !ev.join_url.is_empty() {
-                    ui_theme.btn(mut v, t, "mt_ej_${i}", "Join", ui_theme.BtnSpec { variant: .Secondary, size: .Xs }, .OpenMsgUrl(ev.join_url.clone()))
-                }
-            }
-        }
-    }
-}
-
-fn draw_tabs_panel(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
-    let panel_st = ui_theme.panel_style(mut v, t)
-    let row_st = v.style(ui.Style {
-        radius: 6.0
-        corners: .Squircle
-        bg: .Some(t.bg_sidebar)
-        pad: ui.Insets.xy(10.0, 7.0)
-    })
-    let label_font = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.text_primary) })
-    let sub_font = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.text_muted) })
-
-    v.col("tabs_panel", ui.Box { gap: 8.0, style: panel_st }) { mut v =>
-        v.row("tb_hdr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.text("tb_title", "Chat tabs", label_font)
-            v.space()
-            ui_theme.kbd_hint(mut v, t, "tb_esc", "Esc")
-            ui_theme.btn(mut v, t, "tb_close", "Close", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .ToggleTabsPanel)
-        }
-        v.row("tb_add_row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.col("tb_app_w", ui.Box { w: .Fill }) { mut v =>
-                v.key(ui.KeyIn.Enter, ui.Mods {}, .AddChatTab)
-                ui_theme.input_field(mut v, t, "tb_app_field", "Teams app ID", s.tab_app_field) { move ch => .TabAppChange(move ch) }
-            }
-            ui_theme.btn(mut v, t, "tb_add_btn", "Add tab", ui_theme.BtnSpec { variant: .Primary, size: .Sm }, .AddChatTab)
-        }
-        if s.chat_tabs.is_empty() {
-            v.text("tb_empty", "No chat tabs.", sub_font)
-        }
-        for i in 0..s.chat_tabs.len() {
-            let tab = s.chat_tabs[i]
-            v.row("tb_r_${i}", ui.Box { align: .Center, gap: 8.0, style: row_st }) { mut v =>
-                v.col("tb_c_${i}", ui.Box { gap: 2.0 }) { mut v =>
-                    v.text("tb_n_${i}", tab.display_name, label_font)
-                    if !tab.app_name.is_empty() {
-                        v.text("tb_a_${i}", tab.app_name, sub_font)
-                    }
-                }
-                v.space()
-                if !tab.web_url.is_empty() {
-                    ui_theme.btn(mut v, t, "tb_op_${i}", "Open", ui_theme.BtnSpec { variant: .Secondary, size: .Xs }, .OpenMsgUrl(tab.web_url.clone()))
-                }
-                ui_theme.btn(mut v, t, "tb_del_${i}", "Remove", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .DeleteChatTab(tab.id.clone()))
-            }
-        }
-    }
-}
-
-fn draw_forward_panel(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
-    let panel_st = ui_theme.panel_style(mut v, t)
-    let row_st = v.style(ui.Style {
-        radius: 6.0
-        corners: .Squircle
-        bg: .Some(t.bg_sidebar)
-        hover_bg: .Some(t.bg_hover)
-        pad: ui.Insets.xy(10.0, 7.0)
-    })
-    let label_font = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.text_primary) })
-    let sub_font = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.text_muted) })
-
-    v.col("forward_panel", ui.Box { gap: 8.0, style: panel_st }) { mut v =>
-        v.row("fwd_hdr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.text("fwd_title", "Forward message", label_font)
-            v.space()
-            ui_theme.kbd_hint(mut v, t, "fwd_esc", "Esc")
-            ui_theme.btn(mut v, t, "fwd_close", "Close", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .CloseForward)
-        }
-        ui_theme.input_field(mut v, t, "fwd_note_field", "Optional note", s.forward_note) { move ch => .ForwardNoteChange(move ch) }
-        for i in 0..s.rooms.len() {
-            if i == s.selected_room { continue }
-            let rtitle = s.rooms[i].title.clone()
-            v.row("fwd_r_${i}", ui.Box { align: .Center, gap: 8.0, style: row_st }) { mut v =>
-                v.on_click(.ConfirmForward(i))
-                v.text("fwd_rt_${i}", rtitle, label_font)
-                v.space()
-                v.text("fwd_go_${i}", "Send", sub_font)
-            }
-        }
-    }
-}
-
-fn draw_schedule_panel(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
-    let panel_st = ui_theme.panel_style(mut v, t)
-    let row_st = v.style(ui.Style {
-        radius: 6.0
-        corners: .Squircle
-        bg: .Some(t.bg_sidebar)
-        pad: ui.Insets.xy(10.0, 7.0)
-    })
-    let label_font = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.text_primary) })
-    let sub_font = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.text_muted) })
-
-    v.col("schedule_panel", ui.Box { gap: 8.0, style: panel_st }) { mut v =>
-        v.row("sch_hdr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.text("sch_title", "Scheduled messages", label_font)
-            v.space()
-            ui_theme.kbd_hint(mut v, t, "sch_esc", "Esc")
-            ui_theme.btn(mut v, t, "sch_close", "Close", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .ToggleSchedulePanel)
-        }
-        v.row("sch_bar", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-            v.col("sch_field_w", ui.Box { w: .Fill }) { mut v =>
-                ui_theme.input_field(mut v, t, "sch_field", "Message to send later", s.schedule_field) { move ch => .ScheduleDraftFieldChange(move ch) }
-            }
-            ui_theme.btn(mut v, t, "sch_1h", "+1h", ui_theme.BtnSpec { variant: .Primary, size: .Sm }, .CreateScheduledDraft(3600000i64))
-            ui_theme.btn(mut v, t, "sch_24h", "+24h", ui_theme.BtnSpec { variant: .Secondary, size: .Sm }, .CreateScheduledDraft(86400000i64))
-        }
-        if s.scheduled_drafts.is_empty() {
-            v.text("sch_empty", "No scheduled messages.", sub_font)
-        }
-        for i in 0..s.scheduled_drafts.len() {
-            let d = s.scheduled_drafts[i].clone()
-            let when = teams.format_time_label(d.send_at_ms)
-            v.row("sch_d_${i}", ui.Box { align: .Center, gap: 8.0, style: row_st }) { mut v =>
-                v.col("sch_dc_${i}", ui.Box { gap: 2.0 }) { mut v =>
-                    v.text("sch_dt_${i}", d.content, label_font)
-                    v.text("sch_dw_${i}", "${d.chat_id} · ${when}", sub_font)
-                }
-                v.space()
-                ui_theme.btn(mut v, t, "sch_del_${i}", "Delete", ui_theme.BtnSpec { variant: .Danger, size: .Xs }, .DeleteScheduledDraft(d.id))
-            }
-        }
-    }
-}
-
-fn draw_manage_panel(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
-    let panel_st = ui_theme.panel_style(mut v, t)
-    let label_font = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.text_primary) })
-
-    v.col("manage_panel", ui.Box { gap: 8.0, style: panel_st }) { mut v =>
-        v.row("mg_hdr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.text("mg_title", "Manage conversation", label_font)
-            v.space()
-            ui_theme.kbd_hint(mut v, t, "mg_esc", "Esc")
-            ui_theme.btn(mut v, t, "mg_close", "Close", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .ToggleManagePanel)
-        }
-        v.row("mg_ren_row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.col("mg_ren_w", ui.Box { w: .Fill }) { mut v =>
-                v.key(ui.KeyIn.Enter, ui.Mods {}, .ConfirmRenameGroup)
-                ui_theme.input_field(mut v, t, "mg_ren_field", "Rename group topic", s.rename_field) { move ch => .RenameFieldChange(move ch) }
-            }
-            ui_theme.btn(mut v, t, "mg_ren_btn", "Rename", ui_theme.BtnSpec { variant: .Primary, size: .Sm }, .ConfirmRenameGroup)
-        }
-        v.row("mg_acts", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            ui_theme.btn(mut v, t, "mg_unread", "Mark unread", ui_theme.BtnSpec { variant: .Secondary, size: .Sm }, .MarkUnread)
-            ui_theme.btn(mut v, t, "mg_leave", "Leave", ui_theme.BtnSpec { variant: .Secondary, size: .Sm }, .LeaveGroup)
-            ui_theme.btn(mut v, t, "mg_delete", "Delete chat", ui_theme.BtnSpec { variant: .Danger, size: .Sm }, .DeleteCurrentChat)
-            v.space()
-        }
-    }
-}
-
-fn draw_gif_panel(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
-    let panel_st = ui_theme.panel_style(mut v, t)
-    let row_st = v.style(ui.Style {
-        radius: 6.0
-        corners: .Squircle
-        bg: .Some(t.bg_sidebar)
-        hover_bg: .Some(t.bg_hover)
-        pad: ui.Insets.xy(10.0, 7.0)
-    })
-    let label_font = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.text_primary) })
-    let sub_font = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.text_muted) })
-
-    v.col("gif_panel", ui.Box { gap: 8.0, style: panel_st }) { mut v =>
-        v.row("gif_hdr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.text("gif_title", "GIFs", label_font)
-            if !s.gif_policy_label.is_empty() {
-                ui_theme.chip(mut v, t, "gif_pol", s.gif_policy_label, .Neutral)
-            }
-            v.space()
-            ui_theme.kbd_hint(mut v, t, "gif_esc", "Esc")
-            ui_theme.btn(mut v, t, "gif_close", "Close", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .ToggleGifPanel)
-        }
-        v.row("gif_bar", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.col("gif_field_w", ui.Box { w: .Fill }) { mut v =>
-                v.key(ui.KeyIn.Enter, ui.Mods {}, .RunGifSearch)
-                ui_theme.input_field(mut v, t, "gif_field", "Search GIFs", s.gif_query_field) { move ch => .GifQueryChange(move ch) }
-            }
-            ui_theme.btn(mut v, t, "gif_go", "Search", ui_theme.BtnSpec { variant: .Primary, size: .Sm }, .RunGifSearch)
-        }
-        let max_g = if s.gif_results.len() > 6u64 { 6u64 } else { s.gif_results.len() }
-        if max_g == 0u64 {
-            let empty_txt = if s.gif_sync.phase != .Idle { "Searching GIFs..." } else { "Search for GIFs to send." }
-            v.text("gif_empty", empty_txt, sub_font)
-        }
-        for i in 0..max_g {
-            let item = s.gif_results[i]
-            v.row("gif_r_${i}", ui.Box { align: .Center, gap: 8.0, style: row_st }) { mut v =>
-                v.col("gif_c_${i}", ui.Box { gap: 2.0 }) { mut v =>
-                    v.text("gif_n_${i}", short_line(item.title, 44u64), label_font)
-                    v.text("gif_s_${i}", "${item.width}x${item.height}", sub_font)
-                }
-                v.space()
-                ui_theme.btn(mut v, t, "gif_send_${i}", "Send", ui_theme.BtnSpec { variant: .Secondary, size: .Xs }, .SendGif(i))
-            }
-        }
-    }
-}
-
-fn draw_file_preview_panel(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
-    let panel_st = ui_theme.panel_style(mut v, t)
-    let body_st = v.style(ui.Style {
-        radius: 6.0
-        corners: .Squircle
-        bg: .Some(t.bg_sidebar)
-        pad: ui.Insets.all(10.0)
-    })
-    let label_font = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.text_primary) })
-    let body_font = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.text_secondary) })
-    let sub_font = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.text_muted) })
-
-    v.col("file_preview_panel", ui.Box { gap: 8.0, style: panel_st }) { mut v =>
-        v.row("fp_hdr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.text("fp_title", short_line(s.preview_file_name, 42u64), label_font)
-            if !s.preview_file_mime.is_empty() {
-                ui_theme.chip(mut v, t, "fp_mime", s.preview_file_mime, .Neutral)
-            }
-            v.space()
-            if files.safe_url(s.preview_file_url) {
-                ui_theme.btn(mut v, t, "fp_open", "Open", ui_theme.BtnSpec { variant: .Secondary, size: .Xs }, .OpenMsgUrl(s.preview_file_url.clone()))
-            }
-            ui_theme.kbd_hint(mut v, t, "fp_esc", "Esc")
-            ui_theme.btn(mut v, t, "fp_close", "Close", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .CloseFilePreview)
-        }
-        if s.file_sync.phase == .Preview {
-            v.text("fp_loading", "Loading file preview...", sub_font)
-        } else if !s.preview_file_error.is_empty() {
-            v.text("fp_err", s.preview_file_error, sub_font)
-        } else if s.preview_file_mime == "text/plain" {
-            v.scroll("fp_scroll", ui.Box { w: .Fill, h: .Fixed(140.0), style: body_st }) { mut v =>
-                v.text("fp_text", short_line(s.preview_file_text, 1600u64), body_font)
-            }
-            v.row("fp_ftr", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                v.text("fp_bytes", "${s.preview_file_bytes} bytes · UTF-8", sub_font)
-                v.space()
-                ui_theme.btn(mut v, t, "fp_copy", "Copy", ui_theme.BtnSpec { variant: .Secondary, size: .Xs }, .CopyText(s.preview_file_text.clone()))
-            }
-        } else if s.preview_file_mime.starts_with("image/") {
-            v.row("fp_img_box", ui.Box { align: .Center, gap: 8.0, style: body_st }) { mut v =>
-                v.text("fp_img_info", "${s.preview_file_mime} · ${s.preview_file_bytes} bytes · signature verified", body_font)
-                v.space()
-            }
-        } else {
-            v.text("fp_empty", "Preview supports text and image files.", sub_font)
-        }
-    }
-}
-
-fn draw_saved_panel(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
-    let panel_st = ui_theme.panel_style(mut v, t)
-    let row_st = v.style(ui.Style {
-        radius: 6.0
-        corners: .Squircle
-        bg: .Some(t.bg_sidebar)
-        hover_bg: .Some(t.bg_hover)
-        pad: ui.Insets.xy(10.0, 7.0)
-    })
-    let label_font = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.text_primary) })
-    let sub_font = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.text_muted) })
-
-    v.col("saved_panel", ui.Box { gap: 8.0, style: panel_st }) { mut v =>
-        v.row("sv_hdr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.text("sv_title", "Saved messages", label_font)
-            v.space()
-            ui_theme.kbd_hint(mut v, t, "sv_esc", "Esc")
-            ui_theme.btn(mut v, t, "sv_close", "Close", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .ToggleSavedPanel)
-        }
-        if s.saved_entries.is_empty() {
-            v.text("sv_empty", "No saved messages yet.", sub_font)
-        }
-        for i in 0..s.saved_entries.len() {
-            let entry = s.saved_entries[i]
-            v.row("sv_hit_${i}", ui.Box { align: .Center, gap: 8.0, style: row_st }) { mut v =>
-                v.on_click(.JumpToHit(entry.chat_id.clone()))
-                v.col("sv_hc_${i}", ui.Box { gap: 2.0 }) { mut v =>
-                    v.text("sv_ht_${i}", "${entry.title} · ${entry.sender}", label_font)
-                    v.text("sv_hp_${i}", entry.preview, sub_font)
-                }
-                v.space()
-            }
-        }
-    }
-}
-
-fn draw_reaction_chip(mut v: ui.View<Msg>, t: ui_theme.AppTheme, m: teams.Message, key: str) {
-    let count = reaction_count(m, key)
-    let by_me = reaction_by_me(m, key)
-    let base = reaction_label(key)
-    let lbl = if count > 0 { "${base} ${count}" } else { base }
-    let r_var = if by_me { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Secondary }
-    ui_theme.btn(mut v, t, "react_${key}_${m.id}", lbl, ui_theme.BtnSpec { variant: r_var, size: .Xs, radius: 9.0 }, .React(m.id, key.clone()))
-}
-
-fn draw_panel_overlay(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
-    v.col("panel_slot", ui.Box { style: v.style(ui.Style { pad: ui.Insets.xy(16.0, 8.0) }) }) { mut v =>
-        if s.status_panel_open {
-            draw_status_panel(s, mut v, t)
-        } else if s.search_panel_open {
-            draw_search_panel(s, mut v, t)
-        } else if s.saved_panel_open {
-            draw_saved_panel(s, mut v, t)
-        } else if s.schedule_panel_open {
-            draw_schedule_panel(s, mut v, t)
-        } else if s.manage_panel_open {
-            draw_manage_panel(s, mut v, t)
-        } else if s.people_panel_open {
-            draw_people_panel(s, mut v, t)
-        } else if s.meetings_panel_open {
-            draw_meetings_panel(s, mut v, t)
-        } else if s.tabs_panel_open {
-            draw_tabs_panel(s, mut v, t)
-        } else if s.gif_panel_open {
-            draw_gif_panel(s, mut v, t)
-        } else if s.file_preview_panel_open {
-            draw_file_preview_panel(s, mut v, t)
-        } else if s.forward_msg_id.is_some() {
-            draw_forward_panel(s, mut v, t)
-        }
-    }
-}
-
-fn draw_msg_action_strip(mut v: ui.View<Msg>, t: ui_theme.AppTheme, m: teams.Message) {
-    let act_strip_st = v.style(ui.Style {
-        bg: .Some(t.bg_elevated)
-        border_w: 1.0
-        border: .Some(t.border_hairline)
-        radius: 6.0
-        corners: .Rounded
-        pad: ui.Insets.xy(6.0, 3.0)
-        fade_enter: true
-    })
-    v.row("act_strip_${m.id}", ui.Box { align: .Center, gap: 2.0, style: act_strip_st }) { mut v =>
-        ui_theme.icon_btn_xs(mut v, t, "pin_m_${m.id}", if m.pinned { "pin.fill" } else { "pin" }, m.pinned, .TogglePinMessage(m.id))
-        ui_theme.icon_btn_xs(mut v, t, "save_m_${m.id}", if m.saved { "bookmark.fill" } else { "bookmark" }, m.saved, .ToggleSaveMessage(m.id))
-        ui_theme.icon_btn_xs(mut v, t, "copy_${m.id}", "link", false, .CopyMsgLink(m.id))
-        ui_theme.icon_btn_xs(mut v, t, "fwd_${m.id}", "arrowshape.turn.up.right", false, .OpenForward(m.id))
-        ui_theme.icon_btn_xs(mut v, t, "tr_${m.id}", "globe", !m.translated_body.is_empty(), .TranslateMsg(m.id))
-        ui_theme.icon_btn_xs(mut v, t, "rem_${m.id}", if m.reminder_due_ms > 0 { "bell.fill" } else { "bell" }, m.reminder_due_ms > 0, .ToggleReminder(m.id))
-        if m.from_me {
-            ui_theme.icon_btn_xs(mut v, t, "edit_${m.id}", "pencil", false, .StartEdit(m.id))
-            ui_theme.icon_btn_tone(mut v, t, "del_${m.id}", "trash", .Danger, .DeleteMsg(m.id))
-        }
-    }
-}
-
-fn draw_msg_body(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme, m: teams.Message, is_editing: bool) {
-    let sub_font = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.text_muted) })
-    let body_font = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_REGULAR), color: .Some(t.text_primary) })
-    let muted_body_font = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(t.text_muted) })
-    let time_font = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(t.text_muted) })
-    let tr_box_st = v.style(ui.Style {
-        bg: .Some(t.bg_elevated)
-        radius: 6.0
-        corners: .Rounded
-        pad: ui.Insets.xy(10.0, 6.0)
-    })
-    if is_editing {
-        v.row("edit_row_${m.id}", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-            v.col("edit_wrap_${m.id}", ui.Box { w: .Fill }) { mut v =>
-                ui_theme.input_field(mut v, t, "edit_field_${m.id}", "Edit message", s.edit_field) { move ch => .EditFieldChange(move ch) }
-            }
-            ui_theme.btn(mut v, t, "edit_save_${m.id}", "Save", ui_theme.BtnSpec { variant: .Primary, size: .Xs }, .CommitEdit)
-            ui_theme.btn(mut v, t, "edit_cancel_${m.id}", "Cancel", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .CancelEdit)
-        }
-        return
-    }
-    if m.deleted {
-        v.text("mb_${m.id}", m.body, muted_body_font)
-        return
-    }
-    v.text("mb_${m.id}", m.body, body_font)
-    if !m.translated_body.is_empty() {
-        v.col("mtr_box_${m.id}", ui.Box { style: tr_box_st }) { mut v =>
-            v.text("mtr_${m.id}", "Translated (${m.translated_lang}): ${m.translated_body}", sub_font)
-        }
-    }
-    if m.link_preview is .Some(lp) && lp.enabled {
-        let lp_card_st = v.style(ui.Style {
-            bg: .Some(t.bg_elevated)
-            border_w: 1.0
-            border: .Some(t.border_hairline)
-            radius: 6.0
-            corners: .Rounded
-            pad: ui.Insets.xy(10.0, 8.0)
-        })
-        let lp_bar_st = v.style(ui.Style { bg: .Some(t.accent), radius: 2.0 })
-        let lp_title_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.text_primary) })
-        let lp_desc_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.text_secondary) })
-        v.row("lp_card_${m.id}", ui.Box { gap: 10.0, align: .Center, style: lp_card_st }) { mut v =>
-            v.col("lp_bar_${m.id}", ui.Box { w: .Fixed(3.0), h: .Fixed(44.0), style: lp_bar_st }) { mut _v => () }
-            v.col("lp_body_${m.id}", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                if !lp.title.is_empty() {
-                    v.text("lp_t_${m.id}", short_line(lp.title, 72u64), lp_title_st)
-                }
-                if !lp.description.is_empty() {
-                    v.text("lp_d_${m.id}", short_line(lp.description, 96u64), lp_desc_st)
-                }
-                v.row("lp_ftr_${m.id}", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                    v.text("lp_u_${m.id}", short_line(lp.url, 52u64), time_font)
-                    v.space()
-                    ui_theme.btn(mut v, t, "lp_op_${m.id}", "Open", ui_theme.BtnSpec { variant: .Secondary, size: .Xs }, .OpenMsgUrl(lp.url.clone()))
-                }
-            }
-        }
-    } else if links.extract_first_url(m.body) is .Some(found_url) {
-        v.row("msg_url_${m.id}", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-            ui_theme.btn(mut v, t, "url_open_${m.id}", "Open link", ui_theme.BtnSpec { variant: .Secondary, size: .Xs }, .OpenMsgUrl(found_url.clone()))
-            if preview.web_url(found_url) {
-                ui_theme.btn(mut v, t, "url_prev_${m.id}", "Preview", ui_theme.BtnSpec { variant: .Ghost, size: .Xs }, .FetchMsgPreview(m.id, found_url.clone()))
-            }
-            v.text("url_lbl_${m.id}", short_line(found_url, 44u64), time_font)
-        }
-    }
-    if !m.file_attachments.is_empty() || !m.attachments.is_empty() {
-        v.row("msg_att_${m.id}", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-            for fi in 0..m.file_attachments.len() {
-                let att = m.file_attachments[fi]
-                let fmsg = if files.is_previewable(att.name) {
-                    Msg.OpenFilePreview(att.name.clone(), att.url.clone())
-                } else if files.safe_url(att.url) {
-                    Msg.OpenMsgUrl(att.url.clone())
-                } else {
-                    Msg.OpenFilePreview(att.name.clone(), att.url.clone())
-                }
-                ui_theme.btn(mut v, t, "mfile_${m.id}_${fi}", short_line(att.name, 28u64), ui_theme.BtnSpec { variant: .Secondary, size: .Xs }, move fmsg)
-            }
-            for ai in 0..m.attachments.len() {
-                if !m.file_attachments.is_empty() && m.attachments[ai].starts_with("File: ") {
-                    continue
-                }
-                ui_theme.chip(mut v, t, "matt_${m.id}_${ai}", m.attachments[ai], .Neutral)
-            }
-        }
-    }
-}
-
-fn draw_msg_badges(mut v: ui.View<Msg>, t: ui_theme.AppTheme, room: teams.Room, m: teams.Message) {
-    let time_font = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(t.text_muted) })
-    if m.importance == 1u8 && !m.deleted {
-        ui_theme.chip(mut v, t, "mimp_${m.id}", "Important", .Warn)
-    } else if m.importance == 2u8 && !m.deleted {
-        ui_theme.chip(mut v, t, "mimp_${m.id}", "Urgent", .Danger)
-        if !m.from_me {
-            if m.urgent_acked {
-                v.text("mackd_${m.id}", "Acked", time_font)
-            } else {
-                ui_theme.btn(mut v, t, "mack_${m.id}", "Ack", ui_theme.BtnSpec { variant: .Danger, size: .Xs }, .AckUrgent(m.id))
-            }
-        }
-    }
-    if m.pinned && !m.deleted {
-        v.system_symbol("mpin_${m.id}", "pin.fill", 12.0, 10.5, 1u8, ui.IconTint.Color { color: t.accent_text })
-    }
-    if m.saved && !m.deleted {
-        v.system_symbol("msav_${m.id}", "bookmark.fill", 12.0, 10.5, 1u8, ui.IconTint.Color { color: t.text_muted })
-    }
-    if m.reminder_due_ms > 0 && !m.deleted {
-        v.system_symbol("mrem_${m.id}", "bell.fill", 12.0, 10.5, 1u8, ui.IconTint.Color { color: t.accent_text })
-    }
-    if m.edited && !m.deleted {
-        v.text("me_${m.id}", "Edited", time_font)
-    }
-    if m.delivery_state == 1u8 {
-        v.system_symbol("md_${m.id}", "clock", 12.0, 10.5, 1u8, ui.IconTint.Color { color: t.text_muted })
-    } else if m.delivery_state == 2u8 {
-        ui_theme.btn(mut v, t, "retry_${m.id}", "Retry", ui_theme.BtnSpec { variant: .Danger, size: .Xs }, .RetryFailed(m.id))
-    } else if m.from_me && !m.deleted && room.read_by_peer_ms > 0 && m.arrival_ms > 0 && m.arrival_ms <= room.read_by_peer_ms {
-        v.system_symbol("mseen_${m.id}", "eye", 12.0, 10.5, 1u8, ui.IconTint.Color { color: t.text_muted })
-    } else if m.from_me && !m.deleted {
-        v.system_symbol("msent_${m.id}", "checkmark.circle", 12.0, 10.5, 1u8, ui.IconTint.Color { color: t.text_muted })
-    }
-}
-
-priv fn draw_msg_reactions(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme, m: teams.Message, more_open: bool, show_thread_pill: bool) {
-    let any_react = for cr in 0..m.reactions.len() {
-        if m.reactions[cr].count > 0u64 { break true }
-    } else {
-        m.likes > 0u64
-    }
-    let reply_count = m.replies.len()
-    if any_react || more_open || (show_thread_pill && reply_count > 0u64) {
-        v.row("msg_ftr_${m.id}", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
-            let all_keys = emoji.reaction_keys()
-            for rk in 0..all_keys.len() {
-                let kstr = all_keys[rk].clone()
-                if reaction_count(m, kstr) > 0u64 {
-                    draw_reaction_chip(mut v, t, m, kstr)
-                }
-            }
-            for cr in 0..m.reactions.len() {
-                let r = m.reactions[cr]
-                if r.count > 0u64 && !is_builtin_reaction(r.key) {
-                    let r_var = if r.by_me { ui_theme.BtnVariant.SoftAccent } else { ui_theme.BtnVariant.Secondary }
-                    ui_theme.btn(mut v, t, "creact_${m.id}_${cr}", ":${r.key}: ${r.count}", ui_theme.BtnSpec { variant: r_var, size: .Xs, radius: 9.0 }, .React(m.id, r.key.clone()))
-                }
-            }
-            if show_thread_pill && reply_count > 0u64 {
-                let th_lbl = if reply_count == 1u64 { "1 reply" } else { "${reply_count} replies" }
-                ui_theme.btn(mut v, t, "th_pill_${m.id}", th_lbl, ui_theme.BtnSpec { variant: .SoftAccent, size: .Xs, radius: 9.0 }, .OpenThread(m.id))
-            }
-        }
-    }
-    if more_open {
-        let pick_st = v.style(ui.Style {
-            bg: .Some(t.bg_elevated)
-            border_w: 1.0
-            border: .Some(t.border_hairline)
-            radius: 8.0
-            corners: .Rounded
-            pad: ui.Insets.xy(6.0, 4.0)
-            fade_enter: true
-        })
-        v.col("react_pick_col_${m.id}", ui.Box { gap: 4.0, style: pick_st }) { mut v =>
-            v.row("react_pick_${m.id}", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
-                let all_keys = emoji.reaction_keys()
-                for rk in 0..all_keys.len() {
-                    let kstr = all_keys[rk].clone()
-                    draw_reaction_chip(mut v, t, m, kstr)
-                }
-            }
-            if !s.custom_emojis.is_empty() {
-                let max_ce = if s.custom_emojis.len() > 6u64 { 6u64 } else { s.custom_emojis.len() }
-                v.row("creact_pick_${m.id}", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
-                    for ci in 0..max_ce {
-                        let ce = s.custom_emojis[ci]
-                        ui_theme.btn(mut v, t, "ce_r_${m.id}_${ci}", ":${ce.display_name}:", ui_theme.BtnSpec { variant: .Secondary, size: .Xs, radius: 9.0 }, .ReactCustom(m.id, ci))
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn draw_timeline(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme) {
-    let sub_font = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.text_muted) })
-    let canvas_st = v.style(ui.Style { bg: .Some(t.bg_canvas) })
-    if s.rooms.is_empty() || s.selected_room >= s.rooms.len() {
-        let icon_badge_st = v.style(ui.Style {
-            bg: .Some(t.accent_soft)
-            radius: 22.0
-            corners: .Circle
-        })
-        let e_title_st = v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_BOLD), color: .Some(t.text_primary) })
-        let e_sub_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(t.text_muted) })
-        let e_title = match s.auth_ctrl.tier {
-            .SignedOut => "Sign in to Microsoft Teams"
-            .Live => if s.sync.chats_in_flight { "Loading conversations..." } else { "No conversations yet" }
-            _ => "Connecting to Microsoft Teams..."
-        }
-        let e_sub = match s.auth_ctrl.tier {
-            .SignedOut => "Connect your Microsoft account to load chats, channels, and reply threads."
-            .Live => "Select the compose icon or press ⌘K to start a chat."
-            _ => s.auth_ctrl.status_detail.clone()
-        }
-        v.col("timeline_empty_pane", ui.Box { w: .Fill, h: .Fill, style: canvas_st }) { mut v =>
-            if has_open_panel(s) {
-                draw_panel_overlay(s, mut v, t)
-            }
-            v.col("timeline_empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
-                v.row("empty_ic_ring", ui.Box { w: .Fixed(44.0), h: .Fixed(44.0), align: .Center, justify: .Center, style: icon_badge_st }) { mut v =>
-                    v.system_symbol("empty_ic", "bubble.left.and.bubble.right.fill", 22.0, 20.0, 1u8, ui.IconTint.Color { color: t.accent })
-                }
-                v.text("empty_title", e_title, e_title_st)
-                v.text("empty_sub", e_sub, e_sub_st)
-                if s.auth_ctrl.tier == .SignedOut {
-                    ui_theme.btn(mut v, t, "empty_signin_btn", "Sign in", ui_theme.BtnSpec { variant: .Primary, size: .Md }, .SignIn)
-                }
-            }
-        }
-        return
-    }
-    let room = s.rooms[s.selected_room]
-    let is_channel = room.kind == .Channel
-    let header_st = v.style(ui.Style {
-        bg: .Some(t.bg_canvas)
-        pad: ui.Insets.xy(16.0, 0.0)
-    })
-    let pinned_st = v.style(ui.Style {
-        bg: .Some(t.bg_selected_subtle)
-        pad: ui.Insets.xy(16.0, 7.0)
-    })
-    let banner_st = v.style(ui.Style {
-        bg: .Some(t.bg_elevated)
-        border_w: 1.0
-        border: .Some(t.border_hairline)
-        radius: 6.0
-        corners: .Rounded
-        pad: ui.Insets.xy(10.0, 6.0)
-    })
-    let panel_slot_st = v.style(ui.Style { pad: ui.Insets.xy(16.0, 6.0) })
-    let title_font = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_BOLD), color: .Some(t.text_primary) })
-    let sender_font = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.text_primary) })
-    let div_font = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(t.text_muted) })
-    let time_font = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(t.text_muted) })
-    let accent_font = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(t.accent_text) })
-    let composer_outer = v.style(ui.Style { pad: ui.Insets.xy(20.0, 12.0) })
-    let has_text = !s.composer.value.trim().is_empty()
-    let composer_tray = v.style(ui.Style {
-        bg: .Some(t.bg_input)
-        border_w: 1.0
-        border: .Some(t.border_strong)
-        radius: 6.0
-        corners: .Rounded
-        pad: ui.Insets.xy(8.0, 4.0)
-    })
-    let focus_bar_st = v.style(ui.Style { bg: .Some(if has_text { t.accent } else { ui.Color.clear() }), radius: 1.0 })
-    let tb_div_st = v.style(ui.Style { bg: .Some(t.border_hairline) })
-    let show_undo = match s.deleted_undo_room {
-        .Some(ur) => ur == s.selected_room && s.deleted_undo_msg_id.is_some()
-        .None => false
-    }
-    let av_bg = ui.Color.from_rgb(room.avatar_rgb, 1.0)
-    let av_shape = if is_channel { ui.kit.AvatarShape.Rounded } else { ui.kit.AvatarShape.Circle }
-
-    v.col("timeline_pane", ui.Box { w: .Fill, h: .Fill, style: canvas_st }) { mut v =>
-        v.row("room_header", ui.Box { h: .Fixed(48.0), align: .Center, gap: 10.0, style: header_st }) { mut v =>
-            ui.kit.avatar_initials(mut v, "hdr_av", room.initials, 28.0, av_bg, t.white, av_shape)
-            v.row("hdr_title_wrap", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                v.text("room_title", short_line(room.title, 28u64), title_font)
-                if room.kind == .Direct && !room.availability.is_empty() {
-                    ui_theme.presence_dot(mut v, t, "hdr_pres_dot", room.availability)
-                }
-            }
-            v.col("hdr_sep", ui.Box { w: .Fixed(1.0), h: .Fixed(18.0), style: tb_div_st }) { mut _v => () }
-            ui_theme.header_tab(mut v, t, "tab_chat", if is_channel { "Posts" } else { "Chat" }, !s.tabs_panel_open, .ShowConversation)
-            ui_theme.icon_btn(mut v, t, "tab_add", "plus", s.tabs_panel_open, .ToggleTabsPanel)
-            v.space()
-            if !s.status_banner.is_empty() && !show_undo {
-                v.text("hdr_status", short_line(s.status_banner, 22u64), time_font)
-            }
-            ui_theme.icon_btn(mut v, t, "hdr_meet_btn", "video", s.meetings_panel_open, .ToggleMeetingsPanel)
-            ui_theme.icon_btn(mut v, t, "hdr_people_btn", "person.2", s.people_panel_open, .TogglePeoplePanel)
-            ui_theme.icon_btn(mut v, t, "pin_room_btn", if room.pinned { "pin.fill" } else { "pin" }, room.pinned, .TogglePinRoom)
-            ui_theme.icon_btn(mut v, t, "mute_room_btn", if room.muted { "bell.slash.fill" } else { "bell" }, room.muted, .ToggleMuteRoom)
-            ui_theme.icon_btn(mut v, t, "manage_room_btn", "ellipsis", s.manage_panel_open, .ToggleManagePanel)
-        }
-        ui_theme.hairline_h(mut v, t, "hdr_div")
-
-        let pinned_preview = ""
-        for j in 0..room.messages.len() {
-            if room.messages[j].pinned && !room.messages[j].deleted {
-                pinned_preview = room.messages[j].body.clone()
-                break
-            }
-        }
-        if !pinned_preview.is_empty() {
-            v.row("pinned_banner", ui.Box { align: .Center, gap: 8.0, style: pinned_st }) { mut v =>
-                v.system_symbol("pin_b_ic", "pin.fill", 12.0, 11.0, 1u8, ui.IconTint.Color { color: t.accent_text })
-                v.text("pin_b_txt", short_line(pinned_preview, 84u64), sub_font)
-                v.space()
-            }
-            ui_theme.hairline_h(mut v, t, "pin_div_h")
-        }
-
-        if has_open_panel(s) {
-            draw_panel_overlay(s, mut v, t)
-        }
-
-        if show_undo {
-            v.col("undo_wrap", ui.Box { style: panel_slot_st }) { mut v =>
-                v.row("undo_banner", ui.Box { align: .Center, gap: 10.0, style: banner_st }) { mut v =>
-                    v.text("undo_txt", "Message deleted", sub_font)
-                    v.space()
-                    ui_theme.btn(mut v, t, "undo_del_btn", "Undo", ui_theme.BtnSpec { variant: .SoftAccent, size: .Xs }, .UndoDeleteMsg)
-                }
-            }
-        }
-
-        v.scroll("timeline_scroll", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: v.style(ui.Style { pad: ui.Insets.xy(20.0, 14.0) }) }) { mut v =>
-            if room.messages.is_empty() {
-                let empty_msg = if s.sync.msgs_in_flight { "Loading messages..." } else { "No messages in this conversation" }
-                v.text("timeline_no_msgs", empty_msg, sub_font)
-            }
-            let prev_date = ""
-            let self_bubble_st = v.style(ui.Style {
-                bg: .Some(t.bg_self_bubble)
-                border_w: 1.0
-                border: .Some(t.bg_self_border)
-                radii: .Some(ui.CornerRadii { tl: 8.0, tr: 8.0, br: 2.0, bl: 8.0 })
-                pad: ui.Insets.xy(12.0, 8.0)
-            })
-            let peer_bubble_st = v.style(ui.Style {
-                bg: .Some(t.bg_card)
-                border_w: 1.0
-                border: .Some(t.border_subtle)
-                radii: .Some(ui.CornerRadii { tl: 8.0, tr: 8.0, br: 8.0, bl: 2.0 })
-                pad: ui.Insets.xy(12.0, 8.0)
-            })
-            let post_card_st = v.style(ui.Style {
-                bg: .Some(t.bg_card)
-                border_w: 1.0
-                border: .Some(t.border_subtle)
-                radius: 8.0
-                corners: .Rounded
-                pad: ui.Insets.xy(14.0, 12.0)
-            })
-            let open_ring_st = v.style(ui.Style {
-                bg: .Some(t.bg_selected_subtle)
-                border_w: 1.0
-                border: .Some(t.accent)
-                radius: 8.0
-                corners: .Rounded
-                pad: ui.Insets.xy(14.0, 12.0)
-            })
-
-            for j in 0..room.messages.len() {
-                let m = room.messages[j]
-                let day_lbl = if m.arrival_ms > 0 { teams.format_date_label(m.arrival_ms, s.now_ms) } else { "" }
-                if !day_lbl.is_empty() && day_lbl != prev_date {
-                    v.row("ddiv_${m.id}", ui.Box { align: .Center, gap: 12.0, style: v.style(ui.Style { pad: ui.Insets.xy(0.0, 6.0) }) }) { mut v =>
-                        ui_theme.hairline_h(mut v, t, "ddiv_l_${m.id}")
-                        v.text("ddiv_t_${m.id}", day_lbl, div_font)
-                        ui_theme.hairline_h(mut v, t, "ddiv_r_${m.id}")
-                    }
-                    prev_date = day_lbl
-                }
-                let is_thread_open = match s.open_thread_msg_id {
-                    .Some(tid) => tid == m.id
-                    .None => false
-                }
-                let is_editing = match s.editing_msg_id {
-                    .Some(eid) => eid == m.id
-                    .None => false
-                }
-                let actions_open = match s.expanded_actions_msg_id {
-                    .Some(aid) => aid == m.id
-                    .None => false
-                }
-                let more_open = match s.expanded_reactions_msg_id {
-                    .Some(eid) => eid == m.id
-                    .None => false
-                }
-                let m_av_bg = if m.from_me { t.accent } else { ui.Color.from_rgb(teams.avatar_rgb_for(m.sender), 1.0) }
-                let reply_count = m.replies.len()
-
-                if is_channel {
-                    v.col("msg_${m.id}", ui.Box { w: .Fill, gap: 8.0, style: if is_thread_open { open_ring_st } else { post_card_st } }) { mut v =>
-                        v.row("msg_hdr_${m.id}", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                            ui.kit.avatar_initials(mut v, "mav_${m.id}", m.initials, 30.0, m_av_bg, t.white, .Circle)
-                            v.text("ms_${m.id}", m.sender, sender_font)
-                            v.text("mt_${m.id}", m.time, time_font)
-                            draw_msg_badges(mut v, t, room, m)
-                            v.space()
-                            if !m.deleted && !is_editing {
-                                ui_theme.icon_btn_xs(mut v, t, "react_more_${m.id}", "face.smiling", more_open, .ToggleMoreReactions(m.id))
-                                ui_theme.icon_btn_xs(mut v, t, "more_${m.id}", "ellipsis", actions_open, .ToggleMsgActions(m.id))
-                            }
-                        }
-                        if actions_open && !m.deleted && !is_editing {
-                            draw_msg_action_strip(mut v, t, m)
-                        }
-                        draw_msg_body(s, mut v, t, m, is_editing)
-                        if !m.deleted {
-                            draw_msg_reactions(s, mut v, t, m, more_open, false)
-                            ui_theme.hairline_h(mut v, t, "pdiv_${m.id}")
-                            let rep_lbl = if reply_count == 0u64 { "Reply" } else if reply_count == 1u64 { "1 reply" } else { "${reply_count} replies" }
-                            v.row("p_rep_row_${m.id}", ui.Box { align: .Center, gap: 6.0, style: v.style(ui.Style { radius: 4.0, hover_bg: .Some(t.bg_hover), pad: ui.Insets.xy(4.0, 2.0) }) }) { mut v =>
-                                v.on_click(.OpenThread(m.id))
-                                v.system_symbol("p_rep_ic_${m.id}", "arrowshape.turn.up.left", 13.0, 11.5, 1u8, ui.IconTint.Color { color: t.accent_text })
-                                v.text("p_rep_lbl_${m.id}", rep_lbl, accent_font)
-                                v.space()
-                            }
-                        }
-                    }
-                } else if m.from_me {
-                    v.row("msg_${m.id}", ui.Box { w: .Fill, gap: 8.0, align: .End }) { mut v =>
-                        v.space()
-                        v.col("mbub_${m.id}", ui.Box { w: .Hug, max_w: 540.0, gap: 4.0, style: self_bubble_st }) { mut v =>
-                            v.row("msg_hdr_${m.id}", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                                v.text("mt_${m.id}", m.time, time_font)
-                                draw_msg_badges(mut v, t, room, m)
-                                if !m.deleted && !is_editing {
-                                    ui_theme.icon_btn_xs(mut v, t, "react_more_${m.id}", "face.smiling", more_open, .ToggleMoreReactions(m.id))
-                                    ui_theme.icon_btn_xs(mut v, t, "th_${m.id}", "arrowshape.turn.up.left", is_thread_open, .OpenThread(m.id))
-                                    ui_theme.icon_btn_xs(mut v, t, "more_${m.id}", "ellipsis", actions_open, .ToggleMsgActions(m.id))
-                                }
-                            }
-                            if actions_open && !m.deleted && !is_editing {
-                                draw_msg_action_strip(mut v, t, m)
-                            }
-                            draw_msg_body(s, mut v, t, m, is_editing)
-                            if !m.deleted {
-                                draw_msg_reactions(s, mut v, t, m, more_open, true)
-                            }
-                        }
-                    }
-                } else {
-                    v.row("msg_${m.id}", ui.Box { w: .Fill, gap: 10.0, align: .Start }) { mut v =>
-                        ui.kit.avatar_initials(mut v, "mav_${m.id}", m.initials, 30.0, m_av_bg, t.white, .Circle)
-                        v.col("mbub_${m.id}", ui.Box { w: .Hug, max_w: 540.0, gap: 4.0, style: peer_bubble_st }) { mut v =>
-                            v.row("msg_hdr_${m.id}", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                                v.text("ms_${m.id}", m.sender, sender_font)
-                                v.text("mt_${m.id}", m.time, time_font)
-                                draw_msg_badges(mut v, t, room, m)
-                                if !m.deleted && !is_editing {
-                                    ui_theme.icon_btn_xs(mut v, t, "react_more_${m.id}", "face.smiling", more_open, .ToggleMoreReactions(m.id))
-                                    ui_theme.icon_btn_xs(mut v, t, "th_${m.id}", "arrowshape.turn.up.left", is_thread_open, .OpenThread(m.id))
-                                    ui_theme.icon_btn_xs(mut v, t, "more_${m.id}", "ellipsis", actions_open, .ToggleMsgActions(m.id))
-                                }
-                            }
-                            if actions_open && !m.deleted && !is_editing {
-                                draw_msg_action_strip(mut v, t, m)
-                            }
-                            draw_msg_body(s, mut v, t, m, is_editing)
-                            if !m.deleted {
-                                draw_msg_reactions(s, mut v, t, m, more_open, true)
-                            }
-                        }
-                        v.space()
-                    }
-                }
-            }
-        }
-
-        if !room.typing_who.is_empty() {
-            v.row("typing_bar", ui.Box { align: .Center, gap: 6.0, style: v.style(ui.Style { pad: ui.Insets.xy(20.0, 2.0) }) }) { mut v =>
-                v.text("typing_lbl", "${room.typing_who} is typing...", time_font)
-            }
-        }
-
-        if emoji.extract_shortcode_query(s.composer.value) is .Some(sc_q) {
-            let hits = emoji.suggest_shortcodes(sc_q)
-            if !hits.is_empty() {
-                v.col("sc_wrap", ui.Box { style: panel_slot_st }) { mut v =>
-                    v.row("sc_suggest_bar", ui.Box { align: .Center, gap: 6.0, style: banner_st }) { mut v =>
-                        for hi in 0..hits.len() {
-                            let hit = hits[hi].clone()
-                            ui_theme.btn(mut v, t, "sc_s_${hi}", ":${hit.code}: ${hit.label}", ui_theme.BtnSpec { variant: .Secondary, size: .Xs }, .InsertShortcode(hit.glyph))
-                        }
-                    }
-                }
-            }
-        } else if emoji.extract_mention_query(s.composer.value) is .Some(m_q) {
-            let shown: u64 = 0
-            v.col("mn_wrap", ui.Box { style: panel_slot_st }) { mut v =>
-                v.row("mn_suggest_bar", ui.Box { align: .Center, gap: 6.0, style: banner_st }) { mut v =>
-                    for ri in 0..s.rooms.len() {
-                        if shown >= 4u64 { break }
-                        if s.rooms[ri].kind == .Direct && s.rooms[ri].title.contains(m_q) {
-                            let nm = s.rooms[ri].title.clone()
-                            ui_theme.btn(mut v, t, "mn_s_${ri}", "@${nm}", ui_theme.BtnSpec { variant: .Secondary, size: .Xs }, .InsertMention(nm))
-                            shown += 1u64
-                        }
-                    }
-                }
-            }
-        } else if s.emoji_bar_open {
-            let quick = emoji.suggest_shortcodes("")
-            v.col("eb_wrap", ui.Box { style: panel_slot_st }) { mut v =>
-                v.col("emoji_bar", ui.Box { gap: 6.0, style: banner_st }) { mut v =>
-                    if !s.recent_emojis.is_empty() {
-                        let max_rec = if s.recent_emojis.len() > 6u64 { 6u64 } else { s.recent_emojis.len() }
-                        v.row("eb_rec_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                            v.text("eb_rec_lbl", "Recent", time_font)
-                            for ri in 0..max_rec {
-                                let rk = s.recent_emojis[ri].key.clone()
-                                let rlbl = if is_builtin_reaction(rk) { reaction_label(rk) } else { rk.clone() }
-                                let rval = if is_builtin_reaction(rk) {
-                                    let g = emoji.reaction_glyph(rk)
-                                    if g.is_empty() { rk.clone() } else { g }
-                                } else {
-                                    ":${rk}:"
-                                }
-                                ui_theme.btn(mut v, t, "eb_rec_${ri}", short_line(rlbl, 14u64), ui_theme.BtnSpec { variant: .Secondary, size: .Xs }, .InsertShortcode(rval))
-                            }
-                        }
-                    }
-                    v.row("eb_std_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                        for qi in 0..quick.len() {
-                            let hit = quick[qi].clone()
-                            ui_theme.btn(mut v, t, "eb_${qi}", hit.label, ui_theme.BtnSpec { variant: .Secondary, size: .Xs }, .InsertShortcode(hit.glyph))
-                        }
-                    }
-                    if !s.custom_emojis.is_empty() {
-                        let max_ce = if s.custom_emojis.len() > 6u64 { 6u64 } else { s.custom_emojis.len() }
-                        v.row("eb_ce_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                            v.text("eb_ce_lbl", "Custom", time_font)
-                            for ci in 0..max_ce {
-                                let ce = s.custom_emojis[ci]
-                                ui_theme.btn(mut v, t, "eb_ce_${ci}", ":${ce.display_name}:", ui_theme.BtnSpec { variant: .Secondary, size: .Xs }, .InsertCustomEmoji(ce.display_name.clone()))
-                            }
-                        }
-                    }
-                }
-            }
-        } else if s.composer_preview is .Some(cp) && cp.enabled {
-            v.col("cp_wrap", ui.Box { style: panel_slot_st }) { mut v =>
-                v.row("cp_bar", ui.Box { align: .Center, gap: 8.0, style: banner_st }) { mut v =>
-                    v.text("cp_title", short_line(cp.title, 36u64), sender_font)
-                    v.text("cp_url", short_line(cp.url, 48u64), time_font)
-                    v.space()
-                    ui_theme.icon_btn_xs(mut v, t, "cp_rm", "xmark", false, .ClearComposerPreview)
-                }
-            }
-        } else if links.extract_first_url(s.composer.value) is .Some(comp_url) {
-            if preview.web_url(comp_url) && s.composer_preview_url != comp_url {
-                v.col("cl_wrap", ui.Box { style: panel_slot_st }) { mut v =>
-                    v.row("cl_bar", ui.Box { align: .Center, gap: 8.0, style: banner_st }) { mut v =>
-                        v.text("cl_lbl", "Link detected", sub_font)
-                        v.text("cl_url", short_line(comp_url, 44u64), time_font)
-                        v.space()
-                        ui_theme.btn(mut v, t, "cl_prev", "Preview", ui_theme.BtnSpec { variant: .Secondary, size: .Xs }, .FetchComposerPreview(comp_url.clone()))
-                    }
-                }
-            }
-        }
-
-        v.col("composer_outer", ui.Box { style: composer_outer }) { mut v =>
-            v.col("composer_shell", ui.Box { gap: 0.0, style: composer_tray }) { mut v =>
-                v.row("composer_bar", ui.Box { align: .Center, gap: 2.0 }) { mut v =>
-                    v.col("composer_wrap", ui.Box { w: .Fill }) { mut v =>
-                        v.key(ui.KeyIn.Enter, ui.Mods {}, .SendMessage)
-                        ui_theme.borderless_field(mut v, t, "composer_field", "Type a message", s.composer) { move ch => .ComposerChange(move ch) }
-                    }
-                    ui_theme.icon_btn_xs(mut v, t, "emoji_btn", "face.smiling", s.emoji_bar_open, .ToggleEmojiBar)
-                    ui_theme.icon_btn_xs(mut v, t, "img_btn", "photo", false, .PickImage)
-                    ui_theme.icon_btn_xs(mut v, t, "file_btn", "paperclip", false, .PickFile)
-                    ui_theme.icon_btn_xs(mut v, t, "gif_btn", "film", s.gif_panel_open, .ToggleGifPanel)
-                    let imp_tone = if s.composer_importance == 1u8 {
-                        ui_theme.ChipTone.Warn
-                    } else if s.composer_importance == 2u8 {
-                        ui_theme.ChipTone.Danger
-                    } else {
-                        ui_theme.ChipTone.Neutral
-                    }
-                    ui_theme.icon_btn_tone(mut v, t, "imp_btn", "exclamationmark.circle", imp_tone, .CycleImportance)
-                    ui_theme.icon_btn_xs(mut v, t, "sched_btn", "clock", s.schedule_panel_open, .ToggleSchedulePanel)
-                    v.col("comp_div", ui.Box { w: .Fixed(1.0), h: .Fixed(18.0), style: tb_div_st }) { mut _v => () }
-                    ui_theme.send_icon_btn(mut v, t, "send_btn", !has_text, .SendMessage)
-                }
-                v.row("comp_focus_bar", ui.Box { w: .Fill, h: .Fixed(2.0), style: focus_bar_st }) { mut _v => () }
-            }
-        }
-    }
-}
-
-fn draw_thread_drawer(s: State, mut v: ui.View<Msg>, t: ui_theme.AppTheme, msg_id: u64) {
-    if s.rooms.is_empty() || s.selected_room >= s.rooms.len() { return }
-    let room = s.rooms[s.selected_room]
-    let found_ix: Option<u64> = .None
-    for j in 0..room.messages.len() {
-        if room.messages[j].id == msg_id {
-            found_ix = .Some(j)
-        }
-    }
-    let .Some(ix) = found_ix else { return }
-    let parent = room.messages[ix]
-    let is_chan = !room.team_id.is_empty() && !room.channel_id.is_empty()
-
-    let drawer_st = v.style(ui.Style { bg: .Some(t.bg_sidebar) })
-    let hdr_st = v.style(ui.Style { pad: ui.Insets.xy(14.0, 0.0) })
-    let comp_outer = v.style(ui.Style { pad: ui.Insets.xy(12.0, 10.0) })
-    let comp_tray = v.style(ui.Style {
-        bg: .Some(t.bg_input)
-        border_w: 1.0
-        border: .Some(t.border_strong)
-        radius: 6.0
-        corners: .Rounded
-        pad: ui.Insets.xy(6.0, 4.0)
-    })
-    let title_font = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_BOLD), color: .Some(t.text_primary) })
-    let sub_font = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.text_muted) })
-    let sender_font = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.text_primary) })
-    let body_font = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(t.text_primary) })
-    let target_bar_st = v.style(ui.Style {
-        bg: .Some(t.bg_selected_subtle)
-        pad: ui.Insets.xy(12.0, 5.0)
-    })
-
-    let target_sender = parent.sender.clone()
-    let has_custom_target = false
-    if !is_chan {
-        if s.thread_reply_target_id is .Some(tid) {
-            for k in 0..parent.replies.len() {
-                if parent.replies[k].id == tid {
-                    target_sender = parent.replies[k].sender.clone()
-                    has_custom_target = true
-                    break
-                }
-            }
-        } else if !parent.replies.is_empty() {
-            target_sender = parent.replies[parent.replies.len() - 1u64].sender.clone()
-        }
-    }
-
-    ui_theme.hairline_v(mut v, t, "th_edge")
-    v.col("thread_drawer", ui.Box { w: .Fixed(348.0), h: .Fill, style: drawer_st }) { mut v =>
-        v.row("th_hdr", ui.Box { h: .Fixed(48.0), align: .Center, gap: 8.0, style: hdr_st }) { mut v =>
-            v.col("th_hdr_meta", ui.Box { gap: 1.0 }) { mut v =>
-                v.text("th_title", "Thread", title_font)
-                v.text("th_sub", short_line(room.title, 26u64), sub_font)
-            }
-            v.space()
-            ui_theme.icon_btn(mut v, t, "th_close", "xmark", false, .CloseThread)
-        }
-        ui_theme.hairline_h(mut v, t, "th_hdr_div")
-
-        v.scroll("th_scroll", ui.Box { h: .Fill, gap: 10.0, style: v.style(ui.Style { pad: ui.Insets.all(14.0) }) }) { mut v =>
-            let p_av = if parent.from_me { t.accent } else { ui.Color.from_rgb(teams.avatar_rgb_for(parent.sender), 1.0) }
-            v.row("th_parent", ui.Box { gap: 8.0, align: .Start }) { mut v =>
-                ui.kit.avatar_initials(mut v, "th_pav", parent.initials, 28.0, p_av, t.white, .Circle)
-                v.col("th_pc", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
-                    v.row("th_p_hdr", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                        v.text("th_ps", parent.sender, sender_font)
-                        v.text("th_pt", parent.time, sub_font)
-                    }
-                    v.text("th_pb", parent.body, body_font)
-                }
-            }
-
-            let div_label = if is_chan { "${parent.replies.len()} replies" } else { "${parent.replies.len()} replies · Reply loop" }
-            v.row("th_div_row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                v.text("th_cnt", div_label, sub_font)
-                ui_theme.hairline_h(mut v, t, "th_div_line")
-            }
-
-            for k in 0..parent.replies.len() {
-                let rep = parent.replies[k]
-                let is_targeted = match s.thread_reply_target_id {
-                    .Some(tid) => tid == rep.id
-                    .None => false
-                }
-                let r_st = v.style(ui.Style {
-                    radius: 6.0
-                    corners: .Rounded
-                    bg: .Some(if is_targeted { t.bg_selected_subtle } else { ui.Color.clear() })
-                    hover_bg: .Some(if is_targeted { t.bg_selected_subtle } else { t.bg_hover })
-                    pad: ui.Insets.xy(6.0, 6.0)
-                })
-                let r_av = if rep.from_me { t.accent } else { ui.Color.from_rgb(teams.avatar_rgb_for(rep.sender), 1.0) }
-                v.row("rep_${rep.id}", ui.Box { style: r_st, gap: 8.0, align: .Start }) { mut v =>
-                    ui.kit.avatar_initials(mut v, "rep_av_${rep.id}", rep.initials, 24.0, r_av, t.white, .Circle)
-                    v.col("rep_c_${rep.id}", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                        v.row("rep_h_${rep.id}", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                            v.text("rep_s_${rep.id}", rep.sender, sender_font)
-                            v.text("rep_t_${rep.id}", rep.time, sub_font)
-                            if rep.delivery_state == 1u8 {
-                                v.system_symbol("rep_d_${rep.id}", "clock", 12.0, 10.5, 1u8, ui.IconTint.Color { color: t.text_muted })
-                            } else if rep.delivery_state == 2u8 {
-                                v.text("rep_d_${rep.id}", "Failed", sub_font)
-                            }
-                            v.space()
-                            if !is_chan {
-                                let next_tgt: Option<u64> = if is_targeted { .None } else { .Some(rep.id) }
-                                ui_theme.icon_btn_xs(mut v, t, "rep_tgt_${rep.id}", "arrowshape.turn.up.left", is_targeted, .SetThreadReplyTarget(next_tgt))
-                            }
-                        }
-                        if !rep.reply_to_sender.is_empty() {
-                            v.text("rep_to_${rep.id}", "↳ ${rep.reply_to_sender}", sub_font)
-                        }
-                        v.text("rep_b_${rep.id}", rep.body, body_font)
-                    }
-                }
-            }
-        }
-
-        ui_theme.hairline_h(mut v, t, "th_comp_div")
-        if !is_chan {
-            v.row("th_target_bar", ui.Box { align: .Center, gap: 6.0, style: target_bar_st }) { mut v =>
-                v.text("th_target_lbl", "Quoting ${target_sender}", sub_font)
-                v.space()
-                if has_custom_target {
-                    ui_theme.icon_btn_xs(mut v, t, "th_target_rst", "xmark", false, .SetThreadReplyTarget(.None))
-                }
-            }
-        }
-        v.col("th_comp_outer", ui.Box { style: comp_outer }) { mut v =>
-            v.row("th_comp", ui.Box { align: .Center, gap: 4.0, style: comp_tray }) { mut v =>
-                v.col("th_comp_w", ui.Box { w: .Fill }) { mut v =>
-                    v.key(ui.KeyIn.Enter, ui.Mods {}, .SendThreadReply)
-                    ui_theme.borderless_field(mut v, t, "th_field", "Reply", s.thread_composer) { move ch => .ThreadComposerChange(move ch) }
-                }
-                ui_theme.send_icon_btn(mut v, t, "th_send", s.thread_composer.value.trim().is_empty(), .SendThreadReply)
-            }
-        }
-    }
-}
-
-fn draw(s: State, mut v: ui.View<Msg>) {
-    let t = ui_theme.for_mode(s.dark_mode)
-    let root = v.style(ui.Style { bg: .Some(t.bg_canvas) })
-    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
-        v.key(ui.KeyIn.Escape, ui.Mods {}, .EscapeKey)
-        v.key(ui.KeyIn.Char { ch: 107u32 }, ui.Mods { cmd: true }, .ToggleSearchPanel)
-        v.key(ui.KeyIn.Char { ch: 49u32 }, ui.Mods { cmd: true }, .JumpRoomSlot(0u64))
-        v.key(ui.KeyIn.Char { ch: 50u32 }, ui.Mods { cmd: true }, .JumpRoomSlot(1u64))
-        v.key(ui.KeyIn.Char { ch: 51u32 }, ui.Mods { cmd: true }, .JumpRoomSlot(2u64))
-        v.key(ui.KeyIn.Char { ch: 52u32 }, ui.Mods { cmd: true }, .JumpRoomSlot(3u64))
-        v.key(ui.KeyIn.Char { ch: 53u32 }, ui.Mods { cmd: true }, .JumpRoomSlot(4u64))
-        v.key(ui.KeyIn.Char { ch: 92u32 }, ui.Mods { cmd: true }, .ToggleSidebar)
-        v.key(ui.KeyIn.Char { ch: 108u32 }, ui.Mods { cmd: true, shift: true }, .ToggleTheme)
-        v.key(ui.KeyIn.Char { ch: 76u32 }, ui.Mods { cmd: true, shift: true }, .ToggleTheme)
-        v.key(ui.KeyIn.Up, ui.Mods { opt: true }, .StepRoom(-1i64))
-        v.key(ui.KeyIn.Down, ui.Mods { opt: true }, .StepRoom(1i64))
-        draw_top_bar(s, mut v, t)
-        ui_theme.hairline_h(mut v, t, "top_bar_div")
-        v.row("workspace_body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            if s.sidebar_visible {
-                draw_sidebar(s, mut v, t)
-            }
-            draw_timeline(s, mut v, t)
-            if s.open_thread_msg_id is .Some(mid) {
-                draw_thread_drawer(s, mut v, t, mid)
-            }
-        }
-    }
-}
-
-fn schedule_tick(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+fn schedule_tick(move cmds: Timers, ms: u64) -> Timers {
     if ms > 0 {
-        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .AuthTick)
+        cmds.after(ms, .AuthTick)
     }
     move cmds
 }
 
-fn schedule_sync(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+fn schedule_sync(move cmds: Timers, ms: u64) -> Timers {
     if ms > 0 {
-        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .SyncTick)
+        cmds.after(ms, .SyncTick)
     }
     move cmds
 }
 
-fn schedule_write(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+fn schedule_write(move cmds: Timers, ms: u64) -> Timers {
     if ms > 0 {
-        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .WriteTick)
+        cmds.after(ms, .WriteTick)
     }
     move cmds
 }
 
-fn schedule_channel(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+fn schedule_channel(move cmds: Timers, ms: u64) -> Timers {
     if ms > 0 {
-        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .ChannelTick)
+        cmds.after(ms, .ChannelTick)
     }
     move cmds
 }
 
-fn schedule_search(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+fn schedule_search(move cmds: Timers, ms: u64) -> Timers {
     if ms > 0 {
-        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .SearchTick)
+        cmds.after(ms, .SearchTick)
     }
     move cmds
 }
 
-fn schedule_controls(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+fn schedule_controls(move cmds: Timers, ms: u64) -> Timers {
     if ms > 0 {
-        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .ControlsTick)
+        cmds.after(ms, .ControlsTick)
     }
     move cmds
 }
 
-fn schedule_realtime(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+fn schedule_realtime(move cmds: Timers, ms: u64) -> Timers {
     if ms > 0 {
-        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .RealtimeTick)
+        cmds.after(ms, .RealtimeTick)
     }
     move cmds
 }
 
-fn schedule_presence(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+fn schedule_presence(move cmds: Timers, ms: u64) -> Timers {
     if ms > 0 {
-        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .PresenceTick)
+        cmds.after(ms, .PresenceTick)
     }
     move cmds
 }
 
-fn schedule_actions(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+fn schedule_actions(move cmds: Timers, ms: u64) -> Timers {
     if ms > 0 {
-        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .ActionsTick)
+        cmds.after(ms, .ActionsTick)
     }
     move cmds
 }
 
-fn schedule_drafts(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+fn schedule_drafts(move cmds: Timers, ms: u64) -> Timers {
     if ms > 0 {
-        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .ScheduleTick)
+        cmds.after(ms, .ScheduleTick)
     }
     move cmds
 }
 
-fn schedule_media(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+fn schedule_media(move cmds: Timers, ms: u64) -> Timers {
     if ms > 0 {
-        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .MediaTick)
+        cmds.after(ms, .MediaTick)
     }
     move cmds
 }
 
-fn schedule_extras(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+fn schedule_extras(move cmds: Timers, ms: u64) -> Timers {
     if ms > 0 {
-        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .ExtrasTick)
+        cmds.after(ms, .ExtrasTick)
     }
     move cmds
 }
 
-fn schedule_people(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+fn schedule_people(move cmds: Timers, ms: u64) -> Timers {
     if ms > 0 {
-        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .PeopleTick)
+        cmds.after(ms, .PeopleTick)
     }
     move cmds
 }
 
-fn schedule_workspace(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+fn schedule_workspace(move cmds: Timers, ms: u64) -> Timers {
     if ms > 0 {
-        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .WorkspaceTick)
+        cmds.after(ms, .WorkspaceTick)
     }
     move cmds
 }
 
-fn schedule_preview(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+fn schedule_preview(move cmds: Timers, ms: u64) -> Timers {
     if ms > 0 {
-        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .PreviewTick)
+        cmds.after(ms, .PreviewTick)
     }
     move cmds
 }
 
-fn schedule_gif(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+fn schedule_gif(move cmds: Timers, ms: u64) -> Timers {
     if ms > 0 {
-        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .GifTick)
+        cmds.after(ms, .GifTick)
     }
     move cmds
 }
 
-fn schedule_custom_emoji(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+fn schedule_custom_emoji(move cmds: Timers, ms: u64) -> Timers {
     if ms > 0 {
-        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .CustomEmojiTick)
+        cmds.after(ms, .CustomEmojiTick)
     }
     move cmds
 }
 
-fn schedule_files(move cmds: ui.Cmds<Msg>, ms: u64) -> ui.Cmds<Msg> {
+fn schedule_files(move cmds: Timers, ms: u64) -> Timers {
     if ms > 0 {
-        cmds.after(std.time.Duration { ns: (ms * 1000000u64).to_i64() }, .FileTick)
+        cmds.after(ms, .FileTick)
     }
     move cmds
 }
@@ -2334,7 +668,7 @@ fn hydrate_cache(mut s: State, sess: auth.TeamsSession) needs { auth.MacNative, 
         for i in 0..snap.rooms_snapshot.len() {
             let cr = snap.rooms_snapshot[i]
             hydrated.push(teams.Room {
-                id: i + 1
+                id: s.next_room_id
                 remote_id: cr.remote_id.clone()
                 draft: cr.draft.clone()
                 muted: cr.muted
@@ -2348,10 +682,10 @@ fn hydrate_cache(mut s: State, sess: auth.TeamsSession) needs { auth.MacNative, 
                 messages: Vec.with_capacity<teams.Message>(0)
                 messages_loaded: false
             })
+            s.next_room_id += 1
         }
         s.rooms = move hydrated
-        s.selected_room = 0
-        s.open_thread_msg_id = .None
+        restore_room(mut s, 0)
         sync_dock_badge(s)
     }
     if !snap.drafts.is_empty() {
@@ -2384,6 +718,26 @@ fn persist_cache(s: State) needs { auth.MacNative, std.sys.Env, std.sys.Fs } {
     })
 }
 
+fn room_index(s: State, id: u64) -> Option<u64> {
+    for i in 0..s.rooms.len() {
+        if s.rooms[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+fn restore_room(mut s: State, index: u64) {
+    s.selected_room = index
+    s.composer.set(if index < s.rooms.len() { s.rooms[index].draft.clone() } else { "" })
+    s.thread_composer.set("")
+    s.edit_field.set("")
+    s.composer_importance = 0u8
+    s.composer_preview = .None
+    s.composer_preview_url = ""
+    s.editing_msg_id = .None
+    s.open_thread_msg_id = .None
+    s.thread_reply_target_id = .None
+}
+
 fn merge_rooms(mut s: State, move incoming: Vec<teams.Room>) {
     let selected_remote = if s.selected_room < s.rooms.len() {
         s.rooms[s.selected_room].remote_id.clone()
@@ -2396,23 +750,26 @@ fn merge_rooms(mut s: State, move incoming: Vec<teams.Room>) {
             graph_channels.push(s.rooms[j].clone())
         }
     }
-    for i in 0..incoming.len() {
+    for room in mut incoming {
+        room.id = s.next_room_id
+        s.next_room_id += 1
         for j in 0..s.rooms.len() {
-            if !incoming[i].remote_id.is_empty() && incoming[i].remote_id == s.rooms[j].remote_id {
-                incoming[i].draft = s.rooms[j].draft.clone()
-                incoming[i].pinned = s.rooms[j].pinned
-                incoming[i].muted = s.rooms[j].muted
-                if incoming[i].peer_mri.is_empty() {
-                    incoming[i].peer_mri = s.rooms[j].peer_mri.clone()
+            if !room.remote_id.is_empty() && room.remote_id == s.rooms[j].remote_id {
+                room.id = s.rooms[j].id
+                room.draft = s.rooms[j].draft.clone()
+                room.pinned = s.rooms[j].pinned
+                room.muted = s.rooms[j].muted
+                if room.peer_mri.is_empty() {
+                    room.peer_mri = s.rooms[j].peer_mri.clone()
                 }
-                incoming[i].availability = s.rooms[j].availability.clone()
-                incoming[i].status_note = s.rooms[j].status_note.clone()
-                incoming[i].typing_who = s.rooms[j].typing_who.clone()
-                incoming[i].typing_until_ms = s.rooms[j].typing_until_ms
-                incoming[i].read_by_peer_ms = s.rooms[j].read_by_peer_ms
+                room.availability = s.rooms[j].availability.clone()
+                room.status_note = s.rooms[j].status_note.clone()
+                room.typing_who = s.rooms[j].typing_who.clone()
+                room.typing_until_ms = s.rooms[j].typing_until_ms
+                room.read_by_peer_ms = s.rooms[j].read_by_peer_ms
                 if s.rooms[j].messages_loaded {
-                    incoming[i].messages = s.rooms[j].messages.clone()
-                    incoming[i].messages_loaded = true
+                    room.messages = s.rooms[j].messages.clone()
+                    room.messages_loaded = true
                 }
                 break
             }
@@ -2427,8 +784,7 @@ fn merge_rooms(mut s: State, move incoming: Vec<teams.Room>) {
     }
     s.rooms = move combined
     if s.rooms.is_empty() {
-        s.selected_room = 0
-        s.open_thread_msg_id = .None
+        restore_room(mut s, 0)
         return
     }
     let found = for i in 0..s.rooms.len() {
@@ -2440,8 +796,7 @@ fn merge_rooms(mut s: State, move incoming: Vec<teams.Room>) {
         false
     }
     if !found {
-        s.selected_room = 0
-        s.open_thread_msg_id = .None
+        restore_room(mut s, 0)
     }
 }
 
@@ -2454,8 +809,11 @@ fn merge_channel_rooms(mut s: State, incoming: Vec<teams.Room>) {
     let combined = Vec.with_capacity<teams.Room>(incoming.len() + s.rooms.len())
     for i in 0..incoming.len() {
         let r = incoming[i].clone()
+        r.id = s.next_room_id
+        s.next_room_id += 1
         for j in 0..s.rooms.len() {
             if s.rooms[j].remote_id == r.remote_id {
+                r.id = s.rooms[j].id
                 r.draft = s.rooms[j].draft.clone()
                 if s.rooms[j].messages_loaded {
                     r.messages = s.rooms[j].messages.clone()
@@ -2481,14 +839,14 @@ fn merge_channel_rooms(mut s: State, incoming: Vec<teams.Room>) {
         false
     }
     if !found {
-        s.selected_room = 0
-        s.open_thread_msg_id = .None
+        restore_room(mut s, 0)
     }
 }
 
-fn maybe_start_live_sync(mut s: State, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { auth.MacNative, std.sys.Env, std.sys.Fs } {
+fn maybe_start_live_sync(mut s: State, move cmds: Timers) -> Timers needs { auth.MacNative, std.sys.Env, std.sys.Fs } {
     if s.auth_ctrl.tier == .Live {
         if s.auth_ctrl.session is .Some(sess) {
+            ensure_recent_loaded(mut s)
             hydrate_cache(mut s, sess)
             if !s.live_chats_requested {
                 if s.sync.start_fetch_chats(sess) {
@@ -2557,7 +915,68 @@ fn set_msg_delivery(mut s: State, remote_chat: str, local_id: u64, is_reply: boo
     }
 }
 
-fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { auth.MacNative, std.sys.Env, std.sys.Fs } {
+fn select_room(mut s: State, ix: u64, move cmds: Timers) -> Timers needs { auth.MacNative, std.sys.Env, std.sys.Fs } {
+    close_all_panels(mut s)
+    if ix < s.rooms.len() {
+        if s.selected_room < s.rooms.len() {
+            s.rooms[s.selected_room].draft = s.composer.value.clone()
+        }
+        restore_room(mut s, ix)
+        let was_unread = s.rooms[ix].unread > 0
+        s.rooms[ix].unread = 0
+        sync_dock_badge(s)
+        persist_cache(s)
+        if s.auth_ctrl.tier == .Live {
+            let rid = s.rooms[ix].remote_id.clone()
+            let tid = s.rooms[ix].team_id.clone()
+            let cid = s.rooms[ix].channel_id.clone()
+            let tname = s.rooms[ix].topic.clone()
+            let rtitle = s.rooms[ix].title.clone()
+            let lms = s.rooms[ix].last_arrival_ms
+            let cmid = s.rooms[ix].last_client_msg_id.clone()
+            if s.auth_ctrl.session is .Some(sess) {
+                if !tid.is_empty() && !cid.is_empty() {
+                    let entry = channels.ChannelEntry { team_id: tid, team_name: tname, id: cid, name: rtitle }
+                    if s.chan_sync.start_fetch_posts(sess, entry) {
+                        s.fetching_channel = .Some(s.rooms[ix].id)
+                        return schedule_channel(move cmds, 150u64)
+                    }
+                } else if !rid.is_empty() {
+                    let started = s.sync.start_fetch_messages(sess, rid)
+                    if was_unread && lms > 0 && !cmid.is_empty() {
+                        let _ = s.sync.start_mark_read(sess, teams.MarkReadRequest {
+                            chat_id: rid
+                            arrival_ms: lms
+                            client_msg_id: cmid
+                        })
+                    }
+                    if started {
+                        return schedule_sync(move cmds, 150u64)
+                    }
+                }
+            }
+        }
+    }
+    move cmds
+}
+
+fn apply_channel_posts(mut s: State) {
+    let .Some(id) = s.fetching_channel else { return }
+    let .Some(ix) = room_index(s, id) else { return }
+    s.rooms[ix].messages = s.chan_sync.posts.clone()
+    s.rooms[ix].messages_loaded = true
+}
+
+fn clear_session_state(mut s: State) needs { auth.MacNative } {
+    let clean = empty_state()
+    clean.dark_mode = s.dark_mode
+    clean.sidebar_visible = s.sidebar_visible
+    clean.auth_ctrl.status_detail = s.auth_ctrl.status_detail.clone()
+    s = move clean
+    sync_dock_badge(s)
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth.MacNative, std.sys.Env, std.sys.Fs } {
     s.now_ms = auth.MacNative.now_unix_ms()
     match msg {
         .ToggleSidebar => {
@@ -2567,12 +986,6 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             s.dark_mode = !s.dark_mode
             if !save_dark_mode(s.dark_mode) {
                 s.status_banner = "Could not save theme"
-            }
-        }
-        .ToggleFilterBar => {
-            s.filter_bar_open = !s.filter_bar_open
-            if !s.filter_bar_open {
-                s.search.set("")
             }
         }
         .ToggleSection(sec) => {
@@ -2587,60 +1000,18 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         .ShowConversation => {
             close_all_panels(mut s)
         }
-        .SelectRoom(ix) => {
-            if ix < s.rooms.len() {
-                if s.selected_room < s.rooms.len() {
-                    s.rooms[s.selected_room].draft = s.composer.value.clone()
-                }
-                s.selected_room = ix
-                s.composer.set(s.rooms[ix].draft.clone())
-                s.editing_msg_id = .None
-                let was_unread = s.rooms[ix].unread > 0
-                s.rooms[ix].unread = 0
-                sync_dock_badge(s)
-                persist_cache(s)
-                s.open_thread_msg_id = .None
-                s.thread_reply_target_id = .None
-                s.expanded_actions_msg_id = .None
-                if s.auth_ctrl.tier == .Live {
-                    let rid = s.rooms[ix].remote_id.clone()
-                    let tid = s.rooms[ix].team_id.clone()
-                    let cid = s.rooms[ix].channel_id.clone()
-                    let tname = s.rooms[ix].topic.clone()
-                    let rtitle = s.rooms[ix].title.clone()
-                    let lms = s.rooms[ix].last_arrival_ms
-                    let cmid = s.rooms[ix].last_client_msg_id.clone()
-                    if s.auth_ctrl.session is .Some(sess) {
-                        if !tid.is_empty() && !cid.is_empty() {
-                            let entry = channels.ChannelEntry { team_id: tid, team_name: tname, id: cid, name: rtitle }
-                            if s.chan_sync.start_fetch_posts(sess, entry) {
-                                return schedule_channel(move cmds, 150u64)
-                            }
-                        } else if !rid.is_empty() {
-                            let started = s.sync.start_fetch_messages(sess, rid)
-                            if was_unread && lms > 0 && !cmid.is_empty() {
-                                let _ = s.sync.start_mark_read(sess, teams.MarkReadRequest {
-                                    chat_id: rid
-                                    arrival_ms: lms
-                                    client_msg_id: cmid
-                                })
-                            }
-                            if started {
-                                return schedule_sync(move cmds, 150u64)
-                            }
-                        }
-                    }
-                }
-            }
+        .SelectRoom(id) => {
+            let .Some(ix) = room_index(s, id) else { return move cmds }
+            return select_room(mut s, ix, move cmds)
         }
         .SetFilter(tab) => {
             s.filter_tab = tab
         }
         .SearchChange(ch) => {
-            let _ = s.search.apply_change(ch)
+            s.search.set(ch)
         }
         .ComposerChange(ch) => {
-            let _ = s.composer.apply_change(ch)
+            s.composer.set(ch)
             if !s.composer_preview_url.is_empty() && !s.composer.value.contains(s.composer_preview_url) {
                 s.composer_preview = .None
                 s.composer_preview_url = ""
@@ -2651,13 +1022,13 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             }
         }
         .ThreadComposerChange(ch) => {
-            let _ = s.thread_composer.apply_change(ch)
+            s.thread_composer.set(ch)
         }
         .EditFieldChange(ch) => {
-            let _ = s.edit_field.apply_change(ch)
+            s.edit_field.set(ch)
         }
         .ServerSearchChange(ch) => {
-            let _ = s.server_search.apply_change(ch)
+            s.server_search.set(ch)
         }
         .ToggleSearchPanel => {
             let open_next = !s.search_panel_open
@@ -2693,9 +1064,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         .JumpToHit(chat_ref) => {
             for i in 0..s.rooms.len() {
                 if s.rooms[i].remote_id == chat_ref || s.rooms[i].title == chat_ref {
-                    s.selected_room = i
-                    s.search_panel_open = false
-                    break
+                    return select_room(mut s, i, move cmds)
                 }
             }
         }
@@ -2902,18 +1271,13 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             }
         }
         .OpenThread(mid) => {
+            if s.open_thread_msg_id != .Some(mid) { s.thread_composer.set("") }
             s.open_thread_msg_id = .Some(mid)
             s.thread_reply_target_id = .None
         }
         .CloseThread => {
             s.open_thread_msg_id = .None
             s.thread_reply_target_id = .None
-        }
-        .ToggleMsgActions(mid) => {
-            s.expanded_actions_msg_id = match s.expanded_actions_msg_id {
-                .Some(cur) => if cur == mid { .None } else { .Some(mid) }
-                .None => .Some(mid)
-            }
         }
         .SetThreadReplyTarget(opt) => {
             s.thread_reply_target_id = opt
@@ -3236,7 +1600,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             }
         }
         .StatusNoteChange(ch) => {
-            let _ = s.status_note_field.apply_change(ch)
+            s.status_note_field.set(ch)
         }
         .SaveOwnStatusNote => {
             let note = s.status_note_field.value.trim()
@@ -3295,15 +1659,18 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             }
         }
         .RealtimeTick => {
+            s.needs_render = false
             let now_ms = auth.MacNative.now_unix_ms()
             for r in mut s.rooms {
                 if !r.typing_who.is_empty() && r.typing_until_ms > 0 && now_ms >= r.typing_until_ms {
+                    s.needs_render = true
                     r.typing_who = ""
                     r.typing_until_ms = 0
                 }
             }
             if s.auth_ctrl.tier != .Live {
                 s.rt.stop()
+                s.needs_render = true
                 s.rt_connected = false
                 s.live_rt_started = false
                 return move cmds
@@ -3315,6 +1682,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             }
             for _step in 0..8u64 {
                 let .Some(ev) = s.rt.poll() else { break }
+                s.needs_render = true
                 match ev {
                     realtime.RealtimeEvent.Connected => {
                         s.rt_connected = true
@@ -3413,20 +1781,6 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             }
             return schedule_realtime(move cmds, 100u64)
         }
-        .ToggleEmojiBar => {
-            s.emoji_bar_open = !s.emoji_bar_open
-            if s.emoji_bar_open {
-                ensure_recent_loaded(mut s)
-                if s.auth_ctrl.tier == .Live && !s.custom_emojis_loaded {
-                    if s.auth_ctrl.session is .Some(sess) {
-                        if s.custom_emoji_sync.start_catalog(sess) {
-                            s.custom_emojis_loaded = true
-                            return schedule_custom_emoji(move cmds, 150u64)
-                        }
-                    }
-                }
-            }
-        }
         .InsertShortcode(glyph) => {
             let next_val = if emoji.extract_shortcode_query(s.composer.value).is_some() {
                 emoji.replace_trailing_trigger(s.composer.value, 58u8, "${glyph} ")
@@ -3438,19 +1792,12 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 s.rooms[s.selected_room].draft = next_val
             }
             record_recent_emoji(mut s, glyph)
-            s.emoji_bar_open = false
         }
         .InsertMention(name) => {
             let next_val = emoji.replace_trailing_trigger(s.composer.value, 64u8, "@${name} ")
             s.composer.set(next_val.clone())
             if s.selected_room < s.rooms.len() {
                 s.rooms[s.selected_room].draft = next_val
-            }
-        }
-        .ToggleMoreReactions(mid) => {
-            s.expanded_reactions_msg_id = match s.expanded_reactions_msg_id {
-                .Some(cur) => if cur == mid { .None } else { .Some(mid) }
-                .None => .Some(mid)
             }
         }
         .CopyMsgLink(msg_id) => {
@@ -3480,9 +1827,8 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 .Some(links.TeamsLink.Chat { chat_id }) => {
                     for i in 0..s.rooms.len() {
                         if s.rooms[i].remote_id == chat_id || s.rooms[i].title == chat_id {
-                            s.selected_room = i
                             s.status_banner = "Opened chat link"
-                            return move cmds
+                            return select_room(mut s, i, move cmds)
                         }
                     }
                     let _ = open_external_url(url)
@@ -3490,9 +1836,8 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 .Some(links.TeamsLink.Message { chat_id, msg_id: _ }) => {
                     for i in 0..s.rooms.len() {
                         if s.rooms[i].remote_id == chat_id || s.rooms[i].title == chat_id {
-                            s.selected_room = i
                             s.status_banner = "Opened message link"
-                            return move cmds
+                            return select_room(mut s, i, move cmds)
                         }
                     }
                     let _ = open_external_url(url)
@@ -3500,9 +1845,8 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 .Some(links.TeamsLink.Channel { team_id: _, channel_id }) => {
                     for i in 0..s.rooms.len() {
                         if s.rooms[i].channel_id == channel_id {
-                            s.selected_room = i
                             s.status_banner = "Opened channel link"
-                            return move cmds
+                            return select_room(mut s, i, move cmds)
                         }
                     }
                     let _ = open_external_url(url)
@@ -3544,9 +1888,10 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             s.forward_note.set("")
         }
         .ForwardNoteChange(ch) => {
-            let _ = s.forward_note.apply_change(ch)
+            s.forward_note.set(ch)
         }
-        .ConfirmForward(target_ix) => {
+        .ConfirmForward(target_id) => {
+            let .Some(target_ix) = room_index(s, target_id) else { return move cmds }
             let .Some(mid) = s.forward_msg_id else { return move cmds }
             let note = s.forward_note.value.trim()
             s.forward_msg_id = .None
@@ -3591,7 +1936,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             }
         }
         .ScheduleDraftFieldChange(ch) => {
-            let _ = s.schedule_field.apply_change(ch)
+            s.schedule_field.set(ch)
         }
         .CreateScheduledDraft(offset_ms) => {
             let text = s.schedule_field.value.trim()
@@ -3645,7 +1990,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             }
         }
         .RenameFieldChange(ch) => {
-            let _ = s.rename_field.apply_change(ch)
+            s.rename_field.set(ch)
         }
         .ConfirmRenameGroup => {
             let topic = s.rename_field.value.trim()
@@ -3700,8 +2045,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                             if i != del_ix { kept.push(s.rooms[i].clone()) }
                         }
                         s.rooms = move kept
-                        s.selected_room = 0
-                        s.open_thread_msg_id = .None
+                        restore_room(mut s, 0)
                         sync_dock_badge(s)
                         persist_cache(s)
                     }
@@ -3742,21 +2086,12 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 return schedule_drafts(move cmds, 150u64)
             }
         }
-        .JumpRoomSlot(slot) => {
-            if slot < s.rooms.len() {
-                s.selected_room = slot
-                s.composer.set(s.rooms[slot].draft.clone())
-                s.open_thread_msg_id = .None
-            }
-        }
+        .JumpRoomSlot(slot) => return select_room(mut s, slot, move cmds)
         .StepRoom(delta) => {
             if !s.rooms.is_empty() {
                 let len_i = s.rooms.len().to_i64()
                 let next_i = (s.selected_room.to_i64() + delta + len_i) % len_i
-                let next_ix = next_i.to_u64()
-                s.selected_room = next_ix
-                s.composer.set(s.rooms[next_ix].draft.clone())
-                s.open_thread_msg_id = .None
+                return select_room(mut s, next_i.to_u64(), move cmds)
             }
         }
         .PickImage => {
@@ -4009,7 +2344,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             }
         }
         .InviteEmailChange(ch) => {
-            let _ = s.invite_email_field.apply_change(ch)
+            s.invite_email_field.set(ch)
         }
         .InviteGuest => {
             let email = s.invite_email_field.value.trim()
@@ -4037,7 +2372,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             }
         }
         .MeetingSubjectChange(ch) => {
-            let _ = s.meeting_subject_field.apply_change(ch)
+            s.meeting_subject_field.set(ch)
         }
         .CreateMeeting => {
             let raw = s.meeting_subject_field.value.trim()
@@ -4069,7 +2404,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             }
         }
         .TabAppChange(ch) => {
-            let _ = s.tab_app_field.apply_change(ch)
+            s.tab_app_field.set(ch)
         }
         .AddChatTab => {
             let app_id = s.tab_app_field.value.trim()
@@ -4261,7 +2596,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             s.gif_panel_open = open_next
         }
         .GifQueryChange(ch) => {
-            let _ = s.gif_query_field.apply_change(ch)
+            s.gif_query_field.set(ch)
         }
         .RunGifSearch => {
             let q = s.gif_query_field.value.trim()
@@ -4373,7 +2708,6 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 s.rooms[s.selected_room].draft = next_val
             }
             record_recent_emoji(mut s, name)
-            s.emoji_bar_open = false
         }
         .ReactCustom(msg_id, ce_idx) => {
             if ce_idx >= s.custom_emojis.len() || s.selected_room >= s.rooms.len() { return move cmds }
@@ -4389,7 +2723,6 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 }
             }
             record_recent_emoji(mut s, key)
-            s.expanded_reactions_msg_id = .None
             if s.auth_ctrl.tier == .Live && !remote_msg_id.is_empty() && s.rooms[s.selected_room].team_id.is_empty() {
                 if s.auth_ctrl.session is .Some(sess) {
                     if s.custom_emoji_sync.start_reaction(sess, s.rooms[s.selected_room].remote_id.clone(), remote_msg_id, ce, added) {
@@ -4587,12 +2920,6 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             if s.editing_msg_id.is_some() {
                 s.editing_msg_id = .None
                 s.edit_field.set("")
-            } else if s.expanded_actions_msg_id.is_some() {
-                s.expanded_actions_msg_id = .None
-            } else if s.expanded_reactions_msg_id.is_some() {
-                s.expanded_reactions_msg_id = .None
-            } else if s.emoji_bar_open {
-                s.emoji_bar_open = false
             } else if has_open_panel(s) {
                 close_all_panels(mut s)
             } else if s.thread_reply_target_id.is_some() {
@@ -4614,51 +2941,8 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         }
         .SignOut => {
             s.rt.stop()
-            s.rt_connected = false
-            s.live_rt_started = false
-            s.presence_last_fetch_secs = 0
-            close_all_panels(mut s)
-            s.expanded_actions_msg_id = .None
-            s.thread_reply_target_id = .None
-            s.composer_preview = .None
-            s.composer_preview_url = ""
-            s.pending_preview_msg_room = .None
-            s.pending_preview_msg_id = .None
-            s.gif_results = Vec.with_capacity<gif.Gif>(0)
-            s.gif_policy_label = ""
-            s.custom_emojis = Vec.with_capacity<custom_emoji.CustomEmoji>(0)
-            s.custom_emojis_loaded = false
-            s.preview_file_name = ""
-            s.preview_file_url = ""
-            s.preview_file_mime = ""
-            s.preview_file_text = ""
-            s.preview_file_bytes = 0u64
-            s.preview_file_error = ""
-            s.pending_upload_room = .None
-            s.pending_upload_name = ""
-            s.cache_hydrated = false
             s.auth_ctrl.sign_out()
-            s.live_chats_requested = false
-            s.live_channels_requested = false
-            s.rooms = Vec.with_capacity<teams.Room>(0)
-            s.saved_entries.clear()
-            s.scheduled_drafts.clear()
-            s.contacts_list.clear()
-            s.selected_profile = .None
-            s.calendar_events.clear()
-            s.chat_tabs.clear()
-            s.search_hits.clear()
-            s.people_hits.clear()
-            s.last_meeting = .None
-            s.last_invitation = .None
-            s.work_location = .None
-            s.own_status_note = ""
-            s.selected_room = 0
-            s.open_thread_msg_id = .None
-            s.editing_msg_id = .None
-            s.deleted_undo_room = .None
-            s.deleted_undo_msg_id = .None
-            sync_dock_badge(s)
+            clear_session_state(mut s)
         }
         .RefreshSession => {
             let ms = s.auth_ctrl.trigger_refresh()
@@ -4666,6 +2950,11 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         }
         .AuthTick => {
             let ms = s.auth_ctrl.tick()
+            if s.auth_ctrl.tier == .SignedOut {
+                s.rt.stop()
+                clear_session_state(mut s)
+                return Timers { now: cmds.now }
+            }
             cmds = schedule_tick(move cmds, ms)
             return maybe_start_live_sync(mut s, move cmds)
         }
@@ -4788,22 +3077,25 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                         merge_channel_rooms(mut s, channels.channels_to_rooms(s.loaded_channels.clone()))
                     }
                 } else if prev_op == .Posts {
-                    if s.selected_room < s.rooms.len() && !s.rooms[s.selected_room].channel_id.is_empty() {
-                        s.rooms[s.selected_room].messages = s.chan_sync.posts.clone()
-                        s.rooms[s.selected_room].messages_loaded = true
-                    }
-                } else if prev_op == .CreatePost || prev_op == .CreateReply {
-                    if s.selected_room < s.rooms.len() && !s.rooms[s.selected_room].channel_id.is_empty() {
-                        if s.auth_ctrl.session is .Some(sess) {
-                            let entry = channels.ChannelEntry {
-                                team_id: s.rooms[s.selected_room].team_id.clone()
-                                team_name: s.rooms[s.selected_room].topic.clone()
-                                id: s.rooms[s.selected_room].channel_id.clone()
-                                name: s.rooms[s.selected_room].title.clone()
-                            }
-                            if s.chan_sync.start_fetch_posts(sess, entry) {
-                                return schedule_channel(move cmds, 150u64)
-                            }
+                    apply_channel_posts(mut s)
+                }
+            }
+            if s.selected_room < s.rooms.len() && s.chan_sync.pending == .Idle {
+                let room = s.rooms[s.selected_room]
+                let refresh = prev_op == .CreatePost || prev_op == .CreateReply
+                let changed = prev_op != .Posts || s.fetching_channel != .Some(room.id)
+                if !room.channel_id.is_empty() && (refresh || (changed && !room.messages_loaded)) {
+                    if s.auth_ctrl.session is .Some(sess) {
+                        let entry = channels.ChannelEntry {
+                            team_id: room.team_id.clone()
+                            team_name: room.topic.clone()
+                            id: room.channel_id.clone()
+                            name: room.title.clone()
+                        }
+                        let id = room.id
+                        if s.chan_sync.start_fetch_posts(sess, entry) {
+                            s.fetching_channel = .Some(id)
+                            return schedule_channel(move cmds, 150u64)
                         }
                     }
                 }
@@ -4831,7 +3123,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                     let title = if s.pending_new_chat_name.is_empty() { "New chat" } else { s.pending_new_chat_name.clone() }
                     s.pending_new_chat_name = ""
                     s.rooms.push(teams.Room {
-                        id: s.next_id
+                        id: s.next_room_id
                         remote_id: cid.clone()
                         kind: .Direct
                         title: title.clone()
@@ -4842,9 +3134,9 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                         messages: Vec.with_capacity<teams.Message>(0)
                         messages_loaded: true
                     })
-                    s.next_id += 1
-                    s.selected_room = s.rooms.len() - 1
-                    s.search_panel_open = false
+                    s.next_room_id += 1
+                    let index = s.rooms.len() - 1
+                    return select_room(mut s, index, move cmds)
                 }
             }
         }
@@ -4871,23 +3163,8 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
     move cmds
 }
 
-fn run_window(move state: State, start_live: bool) -> u8 needs { ui.WindowHost, auth.MacNative, std.sys.Env, std.sys.Fs } {
-    let win_theme = if state.dark_mode { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
-    let sh = ui.Window.open(1240.0, 740.0, "OpenTeams", win_theme, ui.SurfaceMode.Standard { min_w_pt: 960.0, min_h_pt: 620.0 })
-    if !sh.is_open() { return 2u8 }
-    defer sh.close()
-    let scene = ui.Scene.new<Msg>(1240.0, 740.0)
-    if start_live {
-        let sink = ui.dispatch_prepare(mut scene)
-        sink.send(.SignIn)
-        ui.dispatch_commit(mut scene, move sink)
-    }
-    sh.run_with(mut scene, mut state, 16u64, draw, on)
-    0u8
-}
-
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, auth.MacNative } {
+    provide { std.sys.Host, Desktop, auth.MacNative } {
         let args = std.os.args()
         if args.len() >= 1 && args[0] == "--verify-live-auth" {
             return auth.run_live_verify()

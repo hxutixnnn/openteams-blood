@@ -41,7 +41,7 @@ priv fn query_param(query: str, name: str) -> Option<str> {
     .None
 }
 
-priv fn normalize_teams_url(input: str) -> Option<str> {
+pub fn normalize_teams_url(input: str) -> Option<str> {
     let s = input.trim()
     if s.is_empty() || s.len() > 2048 { return .None }
     if s.starts_with("msteams://") {

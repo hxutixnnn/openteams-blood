@@ -4,6 +4,7 @@ const SLOT_CHATS: i32 = 0
 const SLOT_MESSAGES: i32 = 1
 const SLOT_MARK_READ: i32 = 2
 
+@derive(std.Json)
 pub struct ReactionEntry {
     pub key: str
     pub count: u64 = 0
@@ -28,6 +29,7 @@ pub struct Reply {
     pub delivery_state: u8 = 0
 }
 
+@derive(std.Json)
 pub struct FileAttachment {
     pub name: str
     pub url: str = ""

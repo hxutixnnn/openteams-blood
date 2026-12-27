@@ -2,6 +2,7 @@ namespace openteams_blood.search
 
 const SLOT_SEARCH: i32 = 7
 
+@derive(std.Json)
 pub struct SearchHit {
     pub chat: str
     pub id: str
@@ -10,6 +11,7 @@ pub struct SearchHit {
     pub preview: str
 }
 
+@derive(std.Json)
 pub struct PersonHit {
     pub id: str
     pub name: str

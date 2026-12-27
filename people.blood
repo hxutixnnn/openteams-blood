@@ -2,6 +2,7 @@ namespace openteams_blood.people
 
 const SLOT_PEOPLE: i32 = 16
 
+@derive(std.Json)
 pub struct Person {
     pub id: str
     pub display_name: str
