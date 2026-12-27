@@ -544,6 +544,8 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     [self layoutDetail];
 }
 - (void)windowDidResize:(NSNotification *)notification { [self arrange]; }
+- (void)windowDidEnterFullScreen:(NSNotification *)notification { [self arrange]; }
+- (void)windowDidExitFullScreen:(NSNotification *)notification { [self arrange]; }
 - (NSApplicationPresentationOptions)window:(NSWindow *)window willUseFullScreenPresentationOptions:(NSApplicationPresentationOptions)options {
     return options | NSApplicationPresentationAutoHideToolbar;
 }
@@ -570,6 +572,10 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     _inspector.frame = NSMakeRect(width-panel,0,panel,paneHeight);
 }
 - (void)arrange {
+    // The title bar can move between windows without changing any pane's bounds.
+    _sidebar.page.needsLayout = YES;
+    _conversation.needsLayout = YES;
+    _inspector.needsLayout = YES;
     BOOL left = OTInSidebar(_model[@"panel"]);
     BOOL listOnly = self.compact && _welcome.hidden && (left || (_showList && _inspector.hidden));
     BOOL rail = _welcome.hidden && !self.compact && (left || ([_model[@"sidebar_visible"] boolValue] &&

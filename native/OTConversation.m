@@ -1448,7 +1448,9 @@ static NSString *messageStatus(NSDictionary *msg) {
     [super layout];
     CGFloat width = NSWidth(self.bounds), height = NSHeight(self.bounds);
     if (!_model || width < 200 || height < 280) return;
-    if (!_refresh && NSEqualRects(_chrome.frame,self.bounds)) return;
+    NSRect back = _sidebarHidden ? OTBackButtonFrame(self) : NSZeroRect;
+    if (!_refresh && NSEqualRects(_chrome.frame,self.bounds) &&
+        (!_sidebarHidden || NSEqualRects(_back.frame,back))) return;
     _refresh = NO;
     _chrome.frame = self.bounds;
 
@@ -1464,7 +1466,7 @@ static NSString *messageStatus(NSDictionary *msg) {
     _back.hidden = !_sidebarHidden;
     if (_sidebarHidden) {
         OTStyleCircle(_back,[self useGlass]);
-        _back.frame = OTBackButtonFrame(self);
+        _back.frame = back;
         _back.accessibilityLabel = _back.toolTip = threadOnly ? @"Close thread" : @"Show chats";
         _back.cell.representedObject = action(threadOnly ? @"CloseThread" : @"ToggleSidebar",nil,nil);
         leading = NSMaxX(_back.frame)+8;
