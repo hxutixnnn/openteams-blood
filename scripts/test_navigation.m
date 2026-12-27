@@ -158,11 +158,20 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
         [app arrange];
         [app.split layoutSubtreeIfNeeded];
         assert((app.rail.superview!=nil)==(width.doubleValue>=threshold));
-        assert(NSWidth(app.conversation.frame)>=600);
-        assert(!NSIntersectsRect(app.panel.frame,app.conversation.frame));
+        NSRect chat = [app.conversation convertRect:app.conversation.bounds toView:app.split];
+        NSRect panel = [app.inspector convertRect:app.inspector.bounds toView:app.split];
+        CGFloat left = app.rail.superview ? NSMaxX(app.rail.frame)+app.split.dividerThickness : OTPaneInset;
+        assert(NSMinX(chat)==left && NSMinX(panel)-NSMaxX(chat)==OTPaneInset);
+        assert(NSWidth(chat)>=OTMinimumConversation-(app.rail.superview ? 0 : OTPaneInset));
+        assert(NSMinY(chat)==OTPaneInset && NSMaxY(chat)==NSHeight(app.split.bounds)-OTPaneInset);
+        assert(NSMinY(panel)==NSMinY(chat) && NSMaxY(panel)==NSMaxY(chat));
         if (app.rail.superview) assert(NSWidth(app.sidebar.frame)>=250);
     }
     state[@"panel"] = @"";
+    state[@"sidebar_visible"] = @NO;
+    present(app,state);
+    assert(NSEqualRects(app.conversation.frame,NSInsetRect(app.detail.bounds,OTPaneInset,OTPaneInset)));
+    state[@"sidebar_visible"] = @YES;
     state[@"search"] = @"missing";
     present(app,state);
     assert(app.rail.superview && app.panel.hidden);

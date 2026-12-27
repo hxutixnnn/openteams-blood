@@ -1,5 +1,21 @@
 #import <AppKit/AppKit.h>
 
+static const CGFloat OTPaneInset = 10;
+static const CGFloat OTPaneRadius = 28;
+
+static inline void OTDrawPane(NSRect frame) {
+    if (NSIsEmptyRect(frame)) return;
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(frame,.5,.5)
+                                                       xRadius:OTPaneRadius-.5 yRadius:OTPaneRadius-.5];
+    [NSColor.textBackgroundColor setFill];
+    [path fill];
+    BOOL contrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
+    NSColor *edge = contrast ? NSColor.labelColor : NSColor.separatorColor;
+    path.lineWidth = contrast ? 1 : .5;
+    [edge setStroke];
+    [path stroke];
+}
+
 static inline BOOL OTUseGlass(void) {
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
     if (@available(macOS 26.0, *)) {

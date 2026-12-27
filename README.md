@@ -14,7 +14,9 @@ scripts/build_app_bundle.sh --skip-build --sign-identity -
 
 On macOS 26 or later, builds made with the macOS 26 SDK or later use Liquid Glass for sign-in, the sidebar, all 11 inspectors, conversation actions and editors. AppKit groups the toolbar buttons. Message bubbles stay solid. Reduce Transparency and Increase Contrast switch the custom surfaces to solid backgrounds without restarting the app. Older systems and SDKs use the solid layout.
 
-If an inspector would leave less than 600 points for the conversation, the window temporarily hides the sidebar. Close the inspector to restore it. Narrow conversations put extra actions in the More menu.
+The chat and thread sit in separate solid panes. Each composer follows the curve of its pane. Below 680 points of available conversation width, an open thread takes the chat’s place. Close the thread to return to the chat.
+
+If an inspector would leave less than 600 points for the conversation alongside the sidebar, the window temporarily hides the sidebar. Close the inspector to restore it. Narrow conversations put extra actions in the More menu.
 
 A normal launch attempts to resume your saved session. Use `--signed-out` to skip automatic login. Use `--headless-render /tmp/openteams.png --theme light` to capture the signed-out content without opening a visible window. Both modes leave the saved session in place.
 

@@ -123,6 +123,20 @@ int main(void) {
         thread[@"open_thread_msg_id"] = @400;
         render(view,[thread copy]);
         assert(find(view,NSTextField.class,@"Thread response"));
+        NSScrollView *replies = [find(view,NSTextField.class,@"Thread response") enclosingScrollView];
+        NSRect chat = table.enclosingScrollView.frame;
+        assert(NSMinX(replies.frame)-NSMaxX(chat)==OTPaneInset);
+        assert(NSMaxX(replies.frame)==NSWidth(view.bounds));
+        assert(NSMinY(replies.frame)==NSMinY(chat));
+        for (NSString *title in @[@"Send message", @"Send reply"]) {
+            NSButton *sendButton = find(view,NSButton.class,title);
+            NSView *surface = glassGroup(sendButton) ?: sendButton.superview;
+            NSRect frame = [surface convertRect:surface.bounds toView:view];
+            NSRect pane = [title isEqual:@"Send reply"] ? replies.frame : chat;
+            assert(NSMinX(frame)-NSMinX(pane)==OTPaneInset && NSMaxX(pane)-NSMaxX(frame)==OTPaneInset);
+            assert(NSHeight(view.bounds)-NSMaxY(frame)==OTPaneInset);
+            assert([[surface valueForKey:glassGroup(sendButton) ? @"cornerRadius" : @"radius"] doubleValue]+OTPaneInset==OTPaneRadius);
+        }
         assert(find(table,NSButton.class,@"Draft.pdf"));
         NSButton *quote = find(view,NSButton.class,@"Quote reply");
         [quote performClick:nil];
@@ -131,12 +145,23 @@ int main(void) {
         [view layoutSubtreeIfNeeded];
         assert(find(view,NSTextField.class,@"Thread response"));
         assert(!find(view,NSButton.class,@"Draft.pdf"));
+        assert(NSWidth(replies.frame)==NSWidth(view.bounds));
+        assert(!find(view,NSButton.class,@"Send message"));
         thread[@"thread_composer"] = @"Reply draft";
         render(view,[thread copy]);
         NSButton *sendReply = find(view,NSButton.class,@"Send reply");
         assert(sendReply.enabled && (glassGroup(sendReply)!=nil)==[view useGlass]);
         [sendReply performClick:nil];
         assert([action isEqual:@"SendThreadReply"]);
+        thread[@"messages"] = @[message(400,@"New thread")];
+        render(view,[thread copy]);
+        assert(find(view,NSTextField.class,@"No replies yet"));
+        [find(view,NSButton.class,@"Close thread") performClick:nil];
+        assert([action isEqual:@"CloseThread"]);
+        thread[@"open_thread_msg_id"] = @0;
+        render(view,[thread copy]);
+        assert(find(view,NSButton.class,@"Send message") && !find(view,NSButton.class,@"Send reply"));
+        assert(NSWidth(table.enclosingScrollView.frame)==NSWidth(view.bounds));
         NSMutableDictionary *draft = [model(7,@[message(700,@"Original")]) mutableCopy];
         draft[@"composer"] = @"First line\nSecond line";
         render(view,[draft copy]);

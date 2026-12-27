@@ -1,8 +1,6 @@
 #import "OTUI.h"
 #include <time.h>
 
-static const CGFloat OTPaneInset = 10;
-static const CGFloat OTPaneRadius = 22;
 static const CGFloat OTMinimumSidebar = 250 + 2 * OTPaneInset;
 static const CGFloat OTInspectorWidth = 340 + 2 * OTPaneInset;
 static const CGFloat OTMinimumConversation = 600;
@@ -10,7 +8,7 @@ static const CGFloat OTMinimumConversation = 600;
 @interface OTSplitView : NSSplitView
 @end
 @implementation OTSplitView
-- (NSColor *)dividerColor { return NSColor.clearColor; }
+- (NSColor *)dividerColor { return NSColor.underPageBackgroundColor; }
 @end
 
 // Keep the field editor and scrolling content attached when the material changes.
@@ -58,16 +56,9 @@ static const CGFloat OTMinimumConversation = 600;
     self.needsDisplay = YES;
 }
 - (void)drawRect:(NSRect)rect {
-    [NSColor.textBackgroundColor setFill];
+    [NSColor.underPageBackgroundColor setFill];
     NSRectFill(self.bounds);
-    if (_glass) return;
-    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,OTPaneInset,OTPaneInset)
-                                                       xRadius:OTPaneRadius yRadius:OTPaneRadius];
-    [NSColor.windowBackgroundColor setFill];
-    [path fill];
-    NSColor *border = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast ? NSColor.labelColor : NSColor.separatorColor;
-    [border setStroke];
-    [path stroke];
+    if (!_glass) OTDrawPane(_content.frame);
 }
 @end
 
@@ -123,7 +114,7 @@ static const CGFloat OTMinimumConversation = 600;
 
 @implementation OTDetail
 - (void)drawRect:(NSRect)rect {
-    [NSColor.windowBackgroundColor setFill];
+    [NSColor.underPageBackgroundColor setFill];
     NSRectFill(self.bounds);
 }
 @end
@@ -379,7 +370,9 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     CGFloat inset = _banner.hidden ? 0 : 26;
     CGFloat panel = _panel.hidden ? 0 : OTInspectorWidth;
     _banner.frame = NSMakeRect(12,height-inset,MAX(1,width-24),inset);
-    _conversation.frame = NSMakeRect(0,0,MAX(1,width-panel),MAX(1,height-inset));
+    CGFloat left = _rail.superview ? 0 : OTPaneInset;
+    CGFloat right = _panel.hidden ? OTPaneInset : panel;
+    _conversation.frame = NSMakeRect(left,OTPaneInset,MAX(1,width-left-right),MAX(1,height-inset-2*OTPaneInset));
     _panel.frame = NSMakeRect(width-panel,0,OTInspectorWidth,MAX(1,height-inset));
 }
 - (void)arrange {

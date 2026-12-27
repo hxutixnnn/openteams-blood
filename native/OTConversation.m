@@ -153,6 +153,7 @@ static NSDictionary *findBy(NSArray *items, NSString *key, id value) {
 }
 
 static NSString *replyCount(NSArray *replies) {
+    if (!replies.count) return @"No replies yet";
     return replies.count == 1 ? @"1 reply" : [NSString stringWithFormat:@"%lu replies", (unsigned long)replies.count];
 }
 
@@ -203,6 +204,22 @@ static NSString *replyCount(NSArray *replies) {
     return self;
 }
 @end
+
+typedef struct {
+    NSRect chat, thread;
+} OTConversationFrames;
+
+static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
+    if (!threadOpen) return (OTConversationFrames){bounds, NSZeroRect};
+    CGFloat width = NSWidth(bounds) - OTPaneInset;
+    CGFloat minimumChat = 390, minimumThread = 280;
+    if (width < minimumChat + minimumThread) return (OTConversationFrames){NSZeroRect, bounds};
+    CGFloat thread = MIN(395,MAX(minimumThread,floor(width*.37)));
+    return (OTConversationFrames){
+        NSMakeRect(0,0,width-thread,NSHeight(bounds)),
+        NSMakeRect(NSWidth(bounds)-thread,0,thread,NSHeight(bounds))
+    };
+}
 
 @interface OTConversation () <NSTextViewDelegate, NSTableViewDelegate, NSTableViewDataSource, NSMenuDelegate>
 @end
@@ -262,12 +279,14 @@ static NSString *replyCount(NSArray *replies) {
 
 - (void)displayOptionsChanged:(NSNotification *)note {
     _refresh = YES;
+    self.needsDisplay = YES;
     self.needsLayout = YES;
 }
 
 - (void)drawRect:(NSRect)dirty {
-    [NSColor.textBackgroundColor setFill];
-    NSRectFill(self.bounds);
+    OTConversationFrames frames = conversationFrames(self.bounds, _parent != nil);
+    OTDrawPane(frames.chat);
+    OTDrawPane(frames.thread);
 }
 
 - (void)sync:(OTChatInput *)input text:(NSString *)text reset:(BOOL)reset {
@@ -286,10 +305,12 @@ static NSString *replyCount(NSArray *replies) {
     BOOL roomChanged = ![_model[@"room_id"] isEqual:model[@"room_id"]];
     BOOL editChanged = roomChanged || ![_model[@"editing_msg_id"] isEqual:model[@"editing_msg_id"]];
     BOOL threadChanged = roomChanged || ![_model[@"open_thread_msg_id"] isEqual:model[@"open_thread_msg_id"]];
+    BOOL hadThread = _parent != nil;
     _model = model;
     _room = findBy(model[@"rooms"], @"index", model[@"selected_room"]);
     _parent = [model[@"open_thread_msg_id"] unsignedLongLongValue] ?
         findBy(model[@"messages"], @"id", model[@"open_thread_msg_id"]) : nil;
+    if (hadThread != (_parent != nil)) self.needsDisplay = YES;
     if (!_room && ((OTTimeline *)_mainScroll.documentView).contentKey)
         _mainScroll.documentView = [self newTimeline];
     if (!_parent && ((OTTimeline *)_threadScroll.documentView).contentKey)
@@ -535,7 +556,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     BOOL target = thread && !parent && [mid isEqual:_model[@"thread_reply_target_id"]];
     BOOL selected = target || (!thread && ([mid isEqual:_parent[@"id"]] || [mid isEqual:_model[@"editing_msg_id"]]));
     BOOL bubble = !thread && !channel;
-    CGFloat margin = roomWidth < 430 ? 10 : 20;
+    CGFloat margin = roomWidth < 430 ? OTPaneInset : 16;
     BOOL face = !thread && (!mine || channel) && roomWidth >= 400;
     CGFloat width = roomWidth-margin*2-(face?42:0);
     if (bubble) {
@@ -775,7 +796,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     ];
     BOOL expanded = width >= 480;
     CGFloat groupWidth = 38 + (expanded ? 34 * actions.count : 0);
-    CGFloat x = width-14-groupWidth;
+    CGFloat x = width-OTPaneInset-groupWidth;
     OTChatSurface *group = [self controlGroup:NSMakeRect(x,10,groupWidth,38) radius:19 interactive:YES];
     NSMenu *menu = [NSMenu new];
     [self item:menu title:channel ? @"Show posts" : @"Show chat" icon:@"bubble.left" event:action(@"ShowConversation",nil,nil)];
@@ -806,7 +827,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     if (!details.count) [details addObject:channel ? @"Posts" : @"Chat"];
     label(_chrome,[details componentsJoinedByString:@"  ·  "],NSMakeRect(60,31,x-66,18),12,NSFontWeightRegular,NSColor.secondaryLabelColor);
     CGFloat y = 57;
-    line(_chrome,0,y,width,1);
+    line(_chrome,16,y,width-32,1);
     for (NSDictionary *msg in _model[@"messages"]) {
         if ([msg[@"pinned"] boolValue] && ![msg[@"deleted"] boolValue]) {
             OTChatSurface *pinnedGroup = [self controlGroup:NSMakeRect(14,y+6,width-28,32) radius:16 interactive:YES];
@@ -896,7 +917,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
 }
 
 - (CGFloat)compose:(OTChatInput *)input x:(CGFloat)x width:(CGFloat)width {
-    CGFloat pad = width >= 450 ? 18 : 10;
+    CGFloat pad = OTPaneInset;
     CGFloat w = width-2*pad;
     BOOL main = input == _composer;
     BOOL editing = input == _edit;
@@ -910,7 +931,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     CGFloat h = MIN(92,MAX(26,ceil(NSHeight([manager usedRectForTextContainer:input.textContainer]))+8));
     CGFloat trayHeight = h+(main ? 52 : 20);
     CGFloat y = NSHeight(self.bounds)-trayHeight-pad;
-    OTChatSurface *tray = [self controlGroup:NSMakeRect(x+pad,y,w,trayHeight) radius:22 interactive:NO];
+    OTChatSurface *tray = [self controlGroup:NSMakeRect(x+pad,y,w,trayHeight) radius:OTPaneRadius-pad interactive:NO];
     if (self.window.firstResponder == input) tray.stroke = NSColor.controlAccentColor;
     scroll.frame = NSMakeRect(x+pad+11,y+10,textWidth,h);
     CGFloat bottom = trayHeight-38;
@@ -959,7 +980,8 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     _refresh = NO;
     _chrome.frame = self.bounds;
 
-    BOOL threadOnly = _parent && width < 600;
+    OTConversationFrames frames = conversationFrames(self.bounds, _parent != nil);
+    BOOL threadOnly = NSIsEmptyRect(frames.chat);
     BOOL editing = [_model[@"editing_msg_id"] unsignedLongLongValue] > 0;
     _mainScroll.hidden = !_room || threadOnly;
     _threadScroll.hidden = !_room || !_parent;
@@ -981,22 +1003,21 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
         [_chrome finish];
         return;
     }
-    CGFloat threadWidth = threadOnly ? width : _parent ? MIN(395,MAX(280,floor(width*.37))) : 0;
-    CGFloat mainWidth = width-threadWidth;
     if (!threadOnly) {
+        CGFloat mainWidth = NSWidth(frames.chat);
         CGFloat top = [self header:mainWidth];
         CGFloat bottom = [self compose:editing ? _edit : _composer x:0 width:mainWidth];
         [self timeline:_mainScroll frame:NSMakeRect(0,top,mainWidth,MAX(1,bottom-top)) thread:NO];
     }
     if (_parent) {
-        line(_chrome,mainWidth,0,1,height);
-        label(_chrome,@"Thread",NSMakeRect(mainWidth+16,9,threadWidth-76,21),16,NSFontWeightSemibold,NSColor.labelColor);
-        label(_chrome,_model[@"room_title"],NSMakeRect(mainWidth+16,31,threadWidth-76,18),12,NSFontWeightRegular,NSColor.secondaryLabelColor);
-        OTChatSurface *close = [self controlGroup:NSMakeRect(width-52,10,38,38) radius:19 interactive:YES];
+        CGFloat x = NSMinX(frames.thread), threadWidth = NSWidth(frames.thread);
+        label(_chrome,@"Thread",NSMakeRect(x+16,9,threadWidth-76,21),16,NSFontWeightSemibold,NSColor.labelColor);
+        label(_chrome,_model[@"room_title"],NSMakeRect(x+16,31,threadWidth-76,18),12,NSFontWeightRegular,NSColor.secondaryLabelColor);
+        OTChatSurface *close = [self controlGroup:NSMakeRect(width-OTPaneInset-38,10,38,38) radius:19 interactive:YES];
         [self button:close frame:NSMakeRect(2,2,34,34) title:@"Close thread" icon:@"xmark" event:action(@"CloseThread",nil,nil)];
-        line(_chrome,mainWidth,57,threadWidth,1);
-        CGFloat bottom = [self compose:_reply x:mainWidth width:threadWidth];
-        [self timeline:_threadScroll frame:NSMakeRect(mainWidth+1,58,threadWidth-1,MAX(1,bottom-58)) thread:YES];
+        line(_chrome,x+16,57,threadWidth-32,1);
+        CGFloat bottom = [self compose:_reply x:x width:threadWidth];
+        [self timeline:_threadScroll frame:NSMakeRect(x,58,threadWidth,MAX(1,bottom-58)) thread:YES];
     }
     [_chrome finish];
     if (_focusOnLayout) {
