@@ -593,7 +593,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
         if (!_sidebar.superview) [_split addSubview:_sidebar];
         [_detail removeFromSuperview];
         [_split adjustSubviews];
-        if (!wasList && _shown) OTTransition(_sidebar.currentContent,-28,NO);
+        if (!wasList && _shown) OTTransition(_sidebar.currentContent,0,NO);
         return;
     }
     if (!_detail.superview) [_split addSubview:_detail];
@@ -608,7 +608,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     }
     [self layoutDetail];
     if (wasList && _shown) OTTransition(_conversation.activeScroll,28,NO);
-    else if (rail && !hadSidebar && _shown) OTTransition(_sidebar.currentContent,-16,NO);
+    else if (rail && !hadSidebar && _shown) OTTransition(_sidebar.currentContent,0,NO);
 }
 - (void)apply:(NSDictionary *)model {
     BOOL signedOut = [model[@"signed_out"] boolValue];
@@ -715,10 +715,8 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
             OTTransition(welcome ? _welcome : _conversation.activeScroll,12,NO);
         } else if (![previousPanel isEqual:newPanel]) {
             if (newPanel.length && !left) OTTransition(_inspector.transitionView,returning ? -24 : 24,NO);
-            else if (hadSidebar && _sidebar.superview && (left || OTInSidebar(previousPanel))) {
-                BOOL backward = left ? returning || [newPanel isEqual:@"people"] : ![previousPanel isEqual:@"people"];
-                OTTransition(_sidebar.currentContent,backward ? -16 : 16,NO);
-            }
+            else if (hadSidebar && _sidebar.superview && (left || OTInSidebar(previousPanel)))
+                OTTransition(_sidebar.currentContent,0,NO);
         }
         if (!_banner.hidden && ![model[@"status_banner"] isEqual:previous[@"status_banner"]]) OTTransition(_banner,0,NO);
     }

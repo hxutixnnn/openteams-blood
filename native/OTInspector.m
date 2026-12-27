@@ -151,26 +151,24 @@ static const CGFloat OTInset = 16;
     [self addSubview:edge];
     _heading = [NSTextField labelWithString:@""];
     _heading.font = [NSFont systemFontOfSize:OTTitleSize weight:NSFontWeightSemibold];
-    _heading.frame = NSMakeRect(50,18,240,22);
     _heading.alignment = NSTextAlignmentCenter;
     [self addSubview:_heading];
 
     NSButton *close = _close = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"chevron.left"
                                                      accessibilityDescription:@"Close inspector"]
                                         target:self action:@selector(closePanel:)];
-    close.frame = NSMakeRect(14, 13, 32, 32);
     close.bordered = NO;
     close.contentTintColor = OTAccent();
     close.accessibilityLabel = @"Close inspector";
     close.toolTip = @"Back (Esc)";
     [self addSubview:close];
 
-    NSBox *line = _line = [[NSBox alloc] initWithFrame:NSMakeRect(OTInset, 57, 340 - 2 * OTInset, 1)];
+    NSBox *line = _line = [[NSBox alloc] initWithFrame:NSZeroRect];
     line.boxType = NSBoxSeparator;
     line.autoresizingMask = NSViewWidthSizable;
     [self addSubview:line];
 
-    _scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(8, 58, 332, NSHeight(self.bounds) - 58 - 16)];
+    _scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(8, OTTitlebarHeight, 332, NSHeight(self.bounds) - OTTitlebarHeight - 16)];
     _scroll.automaticallyAdjustsContentInsets = NO;
     _searchHeader = [OTInspectorDocument new];
     [self addSubview:_searchHeader];
@@ -208,7 +206,7 @@ static const CGFloat OTInset = 16;
 - (void)layout {
     [super layout];
     CGFloat width = NSWidth(self.bounds);
-    CGFloat top = _inSidebar || _compact ? OTTitlebarHeight : 58;
+    CGFloat top = OTTitlebarHeight;
     if (_compact && !_inSidebar) OTStyleCircle(_close,OTUseGlass());
     _close.frame = _inSidebar ? NSMakeRect(width-44,(top-32)/2,32,32)
         : _compact ? OTBackButtonFrame(self) : NSMakeRect(14,(top-32)/2,32,32);

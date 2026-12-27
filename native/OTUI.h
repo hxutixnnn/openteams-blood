@@ -56,19 +56,25 @@ static inline void OTApplyMotion(NSView *view, CGFloat distance, BOOL selection,
         return;
     }
     view.wantsLayer = YES;
+    CAMediaTimingFunction *curve = [CAMediaTimingFunction functionWithControlPoints:0.2 :0.8 :0.2 :1];
+    CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    fade.fromValue = @0.88;
+    fade.toValue = @1;
+    fade.duration = 0.13;
+    if (!selection && distance == 0) {
+        fade.timingFunction = curve;
+        [view.layer addAnimation:fade forKey:@"ot.navigation"];
+        return;
+    }
     CABasicAnimation *slide = [CABasicAnimation animationWithKeyPath:@"transform.translation.x"];
     slide.additive = YES;
     slide.fromValue = @(selection ? distance : distance * .4);
     slide.toValue = @0;
     slide.duration = selection ? 0.16 : 0.17;
-    CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
-    fade.fromValue = @0.88;
-    fade.toValue = @1;
-    fade.duration = 0.13;
     CAAnimationGroup *group = [CAAnimationGroup animation];
     group.animations = selection ? @[slide] : @[slide,fade];
     group.duration = slide.duration;
-    group.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.2 :0.8 :0.2 :1];
+    group.timingFunction = curve;
     [view.layer addAnimation:group forKey:@"ot.navigation"];
 }
 

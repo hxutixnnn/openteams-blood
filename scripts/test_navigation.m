@@ -57,6 +57,14 @@ static NSRect buttonRect(NSButton *button) {
     return rect;
 }
 
+static void checkSidebarFade(NSView *view) {
+    CAAnimation *motion = [view.layer animationForKey:@"ot.navigation"];
+    if (OTMotionEnabled()) {
+        assert([motion isKindOfClass:CAPropertyAnimation.class]);
+        assert([((CAPropertyAnimation *)motion).keyPath isEqual:@"opacity"]);
+    } else assert(!motion);
+}
+
 static void checkWindowControls(OTApp *app) {
     NSWindow *window = app.window;
     NSMutableDictionary *state = sample();
@@ -80,7 +88,15 @@ static void checkWindowControls(OTApp *app) {
             assert(fabs(NSMidX(red)-(NSHeight(window.frame)-NSMidY(red))) <= 1);
         }
         assert(NSMinX(neighbor)-NSMaxX(green) >= 10);
-        buttonRect(control(app.split,NSButton.class,@"Find in chat"));
+        for (NSString *label in @[@"Conversation info",@"Find in chat",@"Conversation options"])
+            assert(NSMidY(buttonRect(control(app.split,NSButton.class,label))) == NSMidY(neighbor));
+        if (!compact) {
+            state[@"panel"] = @"info";
+            present(app,state);
+            assert(NSMidY(buttonRect(control(app.inspector,NSButton.class,@"Close inspector"))) == NSMidY(neighbor));
+            state[@"panel"] = @"";
+            present(app,state);
+        }
         if (compact) {
             state[@"status_banner"] = @"Offline";
             present(app,state);
@@ -229,6 +245,7 @@ static void checkTitlebarNavigation(OTApp *app) {
         app.shown = YES;
         [app enqueue:@"ToggleSidebar" number:0 value:nil extra:nil];
         assert(app.sidebar.superview && ![app.sidebar.layer animationForKey:@"ot.navigation"]);
+        checkSidebarFade(app.sidebar.currentContent);
         [app enqueue:@"ToggleSidebar" number:0 value:nil extra:nil];
         assert(app.detail.superview && ![app.detail.layer animationForKey:@"ot.navigation"]);
         state[@"panel"] = @"info";
@@ -372,7 +389,7 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
         assert(tab.isAccessibilitySelected);
         NSView *content = index == 1 ? list.enclosingScrollView.superview : app.sidebar.page;
         assert(![app.sidebar.layer animationForKey:@"ot.navigation"] && ![nav.layer animationForKey:@"ot.navigation"]);
-        assert(([content.layer animationForKey:@"ot.navigation"] != nil) == OTMotionEnabled());
+        checkSidebarFade(content);
     }
     OTApplyMotion(app.conversation,10,NO,NO);
     assert(![app.conversation.layer animationForKey:@"ot.navigation"]);
