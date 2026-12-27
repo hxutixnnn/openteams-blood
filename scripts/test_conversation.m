@@ -1,8 +1,16 @@
 #import "OTUI.h"
 #include <assert.h>
 
-@interface OTConversation (PickerTest)
+@interface OTConversation (ConversationTest)
+- (BOOL)useGlass;
 - (NSMenu *)emojiMenuForMessage:(NSNumber *)mid;
+@end
+
+@interface TestConversation : OTConversation
+@property BOOL forceSolid;
+@end
+@implementation TestConversation
+- (BOOL)useGlass { return !self.forceSolid && [super useGlass]; }
 @end
 
 static id find(NSView *root, Class type, NSString *text) {
@@ -16,6 +24,13 @@ static id find(NSView *root, Class type, NSString *text) {
         id result = find(child,type,text);
         if (result) return result;
     }
+    return nil;
+}
+
+static NSView *glassGroup(NSView *control) {
+    Class glass = NSClassFromString(@"NSGlassEffectView");
+    for (NSView *parent = control.superview; parent; parent = parent.superview)
+        if ([parent isKindOfClass:glass]) return parent;
     return nil;
 }
 
@@ -45,7 +60,7 @@ int main(void) {
             styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
         __block NSString *action;
         __block unsigned long long target;
-        OTConversation *view = [[OTConversation alloc] initWithEmit:^(NSString *name, unsigned long long mid, NSString *value, NSString *extra) {
+        TestConversation *view = [[TestConversation alloc] initWithEmit:^(NSString *name, unsigned long long mid, NSString *value, NSString *extra) {
             action = name;
             target = mid;
         }];
@@ -80,7 +95,7 @@ int main(void) {
         assert([action isEqual:@"OpenThread"] && target==300);
         NSButton *more = find(table,NSButton.class,@"Message actions");
         assert(more.menu.delegate);
-    [more.menu.delegate menuNeedsUpdate:more.menu];
+        [more.menu.delegate menuNeedsUpdate:more.menu];
         NSMenuItem *pin = [more.menu itemWithTitle:@"Pin"];
         assert(pin);
         [NSApp sendAction:pin.action to:pin.target from:pin];
@@ -106,7 +121,7 @@ int main(void) {
         rich[@"replies"] = @[message(401,@"Thread response")];
         NSMutableDictionary *thread = [model(4,@[rich]) mutableCopy];
         thread[@"open_thread_msg_id"] = @400;
-        render(view,thread);
+        render(view,[thread copy]);
         assert(find(view,NSTextField.class,@"Thread response"));
         assert(find(table,NSButton.class,@"Draft.pdf"));
         NSButton *quote = find(view,NSButton.class,@"Quote reply");
@@ -116,6 +131,60 @@ int main(void) {
         [view layoutSubtreeIfNeeded];
         assert(find(view,NSTextField.class,@"Thread response"));
         assert(!find(view,NSButton.class,@"Draft.pdf"));
+        thread[@"thread_composer"] = @"Reply draft";
+        render(view,[thread copy]);
+        NSButton *sendReply = find(view,NSButton.class,@"Send reply");
+        assert(sendReply.enabled && (glassGroup(sendReply)!=nil)==[view useGlass]);
+        [sendReply performClick:nil];
+        assert([action isEqual:@"SendThreadReply"]);
+        NSMutableDictionary *draft = [model(7,@[message(700,@"Original")]) mutableCopy];
+        draft[@"composer"] = @"First line\nSecond line";
+        render(view,[draft copy]);
+        [view focusComposer];
+        NSTextView *editor = (NSTextView *)window.firstResponder;
+        assert([editor isKindOfClass:NSTextView.class] && [editor.string isEqual:draft[@"composer"]]);
+        editor.selectedRange = NSMakeRange(3,4);
+        NSButton *send = find(view,NSButton.class,@"Send message");
+        assert(send.enabled && find(view,NSButton.class,@"Meetings"));
+        NSView *group = glassGroup(find(view,NSButton.class,@"Meetings"));
+        NSView *tray = glassGroup(send);
+        if ([view useGlass]) assert(group && tray && group!=tray && !glassGroup(table));
+        [window setContentSize:NSMakeSize(410,640)];
+        [view layoutSubtreeIfNeeded];
+        assert(!find(view,NSButton.class,@"Meetings"));
+        NSButton *options = find(view,NSButton.class,@"Conversation options");
+        NSMenuItem *meetings = [options.menu itemWithTitle:@"Meetings"];
+        assert(meetings && [options.menu itemWithTitle:@"People"] && [options.menu itemWithTitle:@"Chat tabs"]);
+        [NSApp sendAction:meetings.action to:meetings.target from:meetings];
+        assert([action isEqual:@"ToggleMeetingsPanel"]);
+        assert(find(view,NSButton.class,@"Send message")==send);
+        assert(glassGroup(options)==group && glassGroup(send)==tray);
+
+        for (NSNumber *solid in @[@YES,@NO]) {
+            view.forceSolid = solid.boolValue;
+            [NSWorkspace.sharedWorkspace.notificationCenter
+                postNotificationName:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:NSWorkspace.sharedWorkspace];
+            [view layoutSubtreeIfNeeded];
+            NSButton *currentSend = find(view,NSButton.class,@"Send message");
+            assert(currentSend.enabled && (glassGroup(currentSend)!=nil)==[view useGlass]);
+            assert((glassGroup(find(view,NSButton.class,@"Conversation options"))!=nil)==[view useGlass]);
+            assert(window.firstResponder==editor && NSEqualRanges(editor.selectedRange,NSMakeRange(3,4)));
+            assert([editor.string isEqual:draft[@"composer"]]);
+            assert(find(view,NSButton.class,@"Attach file"));
+            action = nil;
+            [currentSend performClick:nil];
+            assert([action isEqual:@"SendMessage"]);
+        }
+        draft[@"editing_msg_id"] = @700;
+        draft[@"edit_field"] = @"Updated";
+        render(view,[draft copy]);
+        assert(!find(view,NSButton.class,@"Send message"));
+        NSButton *save = find(view,NSButton.class,@"Save");
+        assert(save.enabled && (glassGroup(save)!=nil)==[view useGlass]);
+        [save performClick:nil];
+        assert([action isEqual:@"CommitEdit"]);
+        [window setContentSize:NSMakeSize(900,670)];
+        puts("PASS composer focus, selection, compact menu, accessibility changes and editing");
         render(view,model(5,@[@{@"id":@500,@"deleted":@YES,@"body":@"Removed"}]));
         assert(find(view,NSTextField.class,@"Removed"));
         assert(!find(view,NSButton.class,@"Message actions"));

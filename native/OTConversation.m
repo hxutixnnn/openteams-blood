@@ -26,8 +26,16 @@
     NSArray<NSView *> *children = self.subviews;
     for (NSUInteger i=0; i<children.count; i++) {
         NSView *child = children[i];
-        if (i>=_used) [child removeFromSuperview];
-        else if ([child isKindOfClass:OTChatSurface.class]) [(OTChatSurface *)child finish];
+        if (i>=_used) {
+            [child removeFromSuperview];
+            continue;
+        }
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+        if (@available(macOS 26.0, *)) {
+            if ([child isKindOfClass:NSGlassEffectView.class]) child = [(NSGlassEffectView *)child contentView];
+        }
+#endif
+        if ([child isKindOfClass:OTChatSurface.class]) [(OTChatSurface *)child finish];
     }
     _used = 0;
 }
@@ -246,8 +254,15 @@ static NSString *replyCount(NSArray *replies) {
         _composer = [self input:@"Write a message" change:@"ComposerChange" submit:@"SendMessage"];
         _reply = [self input:@"Write a reply" change:@"ThreadComposerChange" submit:@"SendThreadReply"];
         _edit = [self input:@"Edit message" change:@"EditFieldChange" submit:@"CommitEdit"];
+        [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(displayOptionsChanged:)
+            name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
     }
     return self;
+}
+
+- (void)displayOptionsChanged:(NSNotification *)note {
+    _refresh = YES;
+    self.needsLayout = YES;
 }
 
 - (void)drawRect:(NSRect)dirty {
@@ -717,32 +732,78 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     [table scrollPoint:NSMakePoint(0,(changed || atBottom) ? bottom : MIN(oldY,bottom))];
 }
 
+- (BOOL)useGlass {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if (@available(macOS 26.0, *)) {
+        NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+        return !workspace.accessibilityDisplayShouldIncreaseContrast && !workspace.accessibilityDisplayShouldReduceTransparency;
+    }
+#endif
+    return NO;
+}
+
+- (OTChatSurface *)controlGroup:(NSRect)frame radius:(CGFloat)radius interactive:(BOOL)interactive {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if (@available(macOS 26.0, *)) {
+        if ([self useGlass]) {
+            NSGlassEffectView *glass = [_chrome reuse:NSGlassEffectView.class];
+            if (!glass) {
+                glass = [[NSGlassEffectView alloc] initWithFrame:frame];
+                glass.style = NSGlassEffectViewStyleRegular;
+                glass.contentView = [[OTChatSurface alloc] initWithFrame:glass.bounds];
+                [_chrome addSubview:glass];
+            }
+            if (!NSEqualRects(glass.frame,frame)) glass.frame = frame;
+            glass.cornerRadius = radius;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
+            if (@available(macOS 27.0, *))
+                glass.effectIsInteractive = interactive && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+#endif
+            OTChatSurface *content = glass.contentView;
+            content.radius = radius;
+            content.stroke = nil;
+            content.needsDisplay = YES;
+            return content;
+        }
+    }
+#endif
+    OTChatSurface *content = surface(_chrome,frame,NSColor.controlBackgroundColor,radius);
+    content.stroke = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast ? NSColor.labelColor : NSColor.separatorColor;
+    return content;
+}
+
 - (CGFloat)header:(CGFloat)width {
     BOOL channel = [_model[@"room_channel"] boolValue];
     BOOL pinned = [_model[@"room_pinned"] boolValue];
     BOOL muted = [_model[@"room_muted"] boolValue];
-    CGFloat x = width-42;
-    NSButton *more = [self button:_chrome frame:NSMakeRect(x,14,30,30) title:@"Conversation options" icon:@"ellipsis.circle" event:nil];
-    more.action = @selector(showMenu:);
+    NSArray *actions = @[
+        @[@"Chat tabs",@"rectangle.split.3x1",@"ToggleTabsPanel"],
+        @[@"Meetings",@"video",@"ToggleMeetingsPanel"],
+        @[@"People",@"person.2",@"TogglePeoplePanel"]
+    ];
+    BOOL expanded = width >= 480;
+    CGFloat groupWidth = 38 + (expanded ? 34 * actions.count : 0);
+    CGFloat x = width-14-groupWidth;
+    OTChatSurface *group = [self controlGroup:NSMakeRect(x,10,groupWidth,38) radius:19 interactive:YES];
     NSMenu *menu = [NSMenu new];
     [self item:menu title:channel ? @"Show posts" : @"Show chat" icon:@"bubble.left" event:action(@"ShowConversation",nil,nil)];
-    [self item:menu title:@"Chat tabs" icon:@"rectangle.split.3x1" event:action(@"ToggleTabsPanel",nil,nil)];
-    [self item:menu title:@"Meetings" icon:@"video" event:action(@"ToggleMeetingsPanel",nil,nil)];
-    [self item:menu title:@"People" icon:@"person.2" event:action(@"TogglePeoplePanel",nil,nil)];
+    CGFloat offset = 2;
+    for (NSArray *item in actions) {
+        NSArray *event = action(item[2],nil,nil);
+        [self item:menu title:item[0] icon:item[1] event:event];
+        if (expanded) {
+            [self button:group frame:NSMakeRect(offset,2,34,34) title:item[0] icon:item[1] event:event];
+            offset += 34;
+        }
+    }
     [menu addItem:NSMenuItem.separatorItem];
     [self item:menu title:pinned ? @"Unpin conversation" : @"Pin conversation" icon:@"pin" event:action(@"TogglePinRoom",nil,nil)];
     [self item:menu title:muted ? @"Unmute" : @"Mute" icon:@"bell.slash" event:action(@"ToggleMuteRoom",nil,nil)];
     [self item:menu title:@"Mark unread" icon:@"envelope.badge" event:action(@"MarkUnread",nil,nil)];
     [self item:menu title:@"Manage…" icon:@"gearshape" event:action(@"ToggleManagePanel",nil,nil)];
+    NSButton *more = [self button:group frame:NSMakeRect(offset,2,34,34) title:@"Conversation options" icon:@"ellipsis" event:nil];
+    more.action = @selector(showMenu:);
     more.menu = menu;
-    if (width >= 480) {
-        x -= 34;
-        [self button:_chrome frame:NSMakeRect(x,14,30,30) title:@"People" icon:@"person.2" event:action(@"TogglePeoplePanel",nil,nil)];
-        x -= 34;
-        [self button:_chrome frame:NSMakeRect(x,14,30,30) title:@"Meetings" icon:@"video" event:action(@"ToggleMeetingsPanel",nil,nil)];
-        x -= 34;
-        [self button:_chrome frame:NSMakeRect(x,14,30,30) title:@"Chat tabs" icon:@"rectangle.split.3x1" event:action(@"ToggleTabsPanel",nil,nil)];
-    }
     avatar(_chrome,channel ? @"#" : _room[@"initials"],_model[@"room_title"],16,12,34);
     label(_chrome,_model[@"room_title"],NSMakeRect(60,8,x-66,22),16,NSFontWeightSemibold,NSColor.labelColor);
     NSMutableArray *details = [NSMutableArray array];
@@ -817,9 +878,10 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     NSString *url = _model[@"composer_url"];
     if (suggestions.count) {
         CGFloat part = floor(w/suggestions.count);
+        CGFloat left = x;
         for (NSArray *match in suggestions) {
-            [self button:_chrome frame:NSMakeRect(x,y-28,part-3,24) title:match[0] icon:nil event:match[1]];
-            x+=part;
+            [self button:_chrome frame:NSMakeRect(left,y-28,part-3,24) title:match[0] icon:nil event:match[1]];
+            left+=part;
         }
         y-=32;
     } else if ([preview[@"url"] length]) {
@@ -845,19 +907,20 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     CGFloat w = width-2*pad;
     BOOL main = input == _composer;
     BOOL editing = input == _edit;
-    CGFloat textWidth = w-(main ? 14 : editing ? 85 : 53);
+    CGFloat sendWidth = editing ? 68 : 32;
+    CGFloat textWidth = w-22-(main ? 0 : sendWidth);
     NSScrollView *scroll = input.enclosingScrollView;
     scroll.hidden = NO;
     [scroll setFrameSize:NSMakeSize(textWidth,NSHeight(scroll.frame))];
     NSLayoutManager *manager = input.layoutManager;
     [manager ensureLayoutForTextContainer:input.textContainer];
     CGFloat h = MIN(92,MAX(26,ceil(NSHeight([manager usedRectForTextContainer:input.textContainer]))+8));
-    CGFloat trayHeight = h+(main ? 47 : 18);
+    CGFloat trayHeight = h+(main ? 52 : 20);
     CGFloat y = NSHeight(self.bounds)-trayHeight-pad;
-    OTChatSurface *tray = surface(_chrome,NSMakeRect(x+pad,y,w,trayHeight),NSColor.controlBackgroundColor,12);
-    tray.stroke = self.window.firstResponder == input ? NSColor.controlAccentColor : NSColor.separatorColor;
-    scroll.frame = NSMakeRect(x+pad+7,y+8,textWidth,h);
-    CGFloat bottom = trayHeight-37;
+    OTChatSurface *tray = [self controlGroup:NSMakeRect(x+pad,y,w,trayHeight) radius:22 interactive:NO];
+    if (self.window.firstResponder == input) tray.stroke = NSColor.controlAccentColor;
+    scroll.frame = NSMakeRect(x+pad+11,y+10,textWidth,h);
+    CGFloat bottom = trayHeight-38;
     if (main) {
         NSInteger priority = [_model[@"composer_importance"] integerValue];
         NSString *title = priority==2 ? @"Urgent" : priority==1 ? @"Important" : @"Normal";
@@ -869,10 +932,10 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
             @[@"Schedule a message",@"clock",@"ToggleSchedulePanel"],
             @[title,priority ? @"exclamationmark.circle.fill" : @"exclamationmark.circle",@"CycleImportance"]
         ];
-        CGFloat step = MIN(33,floor((w-50)/tools.count));
+        CGFloat step = MIN(34,floor((w-52)/tools.count));
         for (NSUInteger i=0;i<tools.count;i++) {
             NSArray *tool = tools[i];
-            NSButton *button = [self button:tray frame:NSMakeRect(6+step*i,bottom,step,30) title:tool[0] icon:tool[1] event:action(tool[2],nil,nil)];
+            NSButton *button = [self button:tray frame:NSMakeRect(8+step*i,bottom,step,30) title:tool[0] icon:tool[1] event:action(tool[2],nil,nil)];
             if (!i) { button.action = @selector(chooseEmoji:); button.cell.representedObject = nil; }
             if (i == tools.count-1) {
                 button.toolTip = [@"Change importance • " stringByAppendingString:title];
@@ -883,8 +946,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
             }
         }
     }
-    CGFloat sendWidth = editing ? 68 : 32;
-    NSButton *send = [self button:tray frame:NSMakeRect(w-sendWidth-7,bottom,sendWidth,30)
+    NSButton *send = [self button:tray frame:NSMakeRect(w-sendWidth-8,bottom,sendWidth,30)
                            title:editing ? @"Save" : main ? @"Send message" : @"Send reply"
                             icon:editing ? nil : @"arrow.up.circle.fill" event:action(input.submit,nil,nil)];
     send.enabled = [input.string stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length>0 && !input.hasMarkedText;

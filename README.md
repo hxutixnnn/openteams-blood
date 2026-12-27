@@ -12,6 +12,8 @@ scripts/build_app_bundle.sh --skip-build --sign-identity -
 "build/OpenTeams Blood.app/Contents/MacOS/openteams-blood" --signed-out
 ```
 
+The conversation controls and the editors for messages, replies and edits use Liquid Glass when both the SDK and macOS are version 26 or later. Older builds and systems use solid controls. Turning on Reduce Transparency or Increase Contrast also switches to solid controls without restarting the app.
+
 A normal launch attempts to resume your saved session. Use `--signed-out` to skip automatic login. Use `--headless-render /tmp/openteams.png --theme light` to capture the signed-out content without opening a visible window. Both modes leave the saved session in place.
 
 The [Microsoft Graph custom emoji catalog](https://learn.microsoft.com/en-us/graph/api/teamworkmessaging-list-customemojis?view=graph-rest-beta) requires `TeamworkCustomEmoji.Read`. OpenTeams skips this optional request when the returned Graph permissions exclude it. Older sessions without permission metadata can still ask Graph. If Graph refuses access, the emoji picker explains the restriction and keeps standard emoji and reactions available.
@@ -47,7 +49,7 @@ blood test
 blood test --engine vm
 ```
 
-Run the native timeline regression test on macOS. It checks scrolling and offscreen rows, switches between rooms with the same row heights, verifies button targets, and exercises thread and empty states. All messages are synthetic.
+Run the native timeline regression test on macOS. It checks scrolling and offscreen rows, switches between rooms with the same row heights, verifies button targets, and exercises thread and empty states. It also checks the compact menu and verifies that switching between glass and solid controls preserves the draft, selection and focus. All messages are synthetic.
 
 ```sh
 mkdir -p build
