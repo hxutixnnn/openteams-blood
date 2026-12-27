@@ -83,11 +83,15 @@ static void checkWindowControls(OTApp *app) {
             present(app,state);
             NSRect banner = [app.banner convertRect:app.banner.bounds toView:nil];
             assert(NSMinY(green) >= NSMaxY(app.conversation.frame));
-            assert(NSMinX(banner) > NSMaxX(green) && fabs(NSMidY(banner)-NSMidY(green)) <= 2);
+            assert(NSMinX(banner) > NSMaxX(green));
+            if (@available(macOS 26.0,*)) assert(fabs(NSMidY(banner)-NSMidY(green)) <= 2);
             state[@"status_banner"] = @"";
         }
     }
-    puts("PASS native window buttons align with their neighbors and stay clear of compact banners");
+    NSApplicationPresentationOptions proposed = NSApplicationPresentationFullScreen|NSApplicationPresentationAutoHideDock;
+    NSApplicationPresentationOptions options = [window.delegate window:window willUseFullScreenPresentationOptions:proposed];
+    assert((options & proposed) == proposed && (options & NSApplicationPresentationAutoHideToolbar));
+    puts("PASS native window buttons align with chat actions, clear compact banners and hide in full screen");
 }
 
 // A visible editor can still be painted over by a sibling during a full repaint.

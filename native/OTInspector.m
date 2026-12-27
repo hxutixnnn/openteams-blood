@@ -205,11 +205,13 @@ static const CGFloat OTInset = 16;
 - (void)layout {
     [super layout];
     CGFloat width = NSWidth(self.bounds);
-    CGFloat top = _inSidebar ? 50 : 58;
-    CGFloat leading = _inSidebar ? 80 : 50;
-    CGFloat titleWidth = MIN(MAX(1,width-leading-50),ceil(_heading.intrinsicContentSize.width)+6);
-    _heading.frame = NSMakeRect(MAX(leading,floor((width-titleWidth)/2)),(top-22)/2,titleWidth,22);
-    _close.frame = NSMakeRect(_inSidebar ? width-44 : 14,(top-32)/2,32,32);
+    CGFloat top = _inSidebar || _compact ? OTTitlebarHeight : 58;
+    CGFloat insetLeft = MAX(14,OTWindowControlsInset(self));
+    CGFloat leading = _inSidebar ? insetLeft : insetLeft+36;
+    CGFloat trailing = _inSidebar ? 50 : 14;
+    CGFloat titleWidth = MIN(MAX(1,width-leading-trailing),ceil(_heading.intrinsicContentSize.width)+6);
+    _heading.frame = NSMakeRect(MAX(leading,floor((width-titleWidth)/2)),(top-22)/2+2,titleWidth,22);
+    _close.frame = NSMakeRect(_inSidebar ? width-44 : insetLeft,(top-32)/2,32,32);
     _line.frame = NSMakeRect(OTInset,top-1,MAX(1,width-2*OTInset),1);
     BOOL search = [_state[@"panel"] isEqual:@"search"];
     _line.hidden = search;

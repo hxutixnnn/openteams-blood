@@ -457,12 +457,12 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     _browser.frame = self.bounds;
     _page.frame = NSMakeRect(0,0,width,MAX(1,contentHeight-OTTabHeight-2*OTTabInset));
     _notice.frame = NSMakeRect(16,NSMaxY(_page.frame)+6,noticeWidth,noticeHeight);
-    _heading.frame = NSMakeRect((width-100)/2,14,100,22);
+    _heading.frame = NSMakeRect((width-100)/2,17,100,22);
     _reconnect.hidden = !_reconnect.enabled || !_listOnly;
-    _reconnect.frame = NSMakeRect(width-116,7,108,30);
+    _reconnect.frame = NSMakeRect(width-116,(OTTitlebarHeight-30)/2,108,30);
     _heading.hidden = !_reconnect.hidden && width < 340;
     _compose.hidden = !_reconnect.hidden;
-    _compose.frame = NSMakeRect(width-46,7,36,34);
+    _compose.frame = NSMakeRect(width-46,(OTTitlebarHeight-34)/2,36,34);
     CGFloat top = 46;
     _global.frame = _search.frame = NSMakeRect(15,top,width-28,30);
     _filter.frame = NSMakeRect(15,NSMaxY(_search.frame)+4,width-28,OTFilterHeight);

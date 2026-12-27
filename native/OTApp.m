@@ -433,6 +433,11 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     _window.titleVisibility = NSWindowTitleHidden;
     _window.titlebarAppearsTransparent = YES;
     _window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
+    _window.toolbarStyle = NSWindowToolbarStyleUnified;
+    NSToolbar *toolbar = [[NSToolbar alloc] initWithIdentifier:@"Workspace"];
+    toolbar.displayMode = NSToolbarDisplayModeIconOnly;
+    if (@available(macOS 15.0,*)) toolbar.allowsDisplayModeCustomization = NO;
+    _window.toolbar = toolbar;
     [_window center];
     [self buildMenu];
     __weak OTApp *weak = self;
@@ -537,9 +542,14 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     [self layoutDetail];
 }
 - (void)windowDidResize:(NSNotification *)notification { [self arrange]; }
+- (NSApplicationPresentationOptions)window:(NSWindow *)window willUseFullScreenPresentationOptions:(NSApplicationPresentationOptions)options {
+    return options | NSApplicationPresentationAutoHideToolbar;
+}
 - (void)layoutDetail {
     CGFloat width = NSWidth(_detail.bounds), height = NSHeight(_detail.bounds);
-    CGFloat inset = _banner.hidden ? 0 : (_reconnect.hidden ? 28 : 38);
+    CGFloat controls = OTWindowControlsInset(_detail);
+    CGFloat bannerHeight = _reconnect.hidden ? 28 : 38;
+    CGFloat inset = _banner.hidden ? 0 : (controls ? OTTitlebarHeight : bannerHeight);
     if (_detail.statusHeight != inset) {
         _detail.statusHeight = inset;
         _detail.needsDisplay = YES;
@@ -548,13 +558,15 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     _inspector.compact = onlyPanel;
     _conversation.hidden = !_welcome.hidden || onlyPanel;
     CGFloat panel = _inspector.hidden ? 0 : OTInspectorWidth;
-    CGFloat controls = _sidebar.superview ? 0 : 84;
     CGFloat button = _reconnect.hidden ? 0 : 110;
-    _banner.frame = NSMakeRect(controls+12,height-inset+floor((inset-18)/2),MAX(1,width-controls-24-button),18);
-    _reconnect.frame = NSMakeRect(width-116,height-34,108,30);
+    CGFloat left = MAX(controls,12);
+    _banner.frame = NSMakeRect(left,height-inset+floor((inset-18)/2),MAX(1,width-left-12-button),18);
+    _reconnect.frame = NSMakeRect(width-116,height-(inset+30)/2,108,30);
     _conversation.sidebarHidden = !_sidebar.superview;
     if (!onlyPanel) _conversation.frame = NSMakeRect(0,0,MAX(1,width-panel),MAX(1,height-inset));
-    _inspector.frame = NSMakeRect(onlyPanel ? floor((width-panel)/2) : width-panel,0,OTInspectorWidth,MAX(1,height-inset-(onlyPanel ? 32 : 0)));
+    CGFloat x = onlyPanel ? floor((width-panel)/2) : width-panel;
+    if (onlyPanel && x != NSMinX(_inspector.frame)) _inspector.needsLayout = YES;
+    _inspector.frame = NSMakeRect(x,0,OTInspectorWidth,MAX(1,height-inset));
 }
 - (void)arrange {
     BOOL left = OTInSidebar(_model[@"panel"]);
@@ -721,7 +733,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
         [self enqueue:@"OpenMsgUrl" number:0 value:url.absoluteString extra:nil];
 }
 - (BOOL)writeSnapshot {
-    NSView *view = _window.contentView;
+    NSView *view = _window.contentView.superview;
     [view layoutSubtreeIfNeeded];
     NSBitmapImageRep *rep = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
     if (!rep) return NO;

@@ -7,7 +7,17 @@ static const CGFloat OTTabHeight = 56;
 static const CGFloat OTTabInset = 12;
 static const CGFloat OTEdgeFade = 18;
 static const CGFloat OTTitleSize = 16;
+static const CGFloat OTTitlebarHeight = 52;
 static const CGFloat OTActionRadius = 22;
+static const CGFloat OTChatMargin = 10;
+
+static inline CGFloat OTWindowControlsInset(NSView *view) {
+    NSButton *zoom = [view.window standardWindowButton:NSWindowZoomButton];
+    if (!zoom || zoom.window != view.window || zoom.hiddenOrHasHiddenAncestor) return 0;
+    NSRect button = [view convertRect:zoom.bounds fromView:zoom];
+    return NSIntersectsRect(button,view.bounds) ? NSMaxX(button)+OTChatMargin : 0;
+}
+
 static inline NSColor *OTRGB(unsigned rgb) {
     return [NSColor colorWithSRGBRed:(rgb>>16)/255. green:((rgb>>8)&255)/255. blue:(rgb&255)/255. alpha:1];
 }
@@ -58,8 +68,6 @@ static inline void OTApplyMotion(NSView *view, CGFloat distance, BOOL selection,
 static inline void OTTransition(NSView *view, CGFloat distance, BOOL selection) {
     OTApplyMotion(view,distance,selection,OTMotionEnabled());
 }
-
-static const CGFloat OTChatMargin = 10;
 
 @interface OTGlassBackground : NSView
 @end

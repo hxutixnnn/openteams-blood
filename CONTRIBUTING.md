@@ -97,7 +97,7 @@ clang -fobjc-arc -Wall -Werror -framework AppKit -framework QuartzCore -I native
 build/render_workspace build/previews
 ```
 
-Check both appearances and include the window width in your report. The previews capture the content view. Check the window buttons and glass effects in a running window as well.
+Check both appearances and include the window width in your report. The previews include the title bar of an inactive window, so its buttons appear gray. Use a running window to check their colors, hover symbols, and click targets, as well as the glass effects.
 
 - Below 700 points, the window shows one destination at a time.
 - Below 671 points of conversation width, a thread replaces the chat.
