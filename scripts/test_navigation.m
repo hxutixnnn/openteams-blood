@@ -49,6 +49,47 @@ static void present(OTApp *app, NSDictionary *state) {
     [app.window displayIfNeeded];
 }
 
+static NSRect buttonRect(NSButton *button) {
+    assert(button.window && button.enabled && !button.hiddenOrHasHiddenAncestor);
+    NSRect rect = [button convertRect:button.bounds toView:nil];
+    NSView *hit = [button.window.contentView.superview hitTest:NSMakePoint(NSMidX(rect),NSMidY(rect))];
+    assert([hit isDescendantOf:button]);
+    return rect;
+}
+
+static void checkWindowControls(OTApp *app) {
+    NSWindow *window = app.window;
+    NSMutableDictionary *state = sample();
+    state[@"panel"] = @"";
+    app.showList = NO;
+    for (NSNumber *width in @[@1160,@390,@1160]) {
+        [window setContentSize:NSMakeSize(width.doubleValue,600)];
+        [app arrange];
+        present(app,state);
+        NSRect red = buttonRect([window standardWindowButton:NSWindowCloseButton]);
+        NSRect yellow = buttonRect([window standardWindowButton:NSWindowMiniaturizeButton]);
+        NSRect green = buttonRect([window standardWindowButton:NSWindowZoomButton]);
+        assert(NSMidY(red)==NSMidY(yellow) && NSMidY(yellow)==NSMidY(green));
+        BOOL compact = width.intValue==390;
+        NSRect neighbor = buttonRect(control(app.split,NSButton.class,compact ? @"Show chats" : @"New Chat"));
+        if (@available(macOS 26.0,*)) {
+            assert(fabs(NSMidY(green)-NSMidY(neighbor)) <= 1);
+            assert(fabs(NSMidX(red)-(NSHeight(window.frame)-NSMidY(red))) <= 1);
+        }
+        assert(NSMinX(neighbor)-NSMaxX(green) >= 10);
+        buttonRect(control(app.split,NSButton.class,@"Find in chat"));
+        if (compact) {
+            state[@"status_banner"] = @"Offline";
+            present(app,state);
+            NSRect banner = [app.banner convertRect:app.banner.bounds toView:nil];
+            assert(NSMinY(green) >= NSMaxY(app.conversation.frame));
+            assert(NSMinX(banner) > NSMaxX(green) && fabs(NSMidY(banner)-NSMidY(green)) <= 2);
+            state[@"status_banner"] = @"";
+        }
+    }
+    puts("PASS native window buttons align with their neighbors and stay clear of compact banners");
+}
+
 // A visible editor can still be painted over by a sibling during a full repaint.
 static void checkConversationTitle(OTApp *app) {
     NSView *root = app.split;
@@ -1049,6 +1090,7 @@ int main(void) {
         checkSearchRefresh(app);
         checkThreadJumps(app);
         checkRecovery(app,sample());
+        checkWindowControls(app);
         return 0;
     }
 }
