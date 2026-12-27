@@ -1553,7 +1553,7 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
             }
         }
         .SendThreadReply => {
-            let body = emoji.expand_shortcodes(s.thread_composer.value.trim())
+            let body = emoji.expand_with_catalog(s.thread_composer.value.trim(), s.custom_emojis)
             if !body.is_empty() && s.selected_room < s.rooms.len() {
                 if s.open_thread_msg_id is .Some(mid) {
                     if s.auth_ctrl.tier != .Live || s.rooms[s.selected_room].remote_id.is_empty() {
