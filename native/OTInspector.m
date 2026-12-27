@@ -181,7 +181,12 @@ static const CGFloat OTInset = 16;
     return self;
 }
 
-- (void)setCompact:(BOOL)compact { _compact = compact; _edge.hidden = compact || _inSidebar; }
+- (void)setCompact:(BOOL)compact {
+    if (_compact == compact) return;
+    _compact = compact;
+    _edge.hidden = compact || _inSidebar;
+    self.needsLayout = YES;
+}
 - (void)setInSidebar:(BOOL)inSidebar {
     _inSidebar = inSidebar;
     _edge.hidden = inSidebar || _compact;
@@ -211,6 +216,7 @@ static const CGFloat OTInset = 16;
     if (search) top += NSHeight(_searchHeader.frame);
     CGFloat inset = _inSidebar ? 0 : 8;
     _scroll.frame = NSMakeRect(inset,top,MAX(1,width-inset),MAX(1,NSHeight(self.bounds)-top-2*inset));
+    if (_inSidebar) OTScrollEdges(_scroll,0,_compact ? 8 : 0,0);
     CGFloat available = MAX(1,MIN(width-2*inset,_scroll.contentSize.width)-2*OTInset);
     if (_bodyWidth != available) {
         _bodyWidth = available;
@@ -519,6 +525,7 @@ static const CGFloat OTInset = 16;
     if (!cell) {
         cell = [[OTRoomCell alloc] initWithFrame:NSMakeRect(0,0,_bodyWidth,OTRoomHeight)];
         cell.identifier = @"result";
+        cell.contentInset = OTInset;
     }
     [cell configure:_matches[row]];
     return cell;

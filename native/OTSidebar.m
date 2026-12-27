@@ -111,24 +111,25 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 }
 - (void)layout {
     [super layout];
-    CGFloat width = NSWidth(self.bounds);
+    CGFloat left = _contentInset, right = NSWidth(self.bounds)-_contentInset;
+    CGFloat width = right-left;
     CGFloat badge = _badge.stringValue.length ? MAX(19,_badge.intrinsicContentSize.width+8) : 0;
     CGFloat time = _time.stringValue.length ? MIN(width*.36,ceil([_time.stringValue sizeWithAttributes:@{NSFontAttributeName:_time.font}].width)+9) : 0;
-    _avatar.frame = NSMakeRect(2,8,44,44);
-    _presence.frame = NSMakeRect(33,38,14,14);
+    _avatar.frame = NSMakeRect(left+2,8,44,44);
+    _presence.frame = NSMakeRect(left+33,38,14,14);
     CGFloat name = MAX(1,width-64-time-(_mute.hidden ? 0 : 17));
-    _name.frame = NSMakeRect(54,9,name,19);
-    _mute.frame = NSMakeRect(58+MIN(name,ceil(_name.intrinsicContentSize.width)),12,13,13);
-    _time.frame = NSMakeRect(width-6-time,11,time,16);
-    _badge.frame = NSMakeRect(width-6-badge,31,badge,18);
-    _detail.frame = NSMakeRect(54,31,MAX(1,width-64-badge),19);
+    _name.frame = NSMakeRect(left+54,9,name,19);
+    _mute.frame = NSMakeRect(left+58+MIN(name,ceil(_name.intrinsicContentSize.width)),12,13,13);
+    _time.frame = NSMakeRect(right-6-time,11,time,16);
+    _badge.frame = NSMakeRect(right-6-badge,31,badge,18);
+    _detail.frame = NSMakeRect(left+54,31,MAX(1,width-64-badge),19);
 }
 - (BOOL)isFlipped { return YES; }
 - (void)drawRect:(NSRect)dirty {
     [super drawRect:dirty];
     if (self.backgroundStyle == NSBackgroundStyleEmphasized) return;
     [[NSColor.separatorColor colorWithAlphaComponent:.12] setFill];
-    NSRectFillUsingOperation(NSMakeRect(56,NSHeight(self.bounds)-.5,MAX(0,NSWidth(self.bounds)-64),.5),NSCompositingOperationSourceOver);
+    NSRectFillUsingOperation(NSMakeRect(_contentInset+56,NSHeight(self.bounds)-.5,MAX(0,NSWidth(self.bounds)-2*_contentInset-64),.5),NSCompositingOperationSourceOver);
 }
 @end
 
@@ -321,7 +322,8 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 @property OTSegmentBar *filter;
 @property OTTabBar *navigation;
 @property NSInteger destination;
-@property NSTextField *heading;
+@property NSTextField *heading, *notice;
+@property(copy) NSString *lookupNotice, *status;
 @property NSButton *compose, *global, *reconnect;
 @property NSScrollView *scroll;
 @property OTChatList *list;
@@ -342,6 +344,13 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
         _page.inSidebar = YES;
         _page.hidden = YES;
         [self addSubview:_page];
+        _notice = [NSTextField wrappingLabelWithString:@""];
+        _notice.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+        _notice.accessibilityLabel = @"Status";
+        _notice.textColor = OTSecondary();
+        _notice.selectable = YES;
+        _notice.hidden = YES;
+        [self addSubview:_notice];
         _heading = line(OTTitleSize,NSFontWeightSemibold);
         _heading.stringValue = @"Chats";
         _heading.alignment = NSTextAlignmentCenter;
@@ -417,13 +426,37 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 - (void)setListOnly:(BOOL)listOnly {
     if (_listOnly == listOnly) return;
     _listOnly = listOnly;
+    _page.compact = listOnly;
     self.needsLayout = YES;
 }
 - (void)layout {
     [super layout];
     CGFloat width = self.bounds.size.width;
+    // In a single pane, chat warnings need a home alongside the current lookup's feedback.
+    NSString *status = _listOnly ? _status : @"";
+    BOOL both = _lookupNotice.length && status.length;
+    NSString *text = both ? [NSString stringWithFormat:@"%@\n%@",_lookupNotice,status] :
+        (_lookupNotice.length ? _lookupNotice : status);
+    NSInteger lines = both ? 4 : 2;
+    if (![_notice.stringValue isEqual:text] || _notice.maximumNumberOfLines != lines) {
+        _notice.maximumNumberOfLines = lines;
+        NSMutableParagraphStyle *paragraph = [NSMutableParagraphStyle new];
+        paragraph.alignment = NSTextAlignmentCenter;
+        paragraph.lineBreakStrategy = NSLineBreakStrategyPushOut;
+        paragraph.paragraphSpacing = both ? 6 : 0;
+        _notice.attributedStringValue = [[NSAttributedString alloc] initWithString:text ?: @"" attributes:@{
+            NSFontAttributeName:_notice.font, NSForegroundColorAttributeName:_notice.textColor,
+            NSParagraphStyleAttributeName:paragraph
+        }];
+        _notice.toolTip = text;
+    }
+    _notice.hidden = !text.length;
+    CGFloat noticeWidth = MAX(1,width-32);
+    CGFloat noticeHeight = _notice.hidden ? 0 : ceil([_notice.cell cellSizeForBounds:NSMakeRect(0,0,noticeWidth,CGFLOAT_MAX)].height);
+    CGFloat contentHeight = NSHeight(self.bounds)-(_notice.hidden ? 0 : noticeHeight+8);
     _browser.frame = self.bounds;
-    _page.frame = NSMakeRect(0,0,width,MAX(1,NSHeight(self.bounds)-OTTabHeight-2*OTTabInset));
+    _page.frame = NSMakeRect(0,0,width,MAX(1,contentHeight-OTTabHeight-2*OTTabInset));
+    _notice.frame = NSMakeRect(16,NSMaxY(_page.frame)+6,noticeWidth,noticeHeight);
     _heading.frame = NSMakeRect((width-100)/2,14,100,22);
     _reconnect.hidden = !_reconnect.enabled || !_listOnly;
     _reconnect.frame = NSMakeRect(width-116,7,108,30);
@@ -434,11 +467,12 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     _global.frame = _search.frame = NSMakeRect(15,top,width-28,30);
     _filter.frame = NSMakeRect(15,NSMaxY(_search.frame)+4,width-28,OTFilterHeight);
     CGFloat listTop = NSMaxY(_filter.frame)+3;
+    _saved.hidden = _search.stringValue.length || _filter.control.selectedSegment>0 || (!_saved.enabled && !_notice.hidden);
     _saved.frame = NSMakeRect(18,listTop,width-36,30);
     if (!_saved.hidden) listTop += 30;
     CGFloat bar = MIN(300,width-30);
     _navigation.frame = NSMakeRect(floor((width-bar)/2)+1,NSHeight(self.bounds)-OTTabHeight-16,bar,OTTabHeight);
-    _scroll.frame = NSMakeRect(0,listTop,width,MAX(1,NSHeight(self.bounds)-listTop-8));
+    _scroll.frame = NSMakeRect(0,listTop,width,MAX(1,contentHeight-listTop-8));
     OTScrollEdges(_scroll,0,OTEdgeFade,_scroll.scrollerInsets.bottom);
     _empty.frame = NSMakeRect(5,top+106,width-10,22);
     _clear.frame = NSMakeRect((width-126)/2,top+136,126,30);
@@ -596,6 +630,8 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     if (left != _browser.hidden) [self.currentContent.layer removeAnimationForKey:@"ot.navigation"];
     _browser.hidden = left;
     _page.hidden = !left;
+    _lookupNotice = left ? model[@"lookup_notice"] ?: @"" : @"";
+    _status = model[@"status_banner"] ?: @"";
     [_page apply:left || [model[@"signed_out"] boolValue] ? model : @{}];
     _reconnect.enabled = [model[@"reconnect"] boolValue];
     _compose.enabled = _global.enabled = ![model[@"recovering"] boolValue];
@@ -608,7 +644,6 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     [self showFilter:query.length || _search.currentEditor || !_global.enabled];
     NSInteger tab = [model[@"filter_tab"] integerValue];
     _filter.control.selectedSegment = tab;
-    _saved.hidden = query.length || tab;
     self.needsLayout = YES;
     NSArray *groups = @[[NSMutableArray array],[NSMutableArray array],[NSMutableArray array]];
     query = [query stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];

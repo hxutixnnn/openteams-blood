@@ -213,6 +213,7 @@ struct DesktopView {
     account_label: str
     status_detail: str
     status_banner: str
+    lookup_notice: str
     recovering: bool
     reconnect: bool
     signed_out: bool
@@ -349,6 +350,10 @@ fn view_json(s: State) -> str {
         status_banner: if s.auth_ctrl.tier == .Offline { "Offline · Saved chats" }
             else if s.auth_ctrl.recovering() { s.auth_ctrl.status_detail.clone() }
             else { s.status_banner.clone() }
+        lookup_notice: match s.lookup_feedback {
+            .Problem(message) => message.clone()
+            _ => ""
+        }
         signed_out: s.auth_ctrl.tier == .SignedOut && s.rooms.is_empty()
         live: s.auth_ctrl.tier == .Live
         own_availability: s.own_availability.clone()

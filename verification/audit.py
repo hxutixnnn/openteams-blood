@@ -240,9 +240,9 @@ def audit():
         path = Path(tmp)
         prepare(path)
         out, err = run(path, "blood", "test", "--engine", "native", "-k", "audit")
-        if "executed=21 passed=21 failed=0 skipped=0 refused=0" not in out + err:
+        if "executed=22 passed=22 failed=0 skipped=0 refused=0" not in out + err:
             raise SystemExit(out + err)
-        print("21 native Blood checks passed. Replaying the original counterexamples.")
+        print("22 native Blood checks passed. Replaying the original counterexamples.")
         witness(path)
         native(path)
     print("PASS: the bounded proofs, regression traces and AppKit checks agree.")

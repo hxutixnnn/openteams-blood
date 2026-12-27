@@ -14,6 +14,8 @@ The checks are manually written models of individual decisions. The implementati
 
 The original audit was replayed at `987d7d4` before changing the assertions. The new harness checks actual reducer outcomes, mock requests and all 40 lines of `verification/observations.txt`. It also exercises real AppKit views with synthetic data. Eight deliberate source mutations in a scratch copy triggered eight named failures. The fresh copy passed 21 audit tests. The test for image routing inspects the queued job, and a separate replay parses the captured image permissions, conversation ID and scheduled text.
 
+The current harness adds a 22nd audit test for lookup feedback. It covers an unavailable result, a rejected request, a service error, a retry and a late response after the user changes the query. A separate delivery warning must survive these transitions.
+
 ## Finding map
 
 R refers to `proof_routes.py`, D to `proof_delivery.py`, S to `proof_sync.py` and M to `proof_media.py`. The replay column identifies files under `verification/` unless a different path is given. O numbers identify lines of the current transcript.

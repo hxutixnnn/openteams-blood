@@ -146,6 +146,7 @@ static inline BOOL OTInSidebar(NSString *panel) {
 @end
 
 @interface OTRoomCell : NSTableCellView
+@property CGFloat contentInset;
 - (void)configure:(NSDictionary *)room;
 @end
 

@@ -537,9 +537,10 @@ static void checkSearchAfterFailedLookup(OTApp *app) {
         present(app,state);
         [app enqueue:lookup number:0 value:@"unavailable" extra:@"target"];
         takeEvent(app,lookup);
-        state[@"status_banner"] = people ? @"Sign in to start a chat" : @"Conversation unavailable in this account.";
+        state[@"lookup_notice"] = people ? @"Sign in to start a chat" : @"Conversation unavailable in this account.";
         present(app,state);
         assert(app.sidebar.superview && !app.detail.superview);
+        assert(control(app.sidebar,NSTextField.class,@"Status") && app.banner.hidden);
 
         // Either a tab change or a new query alone starts a different search.
         if (people) {
@@ -549,7 +550,9 @@ static void checkSearchAfterFailedLookup(OTApp *app) {
             [app enqueue:@"ServerSearchChange" number:0 value:@"Jordan" extra:nil];
             state[@"server_search"] = takeEvent(app,@"ServerSearchChange")[@"value"];
         }
+        state[@"lookup_notice"] = @"";
         present(app,state);
+        assert(!control(app.sidebar,NSTextField.class,@"Status"));
         if (people) {
             NSTableView *matches = control(app.sidebar.page,NSTableView.class,@"Matching chats");
             assert(matches && matches.numberOfRows==1);
@@ -573,6 +576,88 @@ static void checkSearchAfterFailedLookup(OTApp *app) {
         assert([field.stringValue isEqual:@"Jordan"]);
     }
     puts("PASS Back remembers the latest search tab and query after a failed lookup");
+}
+
+static void checkPendingLookup(OTApp *app) {
+    [app.window setContentSize:NSMakeSize(390,520)];
+    app.showList = YES;
+    NSMutableDictionary *state = sample();
+    state[@"search_tab"] = @1;
+    present(app,state);
+    [app enqueue:@"StartChatWith" number:0 value:@"user" extra:@"Jordan"];
+    takeEvent(app,@"StartChatWith");
+    state[@"loading"] = @YES;
+    present(app,state);
+    [app enqueue:@"SetSearchTab" number:2 value:nil extra:nil];
+    state[@"search_tab"] = takeEvent(app,@"SetSearchTab")[@"number"];
+    present(app,state);
+    [app enqueue:@"ServerSearchChange" number:0 value:@"Jordan" extra:nil];
+    state[@"server_search"] = takeEvent(app,@"ServerSearchChange")[@"value"];
+    present(app,state);
+    assert(app.sidebar.superview && !app.detail.superview);
+    state[@"loading"] = @NO;
+    selectRoom(state,2);
+    present(app,state);
+    assert(!app.sidebar.superview && app.detail.superview);
+    [app enqueue:@"Back" number:0 value:nil extra:nil];
+    assert([takeEvent(app,@"SelectRoom")[@"number"] isEqual:@1]);
+    selectRoom(state,1);
+    present(app,state);
+    finishSearchRestore(app,state);
+    assert([state[@"search_tab"] isEqual:@2] && [state[@"server_search"] isEqual:@"Jordan"]);
+    puts("PASS a pending new chat opens after a filter change and Back restores the last filter");
+}
+
+static void checkCompactStatus(OTApp *app) {
+    [app.window setContentSize:NSMakeSize(390,520)];
+    NSMutableDictionary *state = sample();
+    state[@"search_tab"] = @2;
+    present(app,state);
+    NSView *tabs = control(app.sidebar,NSView.class,@"Navigation");
+    NSRect bar = tabs.frame, page = app.sidebar.page.frame;
+    NSSearchField *field = control(app.sidebar,NSSearchField.class,@"Search chats");
+    [app.window makeFirstResponder:field];
+    NSText *editor = field.currentEditor;
+    assert(tabs && editor && !control(app.sidebar,NSTextField.class,@"Status"));
+    state[@"lookup_notice"] = @"Sign in to start a chat";
+    present(app,state);
+    NSTextField *notice = control(app.sidebar,NSTextField.class,@"Status");
+    assert(notice && [notice.stringValue isEqual:state[@"lookup_notice"]] && app.banner.hidden);
+    assert(editor==field.currentEditor && NSEqualRects(bar,tabs.frame));
+    assert(NSMaxY(app.sidebar.page.frame)<=NSMinY(notice.frame) && NSMaxY(notice.frame)<NSMinY(bar));
+    CGFloat singleLine = NSHeight(notice.frame);
+    state[@"status_banner"] = @"Channel post not confirmed. Check the conversation before retrying.";
+    present(app,state);
+    assert([notice.stringValue containsString:state[@"lookup_notice"]] && [notice.stringValue containsString:state[@"status_banner"]]);
+    CGFloat combinedHeight = NSHeight(notice.frame);
+    assert(NSMaxY(app.sidebar.page.frame)<=NSMinY(notice.frame) && NSMaxY(notice.frame)<NSMinY(bar));
+    [app.window setContentSize:NSMakeSize(1160,520)];
+    [app arrange];
+    [app.split layoutSubtreeIfNeeded];
+    assert(!notice.hidden && [notice.stringValue isEqual:state[@"lookup_notice"]]);
+    assert(app.detail.superview && !app.banner.hidden && [app.banner.stringValue isEqual:state[@"status_banner"]]);
+    [app.window setContentSize:NSMakeSize(390,520)];
+    [app arrange];
+    state[@"lookup_notice"] = @"";
+    present(app,state);
+    assert(NSHeight(notice.frame)>singleLine && [notice.toolTip isEqual:state[@"status_banner"]]);
+    assert(NSMaxY(app.sidebar.page.frame)<=NSMinY(notice.frame) && NSMaxY(notice.frame)<NSMinY(bar));
+    CGFloat twoLines = NSHeight(notice.frame);
+    assert(combinedHeight>singleLine+twoLines && NSEqualRects(bar,tabs.frame));
+    state[@"status_banner"] = [@"Long error detail " stringByPaddingToLength:1024 withString:@"from the service " startingAtIndex:0];
+    present(app,state);
+    assert(NSHeight(notice.frame)<=twoLines && [notice.toolTip isEqual:state[@"status_banner"]]);
+    for (NSNumber *width in @[@1160,@390]) {
+        [app.window setContentSize:NSMakeSize(width.doubleValue,520)];
+        [app arrange];
+        [app.split layoutSubtreeIfNeeded];
+        assert(notice.hidden==(app.detail.superview!=nil));
+        assert(app.sidebar.superview && !app.banner.hidden);
+    }
+    state[@"status_banner"] = @"";
+    present(app,state);
+    assert(notice.hidden && NSEqualRects(page,app.sidebar.page.frame));
+    puts("PASS compact status stays between results and navigation and follows the visible pane");
 }
 
 static void checkThreadJumps(OTApp *app) {
@@ -752,6 +837,12 @@ static void checkRoutes(OTApp *app, NSMutableDictionary *state) {
     assert(matches && matches.numberOfRows==1);
     assert(NSWidth(matches.frame)==NSWidth(matches.superview.bounds));
     assert(matches.tableColumns.firstObject.width==NSWidth(app.sidebar.frame));
+    NSView *cell = [matches viewAtColumn:0 row:0 makeIfNecessary:YES];
+    NSView *avatar = control(cell,OTAvatar.class,nil);
+    NSSearchField *query = control(app.sidebar.page,NSSearchField.class,@"Search chats");
+    NSRect face = [avatar convertRect:avatar.bounds toView:app.sidebar];
+    NSRect searchBox = [query convertRect:query.bounds toView:app.sidebar];
+    assert(avatar && query && NSMinX(face)>=NSMinX(searchBox) && NSMinX(face)<=NSMinX(searchBox)+4);
     [matches selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
     assert([takeEvent(app,@"SelectRoom")[@"number"] isEqual:@4]);
     state[@"panel"] = @"";
@@ -838,12 +929,23 @@ static void checkRecovery(OTApp *app, NSMutableDictionary *state) {
     assert(NSMaxX(app.banner.frame) <= NSMinX(app.reconnect.frame));
     [app.reconnect performClick:nil];
     assert([lastEvent(app)[@"action"] isEqual:@"SignIn"]);
-    [app.window setContentSize:NSMakeSize(470,650)];
+    [app.window setContentSize:NSMakeSize(390,520)];
     app.showList = YES;
     [app arrange];
     [app.split layoutSubtreeIfNeeded];
     NSButton *retry = control(app.sidebar,NSButton.class,@"Reconnect");
     assert(retry && retry.enabled && !app.detail.superview);
+    NSTextField *notice = control(app.sidebar,NSTextField.class,@"Status");
+    assert([notice.stringValue isEqual:state[@"status_banner"]]);
+    NSTableView *list = control(app.sidebar,NSTableView.class,@"Conversations");
+    [app.sidebar scrollToTop];
+    NSRect fourth = [list convertRect:[list rectOfRow:5] toView:app.sidebar];
+    assert(NSMaxY(fourth)<NSMinY(notice.frame));
+    [list scrollRowToVisible:list.numberOfRows-1];
+    NSRect last = [list convertRect:[list rectOfRow:list.numberOfRows-1] toView:app.sidebar];
+    assert(NSMaxY(last)<=NSMinY(notice.frame));
+    NSPoint edge = [app.sidebar convertPoint:NSMakePoint(20,NSMidY(notice.frame)) toView:app.sidebar.superview];
+    assert(![[app.sidebar hitTest:edge] isDescendantOf:list]);
     [retry performClick:nil];
     assert([lastEvent(app)[@"action"] isEqual:@"SignIn"]);
     app.showList = NO;
@@ -897,6 +999,8 @@ int main(void) {
         checkRoutes(app,sample());
         checkPendingRooms(app);
         checkSearchAfterFailedLookup(app);
+        checkPendingLookup(app);
+        checkCompactStatus(app);
         checkThreadJumps(app);
         checkRecovery(app,sample());
         return 0;

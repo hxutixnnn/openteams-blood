@@ -66,11 +66,17 @@ static const CGFloat OTMinimumConversation = 360;
 @end
 
 @interface OTDetail : NSView
+@property CGFloat statusHeight;
 @end
 
 @implementation OTDetail
 - (void)drawRect:(NSRect)rect {
     OTDrawPane(self,NSColor.textBackgroundColor,0.13);
+    if (!_statusHeight) return;
+    [NSGraphicsContext saveGraphicsState];
+    NSRectClip(NSMakeRect(0,NSHeight(self.bounds)-_statusHeight,NSWidth(self.bounds),_statusHeight));
+    OTDrawPane(self,OTCanvas(),.95);
+    [NSGraphicsContext restoreGraphicsState];
 }
 @end
 
@@ -86,7 +92,8 @@ static const CGFloat OTMinimumConversation = 360;
 @property NSWindow *window;
 @property NSSplitView *split;
 @property OTSidebar *sidebar;
-@property NSView *detail, *backdrop;
+@property OTDetail *detail;
+@property NSView *backdrop;
 @property OTConversation *conversation;
 @property OTInspector *inspector;
 @property NSTextField *banner, *authDetail;
@@ -188,7 +195,6 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
 - (void)enqueue:(NSString *)action number:(uint64_t)number value:(NSString *)value extra:(NSString *)extra {
     if (_applying || _closing) return;
     if (_roomRequest && ([action hasSuffix:@"Panel"] || [@[@"OpenSearch",@"OpenNewChat",@"ShowConversation",
-        @"SetSearchTab",@"ServerSearchChange",@"RunServerSearch",
         @"ToggleSidebar",@"Back",@"EscapeKey",@"OpenThread",@"CloseThread",@"RevealMessage",@"LookupPerson",
         @"OpenFilePreview",@"CloseFilePreview",@"Find",@"Latest"] containsObject:action]))
         [self cancelRoomRequest];
@@ -444,7 +450,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     _inspector = [[OTInspector alloc] initWithEmit:emit];
     _inspector.hidden = YES;
     _banner = caption(@"",12,NSFontWeightMedium);
-    _banner.textColor = NSColor.secondaryLabelColor;
+    _banner.textColor = OTSecondary();
     _banner.selectable = YES;
     _banner.lineBreakMode = NSLineBreakByTruncatingTail;
     _reconnect = [NSButton buttonWithTitle:@"Reconnect" target:self action:@selector(login:)];
@@ -508,6 +514,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
 #endif
     _window.opaque = !_backdrop;
     _sidebar.needsLayout = YES;
+    _sidebar.page.needsLayout = YES;
     _window.backgroundColor = _backdrop ? NSColor.clearColor : NSColor.windowBackgroundColor;
     if (!OTMotionEnabled()) [_welcome.layer removeAnimationForKey:@"ot.navigation"];
     for (NSView *view in @[_sidebar,_sidebar.currentContent,_detail,_conversation,_inspector,_banner]) {
@@ -533,6 +540,10 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
 - (void)layoutDetail {
     CGFloat width = NSWidth(_detail.bounds), height = NSHeight(_detail.bounds);
     CGFloat inset = _banner.hidden ? 0 : (_reconnect.hidden ? 28 : 38);
+    if (_detail.statusHeight != inset) {
+        _detail.statusHeight = inset;
+        _detail.needsDisplay = YES;
+    }
     BOOL onlyPanel = self.compact && !_inspector.hidden;
     _inspector.compact = onlyPanel;
     _conversation.hidden = !_welcome.hidden || onlyPanel;
@@ -628,6 +639,11 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
             [_forwardStack removeAllObjects];
         }
         _roomRequest = nil;
+    } else if (_roomRequest && !_roomRequest.roomID && !queued && newPanel.length) {
+        // Only a completed lookup can reject a pending chat. While it runs, Back follows edits to Search.
+        if (![model[@"loading"] boolValue] && ([model[@"lookup_notice"] length] || [previous[@"loading"] boolValue]))
+            [self cancelRoomRequest];
+        else if ([newPanel isEqual:@"search"]) _roomRequest.origin = [self location:model];
     } else if (_roomRequest.roomID && ![[model[@"rooms"] valueForKey:@"id"] containsObject:_roomRequest.roomID]) {
         [self cancelRoomRequest];
     }

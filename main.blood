@@ -124,6 +124,13 @@ struct ReplyDraft {
     text: str
 }
 
+// Only the active lookup can report a delayed failure in this panel.
+enum LookupFeedback {
+    Idle
+    Waiting
+    Problem(str)
+}
+
 struct State {
     reset_desktop: bool = false
     reply_drafts: Vec<ReplyDraft> = Vec.new<ReplyDraft>()
@@ -219,6 +226,7 @@ struct State {
     live_chats_requested: bool = false
     live_channels_requested: bool = false
     search_panel_open: bool = false
+    lookup_feedback: LookupFeedback = .Idle
     saved_panel_open: bool = false
     saved_entries: Vec<controls.SavedEntry> = Vec.with_capacity<controls.SavedEntry>(0)
     search_tab: u64 = 0
@@ -352,6 +360,7 @@ fn save_dark_mode(dark: bool) -> bool needs { std.sys.Env, std.sys.Fs } {
 }
 
 fn close_all_panels(mut s: State) {
+    s.lookup_feedback = .Idle
     s.info_panel_open = false
     s.search_panel_open = false
     s.status_panel_open = false
@@ -1410,6 +1419,7 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
             s.edit_field.set(ch)
         }
         .ServerSearchChange(ch) => {
+            if ch != s.server_search.value { s.lookup_feedback = .Idle }
             s.server_search.set(ch)
         }
         .ToggleInfoPanel => {
@@ -1440,14 +1450,16 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
             s.search_tab = 1
         }
         .SetSearchTab(tab) => {
+            if tab != s.search_tab { s.lookup_feedback = .Idle }
             s.search_tab = tab
         }
         .RunServerSearch => {
             if s.search_tab > 1 { return move cmds }
+            if s.lookup_feedback is .Waiting { return move cmds }
             let q = s.server_search.value.trim()
             if q.is_empty() { return move cmds }
             if s.auth_ctrl.tier != .Live {
-                s.status_banner = "Sign in to search Teams"
+                s.lookup_feedback = .Problem("Sign in to search Teams")
                 return move cmds
             }
             if s.auth_ctrl.session is .Some(sess) {
@@ -1457,11 +1469,13 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                     s.search_sync.start_directory(sess, q)
                 }
                 if started {
+                    s.lookup_feedback = .Waiting
                     s.submitted_search = q.clone()
                     s.submitted_tab = s.search_tab
                     return schedule_search(move cmds, 150u64)
                 }
             }
+            s.lookup_feedback = .Problem("Could not start the search. Try again shortly.")
         }
         .JumpToHit(chat_ref, message_ref) => {
             for i in 0..s.rooms.len() {
@@ -1471,23 +1485,25 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                     return move cmds
                 }
             }
-            s.status_banner = "Conversation unavailable in this account."
+            s.lookup_feedback = .Problem("Conversation unavailable in this account.")
         }
         .StartChatWith(person_id, person_name) => {
+            if s.lookup_feedback is .Waiting { return move cmds }
             if s.auth_ctrl.tier != .Live {
-                s.status_banner = "Sign in to start a chat"
+                s.lookup_feedback = .Problem("Sign in to start a chat")
                 return move cmds
             }
             if s.auth_ctrl.session is .Some(sess) {
                 let recips = Vec.with_capacity<search.PersonHit>(1)
                 recips.push(search.PersonHit { id: person_id, name: person_name.clone(), email: "" })
                 if s.search_sync.start_create_chat(sess, recips) {
+                    s.lookup_feedback = .Waiting
                     s.pending_new_chat_name = person_name
                     s.submitted_search = ""
                     return schedule_search(move cmds, 150u64)
                 }
             }
-            s.status_banner = "Could not start another chat. Try again shortly."
+            s.lookup_feedback = .Problem("Could not start another chat. Try again shortly.")
         }
         .SendMessage => {
             let body = emoji.expand_with_catalog(s.composer.value.trim(), s.custom_emojis)
@@ -3532,6 +3548,11 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                     return schedule_search(move cmds, 150u64)
                 }
                 return move cmds
+            }
+            if s.lookup_feedback is .Waiting {
+                s.lookup_feedback = if s.search_sync.ok || s.search_sync.needs_reauth { .Idle }
+                    else if prev_op == .CreateChat { .Problem("Could not confirm the new chat. Check Chats before trying again.") }
+                    else { .Problem("Search failed. Try again shortly.") }
             }
             if s.search_sync.needs_reauth {
                 let ms = s.auth_ctrl.trigger_refresh()
