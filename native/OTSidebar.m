@@ -457,7 +457,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     _browser.frame = self.bounds;
     _page.frame = NSMakeRect(0,0,width,MAX(1,contentHeight-OTTabHeight-2*OTTabInset));
     _notice.frame = NSMakeRect(16,NSMaxY(_page.frame)+6,noticeWidth,noticeHeight);
-    _heading.frame = NSMakeRect((width-100)/2,17,100,22);
+    _heading.frame = NSMakeRect((width-100)/2,(OTTitlebarHeight-22)/2+2,100,22);
     _reconnect.hidden = !_reconnect.enabled || !_listOnly;
     _reconnect.frame = NSMakeRect(width-116,(OTTitlebarHeight-30)/2,108,30);
     _heading.hidden = !_reconnect.hidden && width < 340;

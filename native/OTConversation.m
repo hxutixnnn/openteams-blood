@@ -367,7 +367,7 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
     NSMutableDictionary *_offsets;
     NSSearchField *_find;
     NSTextField *_count;
-    NSButton *_latest;
+    NSButton *_latest, *_back;
     NSView *_findBar;
     NSNumber *_pendingJump;
     NSScrollView *_jumpScroll;
@@ -403,6 +403,12 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
         _emit = [emit copy];
         _chrome = [OTChatSurface new];
         [self addSubview:_chrome];
+        _back = [NSButton new];
+        OTStyleBackButton(_back,YES);
+        _back.target = self;
+        _back.action = @selector(performAction:);
+        _back.hidden = YES;
+        [self addSubview:_back];
         _dayFormat = [NSDateFormatter new];
         _dayFormat.dateStyle = NSDateFormatterMediumStyle;
         _dayFormat.doesRelativeDateFormatting = YES;
@@ -1264,10 +1270,14 @@ static NSString *messageStatus(NSDictionary *msg) {
     CGFloat titleLength = textSpan(_model[@"room_title"],titleSize,NSFontWeightSemibold);
     BOOL showAvatar = !compact || titleLength <= titleWidth-55;
     CGFloat start = showAvatar ? (compact ? 40 : 46) : 12;
-    CGFloat textWidth = titleWidth-start-11;
     NSString *subtitle = [details componentsJoinedByString:@"  ·  "];
-    NSFont *font = [NSFont systemFontOfSize:12];
-    if ([subtitle sizeWithAttributes:@{NSFontAttributeName:font}].width > textWidth-4) subtitle = details.firstObject;
+    CGFloat subtitleLength = textSpan(subtitle,12,NSFontWeightRegular);
+    if (subtitleLength > titleWidth-start-15) {
+        subtitle = details.firstObject;
+        subtitleLength = textSpan(subtitle,12,NSFontWeightRegular);
+    }
+    if (!compact) titleWidth = MIN(titleWidth,start+MAX(titleLength,subtitleLength)+18);
+    CGFloat textWidth = titleWidth-start-11;
     OTChatSurface *title = [self controlGroup:NSMakeRect(left,top,titleWidth,44) radius:OTActionRadius interactive:NO];
     if (showAvatar)
         avatar(title,_room[@"initials"],_model[@"room_title"],compact ? NSMakeRect(6,7,30,30) : NSMakeRect(5,5,34,34),channel);
@@ -1451,13 +1461,13 @@ static NSString *messageStatus(NSDictionary *msg) {
     _edit.enclosingScrollView.hidden = _mainScroll.hidden || !editing;
     _reply.enclosingScrollView.hidden = _threadScroll.hidden;
     CGFloat leading = OTChatMargin;
+    _back.hidden = !_sidebarHidden;
     if (_sidebarHidden) {
-        leading = MAX(OTChatMargin,OTWindowControlsInset(self));
-        NSRect backFrame = NSMakeRect(leading,(OTTitlebarHeight-40)/2,40,40);
-        OTChatSurface *back = [self controlGroup:backFrame radius:20 interactive:YES];
-        leading = NSMaxX(backFrame)+8;
-        [self button:back frame:NSMakeRect(0,0,40,40) title:threadOnly ? @"Close thread" : @"Show chats" icon:@"chevron.left"
-               event:action(threadOnly ? @"CloseThread" : @"ToggleSidebar",nil,nil)];
+        OTStyleCircle(_back,[self useGlass]);
+        _back.frame = OTBackButtonFrame(self);
+        _back.accessibilityLabel = _back.toolTip = threadOnly ? @"Close thread" : @"Show chats";
+        _back.cell.representedObject = action(threadOnly ? @"CloseThread" : @"ToggleSidebar",nil,nil);
+        leading = NSMaxX(_back.frame)+8;
     }
     if (!_room) {
         _latest.hidden = YES;
@@ -1508,13 +1518,7 @@ static NSString *messageStatus(NSDictionary *msg) {
     [_chrome finish];
     NSRect visible = self.activeScroll.frame;
     _latest.frame = NSMakeRect(NSMaxX(visible)-55,NSMaxY(visible)-44,36,36);
-    _latest.bezelStyle = NSBezelStyleCircular;
-#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
-    if (@available(macOS 26.0,*)) {
-        if (OTUseGlass()) _latest.bezelStyle = NSBezelStyleGlass;
-        _latest.borderShape = NSControlBorderShapeCircle;
-    }
-#endif
+    OTStyleCircle(_latest,[self useGlass]);
     // Closing a thread and dismissing an inspector can take separate updates.
     if (_pendingJump && _jumpScroll == self.activeScroll && ![_model[@"panel"] length]) {
         [self highlight:_pendingJump in:_jumpScroll.documentView];

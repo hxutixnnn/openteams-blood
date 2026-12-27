@@ -183,10 +183,13 @@ static const CGFloat OTInset = 16;
     return self;
 }
 
+- (NSView *)transitionView { return _compact ? _scroll : self; }
 - (void)setCompact:(BOOL)compact {
     if (_compact == compact) return;
+    [self.transitionView.layer removeAnimationForKey:@"ot.navigation"];
     _compact = compact;
     _edge.hidden = compact || _inSidebar;
+    if (!_inSidebar) OTStyleBackButton(_close,compact);
     self.needsLayout = YES;
 }
 - (void)setInSidebar:(BOOL)inSidebar {
@@ -206,12 +209,13 @@ static const CGFloat OTInset = 16;
     [super layout];
     CGFloat width = NSWidth(self.bounds);
     CGFloat top = _inSidebar || _compact ? OTTitlebarHeight : 58;
-    CGFloat insetLeft = MAX(14,OTWindowControlsInset(self));
-    CGFloat leading = _inSidebar ? insetLeft : insetLeft+36;
+    if (_compact && !_inSidebar) OTStyleCircle(_close,OTUseGlass());
+    _close.frame = _inSidebar ? NSMakeRect(width-44,(top-32)/2,32,32)
+        : _compact ? OTBackButtonFrame(self) : NSMakeRect(14,(top-32)/2,32,32);
+    CGFloat leading = _inSidebar ? MAX(14,OTWindowControlsInset(self)) : NSMaxX(_close.frame)+8;
     CGFloat trailing = _inSidebar ? 50 : 14;
     CGFloat titleWidth = MIN(MAX(1,width-leading-trailing),ceil(_heading.intrinsicContentSize.width)+6);
     _heading.frame = NSMakeRect(MAX(leading,floor((width-titleWidth)/2)),(top-22)/2+2,titleWidth,22);
-    _close.frame = NSMakeRect(_inSidebar ? width-44 : insetLeft,(top-32)/2,32,32);
     _line.frame = NSMakeRect(OTInset,top-1,MAX(1,width-2*OTInset),1);
     BOOL search = [_state[@"panel"] isEqual:@"search"];
     _line.hidden = search;

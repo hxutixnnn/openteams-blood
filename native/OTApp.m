@@ -520,9 +520,11 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     _window.opaque = !_backdrop;
     _sidebar.needsLayout = YES;
     _sidebar.page.needsLayout = YES;
+    _inspector.needsLayout = YES;
+    _inspector.needsDisplay = YES;
     _window.backgroundColor = _backdrop ? NSColor.clearColor : NSColor.windowBackgroundColor;
     if (!OTMotionEnabled()) [_welcome.layer removeAnimationForKey:@"ot.navigation"];
-    for (NSView *view in @[_sidebar,_sidebar.currentContent,_detail,_conversation,_inspector,_banner]) {
+    for (NSView *view in @[_sidebar,_sidebar.currentContent,_detail,_conversation,_conversation.activeScroll,_inspector.transitionView,_banner]) {
         if (!OTMotionEnabled()) [view.layer removeAnimationForKey:@"ot.navigation"];
         view.needsDisplay = YES;
     }
@@ -557,16 +559,15 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     BOOL onlyPanel = self.compact && !_inspector.hidden;
     _inspector.compact = onlyPanel;
     _conversation.hidden = !_welcome.hidden || onlyPanel;
-    CGFloat panel = _inspector.hidden ? 0 : OTInspectorWidth;
+    CGFloat panel = onlyPanel ? width : OTInspectorWidth;
     CGFloat button = _reconnect.hidden ? 0 : 110;
     CGFloat left = MAX(controls,12);
     _banner.frame = NSMakeRect(left,height-inset+floor((inset-18)/2),MAX(1,width-left-12-button),18);
     _reconnect.frame = NSMakeRect(width-116,height-(inset+30)/2,108,30);
     _conversation.sidebarHidden = !_sidebar.superview;
-    if (!onlyPanel) _conversation.frame = NSMakeRect(0,0,MAX(1,width-panel),MAX(1,height-inset));
-    CGFloat x = onlyPanel ? floor((width-panel)/2) : width-panel;
-    if (onlyPanel && x != NSMinX(_inspector.frame)) _inspector.needsLayout = YES;
-    _inspector.frame = NSMakeRect(x,0,OTInspectorWidth,MAX(1,height-inset));
+    CGFloat paneHeight = MAX(1,height-inset);
+    if (!onlyPanel) _conversation.frame = NSMakeRect(0,0,_inspector.hidden ? width : MAX(1,width-panel),paneHeight);
+    _inspector.frame = NSMakeRect(width-panel,0,panel,paneHeight);
 }
 - (void)arrange {
     BOOL left = OTInSidebar(_model[@"panel"]);
@@ -580,7 +581,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
         if (!_sidebar.superview) [_split addSubview:_sidebar];
         [_detail removeFromSuperview];
         [_split adjustSubviews];
-        if (!wasList && _shown) OTTransition(_sidebar,-28,NO);
+        if (!wasList && _shown) OTTransition(_sidebar.currentContent,-28,NO);
         return;
     }
     if (!_detail.superview) [_split addSubview:_detail];
@@ -594,8 +595,8 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
         if (fabs(NSWidth(_sidebar.frame)-desired) > 0.5) [_split setPosition:desired ofDividerAtIndex:0];
     }
     [self layoutDetail];
-    if (wasList && _shown) OTTransition(_detail,28,NO);
-    else if (rail && !hadSidebar && _shown) OTTransition(_sidebar,-16,NO);
+    if (wasList && _shown) OTTransition(_conversation.activeScroll,28,NO);
+    else if (rail && !hadSidebar && _shown) OTTransition(_sidebar.currentContent,-16,NO);
 }
 - (void)apply:(NSDictionary *)model {
     BOOL signedOut = [model[@"signed_out"] boolValue];
@@ -699,9 +700,9 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     [_inspector apply:left ? @{} : model];
     if (previous) {
         if (welcome != wasWelcome) {
-            OTTransition(welcome ? _welcome : _conversation,12,NO);
+            OTTransition(welcome ? _welcome : _conversation.activeScroll,12,NO);
         } else if (![previousPanel isEqual:newPanel]) {
-            if (newPanel.length && !left) OTTransition(_inspector,returning ? -24 : 24,NO);
+            if (newPanel.length && !left) OTTransition(_inspector.transitionView,returning ? -24 : 24,NO);
             else if (hadSidebar && _sidebar.superview && (left || OTInSidebar(previousPanel))) {
                 BOOL backward = left ? returning || [newPanel isEqual:@"people"] : ![previousPanel isEqual:@"people"];
                 OTTransition(_sidebar.currentContent,backward ? -16 : 16,NO);

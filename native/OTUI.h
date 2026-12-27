@@ -18,6 +18,11 @@ static inline CGFloat OTWindowControlsInset(NSView *view) {
     return NSIntersectsRect(button,view.bounds) ? NSMaxX(button)+OTChatMargin : 0;
 }
 
+static inline NSRect OTBackButtonFrame(NSView *view) {
+    CGFloat left = MAX(OTChatMargin,OTWindowControlsInset(view));
+    return NSMakeRect(left,(OTTitlebarHeight-40)/2,40,40);
+}
+
 static inline NSColor *OTRGB(unsigned rgb) {
     return [NSColor colorWithSRGBRed:(rgb>>16)/255. green:((rgb>>8)&255)/255. blue:(rgb&255)/255. alpha:1];
 }
@@ -28,6 +33,7 @@ static inline NSColor *OTColor(unsigned light, unsigned dark) {
     }];
 }
 static inline NSColor *OTAccent(void) { return OTColor(0x404FC0,0xB5BFFF); }
+
 static inline NSColor *OTSelection(void) { return OTColor(0x495BC3,0x4055AE); }
 static inline NSColor *OTCanvas(void) { return OTColor(0xF0F3F9,0x141722); }
 static inline NSColor *OTSidebarColor(void) { return OTColor(0xFFFFFF,0x202532); }
@@ -86,6 +92,26 @@ static inline BOOL OTUseGlass(void) {
     return NO;
 }
 
+static inline void OTStyleCircle(NSButton *button, BOOL glass) {
+    NSBezelStyle style = NSBezelStyleCircular;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if (@available(macOS 26.0,*)) {
+        if (glass && NSApp.activationPolicy != NSApplicationActivationPolicyProhibited) style = NSBezelStyleGlass;
+        if (button.borderShape != NSControlBorderShapeCircle) button.borderShape = NSControlBorderShapeCircle;
+    }
+#endif
+    if (button.bezelStyle != style) button.bezelStyle = style;
+}
+
+static inline void OTStyleBackButton(NSButton *button, BOOL prominent) {
+    NSImage *icon = [NSImage imageWithSystemSymbolName:@"chevron.left" accessibilityDescription:nil];
+    if (prominent) icon = [icon imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:18 weight:NSFontWeightRegular]];
+    button.image = icon;
+    button.imagePosition = NSImageOnly;
+    button.contentTintColor = prominent ? NSColor.labelColor : OTAccent();
+    button.bordered = prominent;
+}
+
 static inline void OTDrawPane(NSView *view, NSColor *color, CGFloat alpha) {
     NSColor *fill = OTUseGlass() ? [color colorWithAlphaComponent:alpha] : color;
     [fill setFill];
@@ -130,6 +156,7 @@ typedef void (^OTEmit)(NSString *action, unsigned long long number, NSString *va
 @end
 
 @interface OTConversation : NSView
+@property(readonly) NSScrollView *activeScroll;
 - (instancetype)initWithEmit:(OTEmit)emit;
 - (void)apply:(NSDictionary *)model;
 - (void)focusComposer;
@@ -145,6 +172,7 @@ static inline BOOL OTInSidebar(NSString *panel) {
 }
 
 @interface OTInspector : NSView
+@property(readonly) NSView *transitionView;
 @property(readonly) NSArray *matchingChats;
 @property(nonatomic) BOOL compact;
 @property(nonatomic) BOOL inSidebar, showsChild;

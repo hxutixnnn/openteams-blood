@@ -94,6 +94,44 @@ static void checkWindowControls(OTApp *app) {
     puts("PASS native window buttons align with chat actions, clear compact banners and hide in full screen");
 }
 
+static void checkTitlebarNavigation(OTApp *app) {
+    NSMutableDictionary *state = sample();
+    state[@"panel"] = @"";
+    app.showList = NO;
+    for (NSNumber *width in @[@390,@699,@1160]) {
+        [app.window setContentSize:NSMakeSize(width.doubleValue,520)];
+        [app arrange];
+        present(app,state);
+        NSRect title = buttonRect(control(app.conversation,NSButton.class,@"Conversation info"));
+        if (!app.compact) {
+            NSPoint middle = [app.conversation convertPoint:NSMakePoint(NSMidX(app.conversation.bounds),30) toView:nil];
+            NSView *hit = [app.window.contentView.superview hitTest:middle];
+            assert(NSMaxX(title) < middle.x && ![hit isKindOfClass:NSControl.class]);
+            continue;
+        }
+        NSRect back = buttonRect(control(app.conversation,NSButton.class,@"Show chats"));
+        assert(NSMaxX(back) < NSMinX(title));
+        app.shown = YES;
+        [app enqueue:@"ToggleSidebar" number:0 value:nil extra:nil];
+        assert(app.sidebar.superview && ![app.sidebar.layer animationForKey:@"ot.navigation"]);
+        [app enqueue:@"ToggleSidebar" number:0 value:nil extra:nil];
+        assert(app.detail.superview && ![app.detail.layer animationForKey:@"ot.navigation"]);
+        state[@"panel"] = @"info";
+        present(app,state);
+        assert(NSEqualRects(app.inspector.frame,app.detail.bounds));
+        assert(![app.inspector.layer animationForKey:@"ot.navigation"]);
+        assert(NSEqualRects(back,buttonRect(control(app.inspector,NSButton.class,@"Close inspector"))));
+        state[@"panel"] = @"";
+        state[@"open_thread_msg_id"] = @1;
+        present(app,state);
+        if (width.intValue==390)
+            assert(NSEqualRects(back,buttonRect(control(app.conversation,NSButton.class,@"Close thread"))));
+        state[@"open_thread_msg_id"] = @0;
+        app.shown = NO;
+    }
+    puts("PASS blank space for dragging the wide title bar and a stable Back button in single-pane views");
+}
+
 // A visible editor can still be painted over by a sibling during a full repaint.
 static void checkConversationTitle(OTApp *app) {
     NSView *root = app.split;
@@ -1095,6 +1133,7 @@ int main(void) {
         checkThreadJumps(app);
         checkRecovery(app,sample());
         checkWindowControls(app);
+        checkTitlebarNavigation(app);
         return 0;
     }
 }
