@@ -225,8 +225,15 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 }
 @end
 
+@interface OTChatBrowser : NSView
+@end
+@implementation OTChatBrowser
+- (BOOL)isFlipped { return YES; }
+@end
+
 @interface OTSidebar () <NSTableViewDataSource,NSTableViewDelegate,NSSearchFieldDelegate>
 @property (copy) OTEmit emit;
+@property OTChatBrowser *browser;
 @property NSSearchField *search;
 @property OTSegmentBar *filter;
 @property OTTabBar *navigation;
@@ -246,6 +253,12 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 - (instancetype)initWithEmit:(OTEmit)emit {
     if ((self = [super initWithFrame:NSMakeRect(0,0,280,700)])) {
         _emit = [emit copy];
+        _browser = [OTChatBrowser new];
+        [self addSubview:_browser];
+        _page = [[OTInspector alloc] initWithEmit:emit];
+        _page.inSidebar = YES;
+        _page.hidden = YES;
+        [self addSubview:_page];
         _heading = line(OTTitleSize,NSFontWeightSemibold);
         _heading.stringValue = @"Chats";
         _heading.alignment = NSTextAlignmentCenter;
@@ -256,12 +269,14 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
         _compose.toolTip = _compose.accessibilityLabel = @"New Chat";
         _compose.image = [_compose.image imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:17 weight:NSFontWeightMedium]];
         _navigation = [[OTTabBar alloc] initWithTarget:self];
-        _global = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"magnifyingglass" accessibilityDescription:@"Search Teams"]
-                                    target:self action:@selector(openSearch:)];
-        _global.bordered = NO;
+        _global = [NSButton buttonWithTitle:@"  Search   ⌘K" target:self action:@selector(openSearch:)];
+        _global.image = [NSImage imageWithSystemSymbolName:@"magnifyingglass" accessibilityDescription:nil];
+        _global.imagePosition = NSImageLeading;
+        _global.bezelStyle = NSBezelStyleRounded;
+        _global.accessibilityLabel = @"Search Teams";
         _global.toolTip = @"Search Teams (⌘K)";
-        _global.contentTintColor = OTAccent();
-        [self addSubview:_global];
+        _global.contentTintColor = NSColor.secondaryLabelColor;
+        [_browser addSubview:_global];
         _search = [NSSearchField new];
         _search.placeholderString = @"Filter chats";
         _search.accessibilityLabel = @"Filter conversations";
@@ -280,7 +295,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
         _saved.contentTintColor = OTAccent();
         _saved.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
         _saved.accessibilityLabel = @"Saved Messages";
-        [self addSubview:_saved];
+        [_browser addSubview:_saved];
         _list = [[OTChatList alloc] initWithFrame:self.bounds];
         __weak OTSidebar *weak = self;
         _list.roomMenu = ^NSMenu *(NSInteger row) { return [weak menuForRow:row]; };
@@ -310,7 +325,8 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
         _reconnect = [NSButton buttonWithTitle:@"Reconnect" target:self action:@selector(reconnectAccount:)];
         _reconnect.accessibilityLabel = @"Reconnect";
         _reconnect.hidden = YES;
-        for (NSView *v in @[_heading,_reconnect,_compose,_search,_filter,_scroll,_empty,_clear,_navigation]) [self addSubview:v];
+        for (NSView *v in @[_heading,_reconnect,_compose,_search,_filter,_scroll,_empty,_clear]) [_browser addSubview:v];
+        [self addSubview:_navigation];
     }
     return self;
 }
@@ -323,15 +339,16 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 - (void)layout {
     [super layout];
     CGFloat width = self.bounds.size.width;
+    _browser.frame = self.bounds;
+    _page.frame = NSMakeRect(0,0,width,MAX(1,NSHeight(self.bounds)-OTTabHeight-2*OTTabInset));
     _heading.frame = NSMakeRect((width-100)/2,11,100,22);
     _reconnect.hidden = !_reconnect.enabled || !_listOnly;
     _reconnect.frame = NSMakeRect(width-116,7,108,30);
     _heading.hidden = !_reconnect.hidden && width < 340;
-    _compose.hidden = _global.hidden = !_reconnect.hidden;
-    _global.frame = NSMakeRect(width-75,5,32,34);
+    _compose.hidden = !_reconnect.hidden;
     _compose.frame = NSMakeRect(width-44,5,36,34);
     CGFloat top = 46;
-    _search.frame = NSMakeRect(12,top,width-24,28);
+    _global.frame = _search.frame = NSMakeRect(12,top,width-24,28);
     _filter.frame = NSMakeRect(OTTabInset,NSMaxY(_search.frame)+6,width-2*OTTabInset,OTFilterHeight);
     CGFloat listTop = NSMaxY(_filter.frame)+8;
     _saved.frame = NSMakeRect(18,listTop,width-36,35);
@@ -349,15 +366,30 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 - (void)newChat:(id)sender { _emit(@"OpenNewChat",0,@"",@""); }
 - (void)navigate:(id)sender {
     NSInteger index = [sender tag];
-    if (index < 0 || (index == _destination && index != 1)) return;
+    if (index < 0 || (index == _destination && index != 1 && !_page.showsChild)) return;
     _emit(@[@"TogglePeoplePanel",@"ShowConversation",@"ToggleStatusPanel"][index],0,@"",@"");
 }
 - (void)openSearch:(id)sender { _emit(@"OpenSearch",0,@"",@""); }
 - (void)savedMessages:(id)sender { _emit(@"ToggleSavedPanel",0,@"",@""); }
 - (void)scrollToTop { [_list scrollPoint:NSZeroPoint]; }
-- (void)focusSearch { [self.window makeFirstResponder:_search]; [_search selectText:nil]; }
+- (void)showFilter:(BOOL)filter {
+    _search.hidden = !filter;
+    _global.hidden = filter;
+}
+- (void)focusSearch {
+    [self showFilter:YES];
+    [self.window makeFirstResponder:_search];
+    [_search.currentEditor selectAll:nil];
+}
+- (void)controlTextDidEndEditing:(NSNotification *)note {
+    [self showFilter:_search.stringValue.length || !_global.enabled];
+}
 - (BOOL)clearSearch {
-    if (!_search.stringValue.length) return NO;
+    if (!_search.stringValue.length) {
+        if (!_search.currentEditor) return NO;
+        [self.window makeFirstResponder:nil];
+        return YES;
+    }
     _search.stringValue = @"";
     [self searchChanged:nil];
     return YES;
@@ -458,13 +490,20 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 }
 - (void)apply:(NSDictionary *)model {
     _applying = YES;
+    NSString *panel = model[@"panel"];
+    BOOL left = OTInSidebar(panel);
+    _browser.hidden = left;
+    _page.hidden = !left;
+    [_page apply:left || [model[@"signed_out"] boolValue] ? model : @{}];
     _reconnect.enabled = [model[@"reconnect"] boolValue];
     _compose.enabled = _global.enabled = ![model[@"recovering"] boolValue];
-    _destination = [model[@"panel"] isEqual:@"people"] ? 0 : [model[@"panel"] isEqual:@"status"] ? 2 : 1;
+    if (!_page.showsChild)
+        _destination = [panel isEqual:@"people"] ? 0 : [panel isEqual:@"status"] ? 2 : 1;
     _navigation.selected = _destination;
     _navigation.buttons.firstObject.enabled = _saved.enabled = ![model[@"recovering"] boolValue];
     NSString *query = model[@"search"];
     if (![_search.stringValue isEqual:query] && !_search.currentEditor) _search.stringValue = query;
+    [self showFilter:query.length || _search.currentEditor || !_global.enabled];
     NSInteger tab = [model[@"filter_tab"] integerValue];
     BOOL filtered = _rows && _lastFilter != tab;
     _lastFilter = tab;

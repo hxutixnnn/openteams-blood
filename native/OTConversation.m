@@ -978,14 +978,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     NSMenu *menu = [NSMenu new];
     NSArray *actions = @[
         @[@"Conversation info",@"info.circle",@"ToggleInfoPanel"],
-        @[@"Search Teams",@"magnifyingglass",@"OpenSearch"],
-        @[@"New chat",@"square.and.pencil",@"OpenNewChat"],
         @[@"Chat tabs",@"rectangle.split.3x1",@"ToggleTabsPanel"],
-        @[@"Meetings",@"video",@"ToggleMeetingsPanel"],
-        @[@"People",@"person.2",@"TogglePeoplePanel"],
-        @[@"Saved messages",@"bookmark",@"ToggleSavedPanel"],
-        @[@"Account",@"person.crop.circle",@"ToggleStatusPanel"],
-        @[@"Switch appearance",@"circle.lefthalf.filled",@"ToggleTheme"],
         @[@"Toggle sidebar",@"sidebar.left",@"ToggleSidebar"]
     ];
     for (NSArray *item in actions) if (!channel || ![item[2] isEqual:@"ToggleTabsPanel"])

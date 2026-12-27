@@ -81,8 +81,13 @@ typedef void (^OTEmit)(NSString *action, unsigned long long number, NSString *va
 - (void)scrollToLatest;
 @end
 
+static inline BOOL OTInSidebar(NSString *panel) {
+    return [@[@"search", @"people", @"status", @"meetings", @"saved"] containsObject:panel];
+}
+
 @interface OTInspector : NSView
 @property(nonatomic) BOOL compact;
+@property(nonatomic) BOOL inSidebar, showsChild;
 - (void)focusField;
 - (instancetype)initWithEmit:(OTEmit)emit;
 - (void)apply:(NSDictionary *)model;
@@ -94,6 +99,7 @@ typedef void (^OTEmit)(NSString *action, unsigned long long number, NSString *va
 
 @interface OTSidebar : NSView
 @property(nonatomic) BOOL listOnly;
+@property(readonly) OTInspector *page;
 - (instancetype)initWithEmit:(OTEmit)emit;
 - (void)apply:(NSDictionary *)model;
 - (void)focusSearch;

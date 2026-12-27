@@ -35,7 +35,6 @@ static BOOL OTFileLink(NSString *link) {
 }
 
 static const CGFloat OTInset = 16;
-static const CGFloat OTBodyWidth = 292;
 
 @interface OTInspector () <NSSearchFieldDelegate, NSTableViewDelegate, NSTableViewDataSource>
 @end
@@ -52,7 +51,9 @@ static const CGFloat OTBodyWidth = 292;
     NSString *_fieldKey;
     NSString *_lastText;
     NSDictionary *_state;
-    CGFloat _y;
+    CGFloat _y, _bodyWidth;
+    OTInspectorDocument *_searchHeader;
+    NSBox *_line;
     NSBox *_edge;
     NSButton *_close;
     NSMutableDictionary *_positions;
@@ -88,22 +89,64 @@ static const CGFloat OTBodyWidth = 292;
     [self refreshStyle:nil];
     [self addSubview:close];
 
-    NSBox *line = [[NSBox alloc] initWithFrame:NSMakeRect(OTInset, 57, 340 - 2 * OTInset, 1)];
+    NSBox *line = _line = [[NSBox alloc] initWithFrame:NSMakeRect(OTInset, 57, 340 - 2 * OTInset, 1)];
     line.boxType = NSBoxSeparator;
     line.autoresizingMask = NSViewWidthSizable;
     [self addSubview:line];
 
     _scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(8, 58, 332, NSHeight(self.bounds) - 58 - 16)];
-    _scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    _scroll.automaticallyAdjustsContentInsets = NO;
+    _searchHeader = [OTInspectorDocument new];
+    [self addSubview:_searchHeader];
     _scroll.hasVerticalScroller = YES;
     _scroll.drawsBackground = NO;
-    _body = [[OTInspectorDocument alloc] initWithFrame:NSMakeRect(0, 0, OTBodyWidth + 2 * OTInset, 1)];
+    _bodyWidth = 292;
+    _body = [[OTInspectorDocument alloc] initWithFrame:NSMakeRect(0, 0, _bodyWidth + 2 * OTInset, 1)];
     _scroll.documentView = _body;
     [self addSubview:_scroll];
     return self;
 }
 
-- (void)setCompact:(BOOL)compact { _compact = compact; _edge.hidden = compact; }
+- (void)setCompact:(BOOL)compact { _compact = compact; _edge.hidden = compact || _inSidebar; }
+- (void)setInSidebar:(BOOL)inSidebar {
+    _inSidebar = inSidebar;
+    _edge.hidden = inSidebar || _compact;
+    _close.image = [NSImage imageWithSystemSymbolName:inSidebar ? @"xmark" : @"chevron.left" accessibilityDescription:nil];
+    if (inSidebar) {
+        _close.bordered = NO;
+        _close.contentTintColor = OTAccent();
+    }
+    _close.accessibilityLabel = inSidebar ? @"Close sidebar page" : @"Close inspector";
+    self.needsLayout = YES;
+}
+- (void)setShowsChild:(BOOL)showsChild {
+    if (_showsChild == showsChild) return;
+    _showsChild = showsChild;
+    _close.image = [NSImage imageWithSystemSymbolName:showsChild ? @"chevron.left" : @"xmark" accessibilityDescription:nil];
+    _close.accessibilityLabel = showsChild ? @"Back" : @"Close sidebar page";
+}
+- (void)layout {
+    [super layout];
+    CGFloat width = NSWidth(self.bounds);
+    CGFloat top = _inSidebar ? 46 : 58;
+    CGFloat leading = _inSidebar ? 80 : 50;
+    CGFloat titleWidth = MIN(MAX(1,width-leading-50),ceil(_heading.intrinsicContentSize.width)+6);
+    _heading.frame = NSMakeRect(MAX(leading,floor((width-titleWidth)/2)),(top-22)/2,titleWidth,22);
+    _close.frame = NSMakeRect(_inSidebar ? width-44 : 14,(top-32)/2,32,32);
+    _line.frame = NSMakeRect(OTInset,top-1,MAX(1,width-2*OTInset),1);
+    BOOL search = [_state[@"panel"] isEqual:@"search"];
+    _line.hidden = search;
+    _searchHeader.hidden = !search;
+    _searchHeader.frame = NSMakeRect(0,top,width,OTFilterHeight+42);
+    if (search) top += NSHeight(_searchHeader.frame);
+    CGFloat inset = _inSidebar ? 0 : 8;
+    _scroll.frame = NSMakeRect(inset,top,MAX(1,width-inset),MAX(1,NSHeight(self.bounds)-top-2*inset));
+    CGFloat available = MAX(1,MIN(width-2*inset,_scroll.contentSize.width)-2*OTInset);
+    if (_bodyWidth != available) {
+        _bodyWidth = available;
+        if (_state) [self renderBody];
+    }
+}
 - (void)refreshStyle:(NSNotification *)note {
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
     if (@available(macOS 26.0,*)) {
@@ -119,11 +162,14 @@ static const CGFloat OTBodyWidth = 292;
     [_field selectText:nil];
 }
 - (void)closePanel:(id)sender {
+    if (_inSidebar) {
+        _emit(@"Back",0,@"",@"");
+        return;
+    }
     NSString *action = @{
-        @"search": @"ToggleSearchPanel", @"status": @"ToggleStatusPanel", @"people": @"TogglePeoplePanel",
-        @"meetings": @"ToggleMeetingsPanel", @"tabs": @"ToggleTabsPanel", @"forward": @"CloseForward",
+        @"tabs": @"ToggleTabsPanel", @"forward": @"CloseForward",
         @"schedule": @"ToggleSchedulePanel", @"manage": @"ToggleManagePanel", @"gif": @"ToggleGifPanel",
-        @"file": @"CloseFilePreview", @"saved": @"ToggleSavedPanel", @"info": @"ToggleInfoPanel"
+        @"file": @"CloseFilePreview", @"info": @"ToggleInfoPanel"
     }[_state[@"panel"] ?: @""];
     if (action) _emit(action, 0, @"", @"");
 }
@@ -177,8 +223,8 @@ static const CGFloat OTBodyWidth = 292;
 - (void)buttons:(NSArray<OTInspectorButton *> *)buttons {
     CGFloat x = OTInset;
     for (OTInspectorButton *button in buttons) {
-        CGFloat width = MIN(OTBodyWidth, ceil(button.intrinsicContentSize.width) + 4);
-        if (x + width > OTInset + OTBodyWidth) {
+        CGFloat width = MIN(_bodyWidth, ceil(button.intrinsicContentSize.width) + 4);
+        if (x + width > OTInset + _bodyWidth) {
             x = OTInset;
             _y += 32;
         }
@@ -196,9 +242,9 @@ static const CGFloat OTBodyWidth = 292;
     label.textColor = heading ? NSColor.labelColor : NSColor.secondaryLabelColor;
     label.selectable = YES;
     label.lineBreakMode = NSLineBreakByWordWrapping;
-    label.preferredMaxLayoutWidth = OTBodyWidth;
-    CGFloat height = ceil([label.cell cellSizeForBounds:NSMakeRect(0, 0, OTBodyWidth, CGFLOAT_MAX)].height);
-    label.frame = NSMakeRect(OTInset, _y, OTBodyWidth, height + 2);
+    label.preferredMaxLayoutWidth = _bodyWidth;
+    CGFloat height = ceil([label.cell cellSizeForBounds:NSMakeRect(0, 0, _bodyWidth, CGFLOAT_MAX)].height);
+    label.frame = NSMakeRect(OTInset, _y, _bodyWidth, height + 2);
     [_body addSubview:label];
     _y += height + 7;
 }
@@ -207,7 +253,7 @@ static const CGFloat OTBodyWidth = 292;
 - (void)detail:(NSString *)text { [self label:text heading:NO]; }
 
 - (void)separator {
-    NSBox *line = [[NSBox alloc] initWithFrame:NSMakeRect(OTInset, _y + 4, OTBodyWidth, 1)];
+    NSBox *line = [[NSBox alloc] initWithFrame:NSMakeRect(OTInset, _y + 4, _bodyWidth, 1)];
     line.boxType = NSBoxSeparator;
     [_body addSubview:line];
     _y += 18;
@@ -225,17 +271,17 @@ static const CGFloat OTBodyWidth = 292;
         _field.delegate = self;
         _field.usesSingleLineMode = YES;
         _field.lineBreakMode = NSLineBreakByTruncatingTail;
-        [_body addSubview:_field];
+        [([key isEqual:@"server_search"] ? _searchHeader : _body) addSubview:_field];
     }
     _field.placeholderString = placeholder;
     [_field setAccessibilityLabel:placeholder];
-    CGFloat width = OTBodyWidth;
+    CGFloat width = _bodyWidth;
     if (title.length) {
         OTInspectorButton *button = [self button:title event:submit];
         CGFloat w = ceil(button.intrinsicContentSize.width) + 4;
         width -= w + 6;
         button.frame = NSMakeRect(OTInset + width + 6, _y - 2, w, 32);
-        [_body addSubview:button];
+        [_field.superview addSubview:button];
     }
     _field.frame = NSMakeRect(OTInset, _y, width, 28);
     _y += 40;
@@ -298,7 +344,7 @@ static const CGFloat OTBodyWidth = 292;
 - (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
     OTRoomCell *cell = [table makeViewWithIdentifier:@"result" owner:self];
     if (!cell) {
-        cell = [[OTRoomCell alloc] initWithFrame:NSMakeRect(0,0,OTBodyWidth,70)];
+        cell = [[OTRoomCell alloc] initWithFrame:NSMakeRect(0,0,_bodyWidth,70)];
         cell.identifier = @"result";
     }
     [cell configure:_matches[row]];
@@ -316,23 +362,27 @@ static const CGFloat OTBodyWidth = 292;
         _tabs = [[OTSegmentBar alloc] initWithLabels:@[@"Chats", @"Messages", @"People"] target:self action:@selector(selectSearchTab:)];
         _tabs.control.accessibilityLabel = @"Search type";
         _tabs.control.segmentDistribution = NSSegmentDistributionFillEqually;
-        [_body addSubview:_tabs];
+        [_searchHeader addSubview:_tabs];
     }
     _tabs.control.selectedSegment = (mode+1)%3;
-    _tabs.frame = NSMakeRect(OTInset, _y, OTBodyWidth, OTFilterHeight);
-    _y = NSMaxY(_tabs.frame) + 10;
+    _y = 0;
+    [self field:mode == 2 ? @"Search chats" : directory ? @"Search people" : @"Search messages"
+            key:@"server_search" event:@"ServerSearchChange"
+         submit:mode == 2 ? @"SelectRoom" : @"RunServerSearch" title:mode == 2 ? nil : @"Search"];
+    _tabs.frame = NSMakeRect(OTInset,34,_bodyWidth,OTFilterHeight);
+    _y = 0;
     if (mode == 2) {
-        [self field:@"Search chats" key:@"server_search" event:@"ServerSearchChange" submit:@"SelectRoom" title:nil];
         NSString *query = [_state[@"server_search"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         NSMutableArray *matches = [NSMutableArray array];
         for (NSDictionary *room in _state[@"rooms"]) {
             if (query.length && ![room[@"title"] localizedCaseInsensitiveContainsString:query] &&
-                ![room[@"topic"] localizedCaseInsensitiveContainsString:query]) continue;
+                ![room[@"topic"] localizedCaseInsensitiveContainsString:query] &&
+                ![room[@"preview"] localizedCaseInsensitiveContainsString:query]) continue;
             [matches addObject:room];
         }
         _matches = matches;
         if (matches.count) {
-            NSTableView *list = [[NSTableView alloc] initWithFrame:NSMakeRect(OTInset,_y,OTBodyWidth,70*matches.count)];
+            NSTableView *list = [[NSTableView alloc] initWithFrame:NSMakeRect(0,_y,_bodyWidth+2*OTInset,70*matches.count)];
             list.headerView = nil;
             list.style = NSTableViewStylePlain;
             list.rowHeight = 70;
@@ -340,7 +390,9 @@ static const CGFloat OTBodyWidth = 292;
             list.backgroundColor = NSColor.clearColor;
             list.accessibilityLabel = @"Matching chats";
             NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:@"chat"];
-            column.width = OTBodyWidth;
+            column.resizingMask = NSTableColumnNoResizing;
+            column.width = _bodyWidth + 2 * OTInset;
+            list.columnAutoresizingStyle = NSTableViewNoColumnAutoresizing;
             [list addTableColumn:column];
             list.delegate = self;
             list.dataSource = self;
@@ -353,8 +405,6 @@ static const CGFloat OTBodyWidth = 292;
         }
         return;
     }
-    [self field:directory ? @"Search people" : @"Search messages" key:@"server_search"
-          event:@"ServerSearchChange" submit:@"RunServerSearch" title:@"Search"];
     if (![_state[@"search_complete"] boolValue]) {
         if (![_state[@"loading"] boolValue])
             [self detail:directory ? @"Find someone to start a one-on-one chat." : @"Search messages across Teams."];
@@ -388,7 +438,7 @@ static const CGFloat OTBodyWidth = 292;
 - (void)options:(NSString *)label titles:(NSArray *)titles values:(NSArray *)values
          active:(NSString *)active event:(NSString *)event {
     [self title:label];
-    NSPopUpButton *menu = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(OTInset, _y, OTBodyWidth, 28) pullsDown:NO];
+    NSPopUpButton *menu = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(OTInset, _y, _bodyWidth, 28) pullsDown:NO];
     [menu setAccessibilityLabel:label];
     [menu addItemsWithTitles:titles];
     for (NSUInteger i = 0; i < values.count; i++) [menu itemAtIndex:i].representedObject = values[i];
@@ -420,7 +470,7 @@ static const CGFloat OTBodyWidth = 292;
     [self options:@"Work location" titles:@[@"No location", @"Office", @"Remote", @"Time off"]
            values:@[@"", @"Office", @"Remote", @"TimeOff"] active:_state[@"work_location"] event:@"SetWorkLocation"];
     [self separator];
-    [self buttons:@[[self button:@"Meetings" event:@"ToggleMeetingsPanel"],[self button:@"Saved" event:@"ToggleSavedPanel"],
+    [self buttons:@[[self button:@"Meetings" event:@"ToggleMeetingsPanel"],[self button:@"Saved Messages" event:@"ToggleSavedPanel"],
                     [self button:[_state[@"dark_mode"] boolValue] ? @"Use light theme" : @"Use dark theme"
                            event:@"ToggleTheme"]]];
 }
@@ -619,11 +669,36 @@ static const CGFloat OTBodyWidth = 292;
     }
 }
 
+- (void)renderBody {
+    NSString *panel = _state[@"panel"];
+    NSDictionary *state = _state;
+    BOOL hasRoom = [state[@"hasRoom"] boolValue];
+    BOOL roomPanel = state[@"hasRoom"] != nil;
+    for (NSView *view in _searchHeader.subviews.copy) if (view != _field && view != _tabs) [view removeFromSuperview];
+    for (NSView *view in _body.subviews.copy) if (view != _field && view != _tabs) [view removeFromSuperview];
+    _y = 16;
+    if (roomPanel) [self title:hasRoom ? state[@"room_title"] : @"Select a conversation first."];
+    if ([panel isEqual:@"search"]) [self search];
+    if ([panel isEqual:@"info"] && hasRoom) [self info];
+    if ([panel isEqual:@"status"]) [self status];
+    if ([panel isEqual:@"people"]) [self people];
+    if ([panel isEqual:@"meetings"]) [self meetings];
+    if ([panel isEqual:@"tabs"] && hasRoom) [self tabs];
+    if ([panel isEqual:@"forward"] && hasRoom) [self forward];
+    if ([panel isEqual:@"schedule"]) [self schedule:hasRoom];
+    if ([panel isEqual:@"manage"] && hasRoom) [self manage];
+    if ([panel isEqual:@"gif"] && hasRoom) [self gifs];
+    if ([panel isEqual:@"file"]) [self file];
+    if ([panel isEqual:@"saved"]) [self messages:state[@"saved_entries"] saved:YES];
+    if ([state[@"loading"] boolValue]) [self detail:@"Loading…"];
+    [_body setFrameSize:NSMakeSize(_bodyWidth + 2 * OTInset, _y + 16)];
+}
+
 - (void)apply:(NSDictionary *)model {
     NSString *panel = model[@"panel"] ?: @"";
     NSDictionary *titles = @{
-        @"search": @"Search Teams", @"status": @"Account", @"people": @"People",
-        @"meetings": @"Meetings & calendar", @"tabs": @"Chat tabs", @"forward": @"Forward message",
+        @"search": @"Search", @"status": @"Account", @"people": @"People",
+        @"meetings": @"Meetings", @"tabs": @"Chat tabs", @"forward": @"Forward message",
         @"schedule": @"Scheduled messages", @"manage": @"Manage conversation", @"gif": @"GIFs",
         @"file": @"File preview", @"saved": @"Saved Messages", @"info": @"Conversation Info"
     };
@@ -634,8 +709,9 @@ static const CGFloat OTBodyWidth = 292;
                        [_state[@"hasRoom"] boolValue] != hasRoom));
     if ([model[@"signed_out"] boolValue]) [_positions removeAllObjects];
     else if (switched && _state) _positions[_state[@"panel"]] = @(NSMinY(_scroll.documentVisibleRect));
-    if (switched) {
-        [_tabs removeFromSuperview];
+    if (switched && (_state || panel.length)) {
+        self.needsLayout = YES;
+        _searchHeader.subviews = @[];
         _tabs = nil;
         _matches = nil;
         _field.delegate = nil;
@@ -653,7 +729,7 @@ static const CGFloat OTBodyWidth = 292;
     NSDictionary *keys = @{
         @"info": @[@"messages"],
         @"search": @[@"rooms", @"server_search", @"search_tab", @"search_complete", @"search_hits", @"people_hits"],
-        @"status": @[@"account_label", @"status_detail", @"signed_out", @"dark_mode", @"own_availability", @"work_location"],
+        @"status": @[@"recovering", @"reconnect", @"account_label", @"status_detail", @"signed_out", @"dark_mode", @"own_availability", @"work_location"],
         @"people": @[@"last_invitation", @"contacts_list", @"selected_profile"],
         @"meetings": @[@"last_meeting", @"calendar_events"],
         @"tabs": @[@"chat_tabs"],
@@ -677,23 +753,7 @@ static const CGFloat OTBodyWidth = 292;
             || ![state[@"selected_profile"] ?: @{} isEqual:_state[@"selected_profile"] ?: @{}];
         _state = state;
         _heading.stringValue = titles[panel];
-        for (NSView *view in _body.subviews.copy) if (view != _field && view != _tabs) [view removeFromSuperview];
-        _y = 16;
-        if (roomPanel) [self title:hasRoom ? state[@"room_title"] : @"Select a conversation first."];
-        if ([panel isEqual:@"search"]) [self search];
-        if ([panel isEqual:@"info"] && hasRoom) [self info];
-        if ([panel isEqual:@"status"]) [self status];
-        if ([panel isEqual:@"people"]) [self people];
-        if ([panel isEqual:@"meetings"]) [self meetings];
-        if ([panel isEqual:@"tabs"] && hasRoom) [self tabs];
-        if ([panel isEqual:@"forward"] && hasRoom) [self forward];
-        if ([panel isEqual:@"schedule"]) [self schedule:hasRoom];
-        if ([panel isEqual:@"manage"] && hasRoom) [self manage];
-        if ([panel isEqual:@"gif"] && hasRoom) [self gifs];
-        if ([panel isEqual:@"file"]) [self file];
-        if ([panel isEqual:@"saved"]) [self messages:state[@"saved_entries"] saved:YES];
-        if ([state[@"loading"] boolValue]) [self detail:@"Loading…"];
-        [_body setFrameSize:NSMakeSize(OTBodyWidth + 2 * OTInset, _y + 16)];
+        [self renderBody];
         if (resetScroll || ([panel isEqual:@"search"] && _lastText))
             [_body scrollPoint:NSMakePoint(0,switched ? [_positions[panel] doubleValue] : 0)];
     }
@@ -703,7 +763,7 @@ static const CGFloat OTBodyWidth = 292;
     if (!_lastText && ![_field.stringValue isEqual:text] && ![(NSTextView *)_field.currentEditor hasMarkedText]) {
         _field.stringValue = text;
     }
-    if (switched) {
+    if (switched && (!_inSidebar || [panel isEqual:@"search"])) {
         __weak NSTextField *field = _field;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (field && !field.isHiddenOrHasHiddenAncestor) [field.window makeFirstResponder:field];

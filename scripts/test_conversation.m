@@ -185,10 +185,12 @@ int main(void) {
         [view layoutSubtreeIfNeeded];
         assert(!find(view,NSButton.class,@"Meetings"));
         NSButton *options = find(view,NSButton.class,@"Conversation options");
-        NSMenuItem *meetings = [options.menu itemWithTitle:@"Meetings"];
-        assert(meetings && [options.menu itemWithTitle:@"People"] && [options.menu itemWithTitle:@"Chat tabs"]);
-        [NSApp sendAction:meetings.action to:meetings.target from:meetings];
-        assert([action isEqual:@"ToggleMeetingsPanel"]);
+        for (NSString *title in @[@"People",@"Meetings",@"Account",@"New chat",@"Saved messages",@"Search Teams",@"Switch appearance"])
+            assert(![options.menu itemWithTitle:title]);
+        NSMenuItem *tabs = [options.menu itemWithTitle:@"Chat tabs"];
+        assert(tabs && [options.menu itemWithTitle:@"Conversation info"]);
+        [NSApp sendAction:tabs.action to:tabs.target from:tabs];
+        assert([action isEqual:@"ToggleTabsPanel"]);
         assert(find(view,NSButton.class,@"Send message")==send);
         assert(glassGroup(options)==group && glassGroup(send)==tray);
 

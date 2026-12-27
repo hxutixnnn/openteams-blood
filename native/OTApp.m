@@ -152,7 +152,15 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
         [self enqueue:@"ShowConversation" number:0 value:nil extra:nil];
         if ([_model[@"sidebar_visible"] boolValue]) return;
     }
-    BOOL panel = !_inspector.hidden;
+    BOOL panel = [_model[@"panel"] length] > 0;
+    BOOL left = OTInSidebar(_model[@"panel"]);
+    if (left && [action isEqual:@"ToggleSidebar"]) {
+        _showList = NO;
+        [self route:@"ShowConversation" number:0];
+        if (!self.compact && [_model[@"sidebar_visible"] boolValue]) [self route:@"ToggleSidebar" number:0];
+        return;
+    }
+    if (left && [action isEqual:@"ShowConversation"]) _showList = YES;
     BOOL thread = [_model[@"open_thread_msg_id"] unsignedLongLongValue] != 0;
     if (panel && _parentPanels.count) {
         NSString *close = @{@"file":@"CloseFilePreview", @"saved":@"ToggleSavedPanel", @"search":@"ToggleSearchPanel",
@@ -180,6 +188,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     }
     if ([action isEqual:@"Latest"]) {
         _showList = NO;
+        if (panel && self.compact) [self route:@"ShowConversation" number:0];
         [self arrange];
         [_conversation scrollToLatest];
         return;
@@ -194,6 +203,11 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     if ([action isEqual:@"ForwardHistory"]) { [self travel:YES]; return; }
     if ([action isEqual:@"Back"] || [action isEqual:@"EscapeKey"]) {
         if (!panel && [_conversation closeFind]) return;
+        if (left) {
+            _showList = YES;
+            [self route:@"ShowConversation" number:0];
+            return;
+        }
         if (panel || thread || [_model[@"editing_msg_id"] unsignedLongLongValue]) {
             [self route:@"EscapeKey" number:0]; return;
         }
@@ -213,7 +227,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
         return;
     }
     if ([action isEqual:@"OpenSearch"] || [action isEqual:@"OpenNewChat"]) {
-        if ([_model[@"panel"] isEqual:@"search"]) [_inspector focusField];
+        if ([_model[@"panel"] isEqual:@"search"]) [_sidebar.page focusField];
         else _focusGlobal = YES;
     }
     if ([action isEqual:@"OpenThread"]) _showList = NO;
@@ -234,7 +248,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     NSString *name = [sender representedObject];
     if ([name isEqual:@"FocusComposer"]) {
         _showList = NO;
-        if (self.compact && !_inspector.hidden) {
+        if (self.compact && [_model[@"panel"] length]) {
             _pendingComposer = YES;
             [self route:@"ShowConversation" number:0];
             return;
@@ -245,12 +259,10 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     }
     if ([name isEqual:@"FocusSearch"]) {
         if (self.compact) { _showList = YES; [self arrange]; }
-        if (!_sidebar.superview) {
+        if (OTInSidebar(_model[@"panel"]) || !_sidebar.superview) {
             _focusFilter = YES;
-            if ([_model[@"sidebar_visible"] boolValue])
-                [self enqueue:@"ShowConversation" number:0 value:nil extra:nil];
-            else
-                [self enqueue:@"ToggleSidebar" number:0 value:nil extra:nil];
+            if ([_model[@"panel"] length]) [self route:@"ShowConversation" number:0];
+            if (!self.compact && ![_model[@"sidebar_visible"] boolValue]) [self route:@"ToggleSidebar" number:0];
         }
         else [_sidebar focusSearch];
         return;
@@ -271,6 +283,8 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     NSString *action = item.representedObject;
     if ([action isEqual:@"ToggleTheme"]) return YES;
+    if ([_model[@"recovering"] boolValue] && [@[@"OpenSearch",@"OpenNewChat",@"TogglePeoplePanel",
+        @"ToggleMeetingsPanel",@"ToggleSavedPanel"] containsObject:action]) return NO;
     if ([action isEqual:@"SignIn"]) {
         BOOL reconnect = [_model[@"reconnect"] boolValue];
         item.title = reconnect ? @"Reconnect" : @"Sign In";
@@ -446,7 +460,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
 #endif
     _window.opaque = !_backdrop;
     _window.backgroundColor = _backdrop ? NSColor.clearColor : NSColor.windowBackgroundColor;
-    for (NSView *view in @[_sidebar,_detail,_conversation,_inspector,_banner]) {
+    for (NSView *view in @[_sidebar,_sidebar.page,_detail,_conversation,_inspector,_banner]) {
         if (!OTMotionEnabled()) [view.layer removeAnimationForKey:@"ot.navigation"];
         view.needsDisplay = YES;
     }
@@ -479,8 +493,10 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     _inspector.frame = NSMakeRect(onlyPanel ? floor((width-panel)/2) : width-panel,0,OTInspectorWidth,MAX(1,height-inset-(onlyPanel ? 32 : 0)));
 }
 - (void)arrange {
-    BOOL listOnly = self.compact && _welcome.hidden && _showList && _inspector.hidden;
-    BOOL rail = _welcome.hidden && !self.compact && [_model[@"sidebar_visible"] boolValue] && (_inspector.hidden || [self fitsBothPanes]);
+    BOOL left = OTInSidebar(_model[@"panel"]);
+    BOOL listOnly = self.compact && _welcome.hidden && (left || (_showList && _inspector.hidden));
+    BOOL rail = _welcome.hidden && !self.compact && (left || ([_model[@"sidebar_visible"] boolValue] &&
+        (_inspector.hidden || [self fitsBothPanes])));
     BOOL wasList = _sidebar.listOnly;
     BOOL hadSidebar = _sidebar.superview != nil;
     _sidebar.listOnly = listOnly;
@@ -580,34 +596,40 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     _banner.toolTip = _banner.stringValue;
     _banner.hidden = welcome || !_banner.stringValue.length;
     _conversation.hidden = welcome;
-    _inspector.hidden = welcome || ![model[@"panel"] length];
+    BOOL left = OTInSidebar(newPanel);
+    _inspector.hidden = welcome || left || !newPanel.length;
+    _sidebar.page.showsChild = left && _parentPanels.count;
     [self arrange];
     [_sidebar apply:model];
     [_conversation apply:model];
-    [_inspector apply:model];
+    [_inspector apply:left ? @{} : model];
     if (previous) {
         BOOL newChat = [previous[@"room_id"] unsignedLongLongValue] != [model[@"room_id"] unsignedLongLongValue];
         BOOL thread = [model[@"open_thread_msg_id"] unsignedLongLongValue] != [previous[@"open_thread_msg_id"] unsignedLongLongValue];
         if (welcome != wasWelcome) {
             OTTransition(welcome ? _welcome : _conversation,12,NO);
         } else if (![previousPanel isEqual:newPanel]) {
-            if (newPanel.length) OTTransition(_inspector,returning ? -24 : 24,NO);
-            else if (!_sidebar.listOnly) OTTransition(_conversation,-14,NO);
+            if (left) OTTransition(_sidebar.page,returning ? -24 : 24,NO);
+            else if (newPanel.length) OTTransition(_inspector,returning ? -24 : 24,NO);
+            else if (OTInSidebar(previousPanel)) {
+                if (_sidebar.superview) OTTransition(_sidebar,-14,NO);
+                if (newChat && userChat) OTTransition(_conversation,14,NO);
+            } else if (!_sidebar.listOnly) OTTransition(_conversation,-14,NO);
         } else if (newChat && userChat) {
             OTTransition(_conversation,returning ? -14 : 14,NO);
         } else if (thread && !newChat) {
             OTTransition(_conversation,[model[@"open_thread_msg_id"] unsignedLongLongValue] ? 20 : -16,NO);
         } else if ([newPanel isEqual:@"search"] && [previous[@"search_tab"] integerValue] != [model[@"search_tab"] integerValue]) {
-            OTTransition(_inspector,8,NO);
+            OTTransition(_sidebar.page,8,NO);
         } else if ([model[@"editing_msg_id"] unsignedLongLongValue] != [previous[@"editing_msg_id"] unsignedLongLongValue]) {
             OTTransition(_conversation,0,NO);
         }
         if (!_banner.hidden && ![model[@"status_banner"] isEqual:previous[@"status_banner"]]) OTTransition(_banner,0,NO);
     }
-    if (_focusGlobal && [model[@"panel"] isEqual:@"search"]) { [_inspector focusField]; _focusGlobal = NO; }
+    if (_focusGlobal && [model[@"panel"] isEqual:@"search"]) { [_sidebar.page focusField]; _focusGlobal = NO; }
     if (_pendingComposer && _inspector.hidden) { [_conversation focusComposer]; _pendingComposer = NO; }
     if (_pendingFind && _inspector.hidden) { [_conversation showFind]; _pendingFind = NO; }
-    if (_focusFilter && _sidebar.superview) {
+    if (_focusFilter && _sidebar.superview && !left) {
         [_sidebar focusSearch];
         _focusFilter = NO;
     }

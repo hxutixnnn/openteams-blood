@@ -12,7 +12,9 @@ scripts/build_app_bundle.sh --skip-build --sign-identity -
 "build/OpenTeams Blood.app/Contents/MacOS/openteams-blood" --signed-out
 ```
 
-The sidebar groups pinned conversations, chats and channels. Use the floating bottom bar for People, Chats and Account. Reduce Motion skips the app’s navigation transitions and sliding selection. The sidebar search filters local conversations. The sidebar magnifying glass searches chats, Teams messages and people. The conversation magnifying glass finds text in the loaded chat or thread. Click the conversation title to browse files and links in loaded messages. More includes meetings, saved messages, chat management and appearance.
+The sidebar groups pinned conversations, chats and channels. The floating People, Chats and Account tabs switch the left pane while keeping the conversation in place. Open Saved Messages from Chats or Account. Open Meetings and change appearance in Account. The pencil starts a new chat. Reduce Motion skips navigation transitions and sliding selection.
+
+Click Search or press ⌘K for local chat matches, Teams messages and people in the left pane. Use ⇧⌘F to filter the current list instead. The conversation magnifying glass finds text in the loaded chat or thread. Click the conversation title to browse files and links in loaded messages. More contains conversation actions.
 
 The paperclip opens attachments, GIFs, scheduling and message importance. Each message menu includes thread replies and reactions. Below 671 points of conversation width, an open thread replaces the chat. When an inspector would leave less than 360 points for the chat, the sidebar hides temporarily. Below 700 points the window shows one destination at a time. Use Back to return to the previous screen. Right-click a chat to pin, mute or change its read state. Thread drafts and scroll positions are remembered during the session.
 
@@ -47,7 +49,7 @@ The [Microsoft Graph custom emoji catalog](https://learn.microsoft.com/en-us/gra
 - `desktop.blood` runs the main thread and schedules work. While idle, AppKit waits for an event or the next Blood deadline.
 - `events.blood` maps native actions to the messages handled by `main.blood`. A new action needs an explicit mapping here.
 - `view_model.blood` selects display fields. Keep session objects and service credentials out of this boundary. Edits in the message, reply and edit fields send a small update back to AppKit unless another visible change needs a full refresh.
-- `native/OTApp.m` owns the window, split view and menu. `OTSidebar.m`, `OTConversation.m` and `OTInspector.m` render the three panes. `native/openteams_mac.m` provides platform services.
+- `native/OTApp.m` owns the window, split view and menu. `OTSidebar.m`, `OTConversation.m` and `OTInspector.m` render the chat list, conversation and destination pages. App navigation uses the sidebar. Chat tools use the right inspector. `native/openteams_mac.m` provides platform services.
 
 ## Check
 

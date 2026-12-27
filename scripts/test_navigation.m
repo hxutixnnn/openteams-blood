@@ -32,7 +32,7 @@ static NSMutableDictionary *sample(void) {
                          room(4,@"Mac client",@"MC",@"New build available"),
                          room(5,@"Announcements",@"AN",@"Welcome to the team!")],
               @"room_title":@"Design review", @"room_topic":@"Mac client", @"room_loaded":@YES,
-              @"room_id":@1, @"selected_room":@0, @"open_thread_msg_id":@0,
+              @"room_id":@1, @"selected_room":@0, @"open_thread_msg_id":@0, @"editing_msg_id":@0,
               @"messages":@[message(1,@"Is the icon ready for review?"),
                             message(2,@"Yes, I added the light and dark versions."),
                             message(3,@"Could we check it at Dock size, too?")],
@@ -95,23 +95,32 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
         state[@"panel"] = panels[i];
         state[@"dark_mode"] = @(i%2);
         present(app,state);
-        assert(app.sidebar.superview && !app.inspector.hidden);
+        BOOL left = [@[@"search",@"people",@"status",@"meetings",@"saved"] containsObject:panels[i]];
+        assert(app.sidebar.superview && app.inspector.hidden==left && app.sidebar.page.hidden!=left);
+        assert((control(app.sidebar,NSTableView.class,@"Conversations")==nil)==left);
         if (i==0) checkConversationTitle(app);
-        assert(NSWidth(app.inspector.frame)==340 && NSWidth(app.conversation.frame)>=600);
-        assert(!NSIntersectsRect(app.inspector.frame,app.conversation.frame));
-        NSButton *close = control(app.inspector,NSButton.class,@"Close inspector");
+        if (left) {
+            assert(NSEqualRects(app.conversation.frame,app.detail.bounds));
+            assert(NSWidth(app.sidebar.page.frame)==NSWidth(app.sidebar.frame));
+            NSButton *tab = control(app.sidebar,NSButton.class,@"Chats");
+            assert(tab && NSMaxY(app.sidebar.page.frame)<=NSMinY(tab.superview.frame));
+        } else {
+            assert(NSWidth(app.inspector.frame)==340 && NSWidth(app.conversation.frame)>=600);
+            assert(!NSIntersectsRect(app.inspector.frame,app.conversation.frame));
+        }
+        NSButton *close = left ? control(app.sidebar.page,NSButton.class,@"Close sidebar page")
+                               : control(app.inspector,NSButton.class,@"Close inspector");
         assert(close && !NSIsEmptyRect(close.visibleRect));
         [app.events removeAllObjects];
         [NSApp sendAction:close.action to:close.target from:close];
         NSDictionary *event = [NSJSONSerialization JSONObjectWithData:app.events.lastObject options:0 error:nil];
-        assert([event[@"action"] isEqual:actions[i]]);
+        assert([event[@"action"] isEqual:(left ? @"ShowConversation" : actions[i])]);
     }
-    puts("PASS 12 inspectors, bounds and close actions");
-    state[@"panel"] = @"search";
+    puts("PASS 5 sidebar pages and 7 contextual inspectors, bounds and close actions");
+    state[@"panel"] = @"";
     present(app,state);
     checkSegments(app,state,control(app.sidebar,OTSegmentBar.class,nil),@"filter_tab",@"SetFilter",4);
-    checkSegments(app,state,control(app.inspector,OTSegmentBar.class,nil),@"search_tab",@"SetSearchTab",3);
-    puts("PASS all seven segment actions and selection after refresh");
+    OTSegmentBar *filter = control(app.sidebar,OTSegmentBar.class,nil);
     NSButton *chats = control(app.sidebar,NSButton.class,@"Chats");
     assert(chats && chats.isAccessibilitySelected && NSHeight(chats.superview.frame)==OTTabHeight);
     NSView *nav = chats.superview;
@@ -149,13 +158,17 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
         state[@"panel"] = destinations[index];
         present(app,state);
         assert(tab.isAccessibilitySelected);
-        if (OTMotionEnabled()) assert([(index==1 ? (NSView *)app.conversation : (NSView *)app.inspector).layer animationForKey:@"ot.navigation"]);
+        if (OTMotionEnabled()) assert([(index==1 ? (NSView *)app.sidebar : (NSView *)app.sidebar.page).layer animationForKey:@"ot.navigation"]);
     }
     OTApplyMotion(app.conversation,10,NO,NO);
     assert(![app.conversation.layer animationForKey:@"ot.navigation"]);
     state[@"composer"] = @"Typing";
     present(app,state);
     assert(![app.conversation.layer animationForKey:@"ot.navigation"]);
+    NSButton *global = control(app.sidebar,NSButton.class,@"Search Teams");
+    assert(global && NSWidth(global.frame)>220);
+    [global performClick:nil];
+    assert([[[NSJSONSerialization JSONObjectWithData:app.events.lastObject options:0 error:nil] objectForKey:@"action"] isEqual:@"OpenSearch"]);
     NSButton *compose = control(app.sidebar,NSButton.class,@"New Chat");
     [compose performClick:nil];
     NSDictionary *newChat = [NSJSONSerialization JSONObjectWithData:app.events.lastObject options:0 error:nil];
@@ -163,12 +176,14 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
     state[@"panel"] = @"search";
     present(app,state);
     puts("PASS People, Chats, Account and New Chat");
-    NSSearchField *search = control(app.inspector,NSSearchField.class,@"Search messages");
+    checkSegments(app,state,control(app.sidebar.page,OTSegmentBar.class,nil),@"search_tab",@"SetSearchTab",3);
+    puts("PASS all seven segment actions and selection after refresh");
+    NSSearchField *search = control(app.sidebar.page,NSSearchField.class,@"Search messages");
     assert(search && [app.window makeFirstResponder:search]);
     NSTextView *editor = (NSTextView *)search.currentEditor;
     editor.selectedRange = NSMakeRange(1,3);
-    for (OTSegmentBar *bar in @[control(app.sidebar,OTSegmentBar.class,nil),
-                                control(app.inspector,OTSegmentBar.class,nil)]) {
+    for (OTSegmentBar *bar in @[filter,
+                                control(app.sidebar.page,OTSegmentBar.class,nil)]) {
         assert(bar);
         [bar useGlass:NO];
         [app.split layoutSubtreeIfNeeded];
@@ -190,10 +205,10 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
     state[@"search_hits"] = @[];
     state[@"search_complete"] = @NO;
     present(app,state);
-    assert(!control(app.inspector,NSButton.class,@"Clear filters"));
+    assert(!control(app.sidebar.page,NSButton.class,@"Clear filters"));
     state[@"search_complete"] = @YES;
     present(app,state);
-    NSButton *clear = control(app.inspector,NSButton.class,@"Clear filters");
+    NSButton *clear = control(app.sidebar.page,NSButton.class,@"Clear filters");
     assert(clear);
     [NSApp sendAction:clear.action to:clear.target from:clear];
     event = [NSJSONSerialization JSONObjectWithData:app.events.lastObject options:0 error:nil];
@@ -202,6 +217,22 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
     state[@"search_complete"] = @NO;
     present(app,state);
     assert(search.stringValue.length==0);
+    for (NSNumber *width in @[@700,@748,@960,@1260]) {
+        [app.window setContentSize:NSMakeSize(width.doubleValue,640)];
+        [app arrange];
+        for (NSNumber *size in @[@270,@300,@400]) {
+            [app.split setPosition:MIN(size.doubleValue,width.doubleValue-361) ofDividerAtIndex:0];
+            [app.split layoutSubtreeIfNeeded];
+            assert(app.sidebar.superview && app.inspector.hidden);
+            assert(NSEqualRects(app.conversation.frame,app.detail.bounds));
+            assert(search.currentEditor==editor);
+            NSButton *submit = control(app.sidebar.page,NSClassFromString(@"OTInspectorButton"),@"Search");
+            assert(submit && NSMaxX(submit.frame)<=NSWidth(app.sidebar.frame));
+            assert(NSWidth(search.frame)>100 && NSMaxX(search.frame)<NSMinX(submit.frame));
+        }
+    }
+    state[@"panel"] = @"info";
+    present(app,state);
     CGFloat threshold = OTMinimumSidebar+OTInspectorWidth+OTMinimumConversation+app.split.dividerThickness;
     for (NSNumber *width in @[@700,@748,@960,@(threshold-1),@(threshold),@1260,@1440,@960]) {
         [app.window setContentSize:NSMakeSize(width.doubleValue,640)];
@@ -309,21 +340,26 @@ static void checkRoutes(OTApp *app, NSMutableDictionary *state) {
     state[@"search_tab"] = @2;
     state[@"server_search"] = @"Plan";
     present(app,state);
-    NSTableView *matches = control(app.inspector,NSTableView.class,@"Matching chats");
+    assert(app.sidebar.superview && !app.detail.superview && !app.sidebar.page.hidden);
+    assert(control(app.sidebar,NSButton.class,@"Chats"));
+    NSTableView *matches = control(app.sidebar.page,NSTableView.class,@"Matching chats");
     assert(matches && matches.numberOfRows==1);
+    assert(NSWidth(matches.frame)==NSWidth(matches.superview.bounds));
+    assert(matches.tableColumns.firstObject.width==NSWidth(app.sidebar.frame));
     [matches selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
     assert([lastEvent(app)[@"number"] isEqual:@4]);
     state[@"panel"] = @"";
     state[@"room_id"] = @4;
     state[@"selected_room"] = @3;
     present(app,state);
+    assert(!app.sidebar.superview && app.detail.superview);
     [app enqueue:@"ToggleSidebar" number:0 value:nil extra:nil];
     assert([lastEvent(app)[@"action"] isEqual:@"SetSearchTab"] && [lastEvent(app)[@"number"] isEqual:@2]);
     state[@"panel"] = @"search";
     state[@"search_tab"] = @0;
     state[@"search_hits"] = @[@{@"id":@"remote-hit",@"chat":@"chat-ref",@"preview":@"Plan"}];
     present(app,state);
-    NSButton *jump = control(app.inspector,NSButton.class,@"Go to message");
+    NSButton *jump = control(app.sidebar.page,NSButton.class,@"Go to message");
     assert(jump);
     [jump performClick:nil];
     assert([lastEvent(app)[@"extra"] isEqual:@"remote-hit"] && [lastEvent(app)[@"value"] isEqual:@"chat-ref"]);
@@ -333,6 +369,45 @@ static void checkRoutes(OTApp *app, NSMutableDictionary *state) {
     [app arrange];
     assert(app.sidebar.superview && app.detail.superview && !app.conversation.hidden);
     puts("PASS single pane, nested Back, Find, global search, results and wide layout");
+    state[@"sidebar_visible"] = @NO;
+    state[@"panel"] = @"status";
+    present(app,state);
+    assert(app.sidebar.superview && app.inspector.hidden);
+    state[@"panel"] = @"meetings";
+    present(app,state);
+    NSButton *account = control(app.sidebar,NSButton.class,@"Account");
+    assert(account.isAccessibilitySelected && control(app.sidebar.page,NSButton.class,@"Back"));
+    [account performClick:nil];
+    assert([lastEvent(app)[@"action"] isEqual:@"ToggleStatusPanel"]);
+    state[@"panel"] = @"status";
+    present(app,state);
+    [app enqueue:@"EscapeKey" number:0 value:nil extra:nil];
+    assert([lastEvent(app)[@"action"] isEqual:@"ShowConversation"]);
+    state[@"panel"] = @"";
+    present(app,state);
+    assert(!app.sidebar.superview && app.detail.superview);
+    state[@"sidebar_visible"] = @YES;
+    state[@"panel"] = @"people";
+    present(app,state);
+    state[@"panel"] = @"search";
+    state[@"search_tab"] = @1;
+    present(app,state);
+    assert([(NSButton *)control(app.sidebar,NSButton.class,@"People") isAccessibilitySelected]);
+    [app enqueue:@"EscapeKey" number:0 value:nil extra:nil];
+    assert([lastEvent(app)[@"action"] isEqual:@"TogglePeoplePanel"]);
+    state[@"panel"] = @"people";
+    present(app,state);
+    NSMenuItem *filter = [NSMenuItem new];
+    filter.representedObject = @"FocusSearch";
+    [app command:filter];
+    assert([lastEvent(app)[@"action"] isEqual:@"ShowConversation"]);
+    state[@"panel"] = @"";
+    present(app,state);
+    NSSearchField *field = control(app.sidebar,NSSearchField.class,@"Filter conversations");
+    assert(field.currentEditor);
+    [app enqueue:@"EscapeKey" number:0 value:nil extra:nil];
+    assert(control(app.sidebar,NSButton.class,@"Search Teams"));
+    puts("PASS hidden sidebar, nested Account and People, Escape and local filter shortcut");
 }
 
 static void checkRecovery(OTApp *app, NSMutableDictionary *state) {
