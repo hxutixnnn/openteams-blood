@@ -87,7 +87,17 @@ To capture sign-in without opening a visible window or resuming a saved session,
 "build/OpenTeams Blood.app/Contents/MacOS/openteams-blood" --headless-render build/sign-in.png --theme light
 ```
 
-For signed-in layouts, use the sample workspace in [test_navigation.m](scripts/test_navigation.m). Check both appearances and include the window width in your report.
+For signed-in layouts, the [sample workspace](scripts/render_workspace.m) renders twelve PNGs with fictional chats and contacts. It uses the same AppKit views as the app and needs no account.
+
+```sh
+mkdir -p build
+clang -fobjc-arc -Wall -Werror -framework AppKit -framework QuartzCore -I native \
+    scripts/render_workspace.m native/OTSidebar.m native/OTInspector.m \
+    native/OTConversation.m -o build/render_workspace
+build/render_workspace build/previews
+```
+
+Check both appearances and include the window width in your report. The previews capture the content view. Check the window buttons and glass effects in a running window as well.
 
 - Below 700 points, the window shows one destination at a time.
 - Below 671 points of conversation width, a thread replaces the chat.

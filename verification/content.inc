@@ -91,6 +91,57 @@ test "audit media state after history reload" {
     }
 }
 
+test "audit lookup notice lifetime" {
+    provide { std.sys.Host, auth.MacNative } {
+        let s = empty_state()
+        let t = on(mut s, .OpenNewChat, Timers {})
+        t = on(mut s, .StartChatWith("alice", "Alice"), move t)
+        assert view_json(s).contains("Sign in to start a chat")
+        t = on(mut s, .SetSearchTab(2), move t)
+        assert !view_json(s).contains("Sign in to start a chat")
+        t = on(mut s, .SetSearchTab(0), move t)
+        t = on(mut s, .ServerSearchChange("design"), move t)
+        t = on(mut s, .RunServerSearch, move t)
+        assert view_json(s).contains("Sign in to search Teams")
+        t = on(mut s, .ServerSearchChange("review"), move t)
+        assert !view_json(s).contains("Sign in to search Teams")
+        t = on(mut s, .JumpToHit("missing","42"), move t)
+        assert view_json(s).contains("Conversation unavailable")
+        s.status_banner = "Delivery failed"
+        t = on(mut s, .ShowConversation, move t)
+        assert !view_json(s).contains("Conversation unavailable") && s.status_banner == "Delivery failed"
+        t = on(mut s, .ToggleSavedPanel, move t)
+        t = on(mut s, .JumpToHit("missing","42"), move t)
+        assert view_json(s).contains("Conversation unavailable") && s.status_banner == "Delivery failed"
+        t = on(mut s, .EscapeKey, move t)
+        assert !view_json(s).contains("Conversation unavailable") && s.status_banner == "Delivery failed"
+        s.auth_ctrl.tier = .Live
+        s.auth_ctrl.session = .Some(auth.TeamsSession {
+            account_id: "me", messaging_token: "sample", directory_token: "sample"
+            messaging_base: "https://lookup-failure.invalid", directory_base: "https://lookup-failure.invalid"
+        })
+        t = on(mut s, .OpenNewChat, move t)
+        t = on(mut s, .RunServerSearch, move t)
+        assert s.search_sync.pending == .Directory
+        t = on(mut s, .RunServerSearch, move t)
+        assert !view_json(s).contains("Could not start")
+        t = on(mut s, .SearchTick, move t)
+        assert s.search_sync.status == 503i32 && !s.search_sync.ok
+        assert view_json(s).contains("Search failed")
+        t = on(mut s, .RunServerSearch, move t)
+        assert !view_json(s).contains("Search failed")
+        t = on(mut s, .ServerSearchChange("new query"), move t)
+        t = on(mut s, .SearchTick, move t)
+        assert !view_json(s).contains("Search failed")
+        t = on(mut s, .StartChatWith("alice","Alice"), move t)
+        assert s.search_sync.pending == .CreateChat
+        t = on(mut s, .StartChatWith("alice","Alice"), move t)
+        assert !view_json(s).contains("Could not start")
+        t = on(mut s, .SearchTick, move t)
+        assert view_json(s).contains("Check Chats") && s.status_banner == "Delivery failed"
+    }
+}
+
 test "audit media state deep link loses id" {
     provide { std.sys.Host, auth.MacNative } {
         let s = fake_media_state()

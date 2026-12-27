@@ -14,6 +14,7 @@ static const CGFloat OTMinimumConversation = 360;
                                                          target:target action:action];
         _control.segmentDistribution = NSSegmentDistributionFill;
         _control.controlSize = NSControlSizeRegular;
+        _control.selectedSegmentBezelColor = OTSelection();
         _control.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
         [self addSubview:_control];
         [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(updateMaterial:)
@@ -30,6 +31,7 @@ static const CGFloat OTMinimumConversation = 360;
         if (enabled && !_glass) {
             NSGlassEffectView *glass = [[NSGlassEffectView alloc] initWithFrame:self.bounds];
             glass.cornerRadius = NSHeight(self.bounds)/2;
+            glass.contentView = [[OTGlassBackground alloc] initWithFrame:self.bounds];
             [self addSubview:glass positioned:NSWindowBelow relativeTo:_control];
             _glass = glass;
         }
@@ -56,20 +58,42 @@ static const CGFloat OTMinimumConversation = 360;
 }
 @end
 
+@interface OTWorkspaceSplit : NSSplitView
+@end
+
+@implementation OTWorkspaceSplit
+- (NSColor *)dividerColor { return OTCanvas(); }
+@end
+
 @interface OTDetail : NSView
+@property CGFloat statusHeight;
 @end
 
 @implementation OTDetail
 - (void)drawRect:(NSRect)rect {
     OTDrawPane(self,NSColor.textBackgroundColor,0.13);
+    if (!_statusHeight) return;
+    [NSGraphicsContext saveGraphicsState];
+    NSRectClip(NSMakeRect(0,NSHeight(self.bounds)-_statusHeight,NSWidth(self.bounds),_statusHeight));
+    OTDrawPane(self,OTCanvas(),.95);
+    [NSGraphicsContext restoreGraphicsState];
 }
+@end
+
+@interface OTRoomRequest : NSObject
+@property NSNumber *roomID;     // Nil until a search result or new chat resolves.
+@property NSDictionary *origin; // Nil for Back and Forward, which already recorded the return location.
+@property NSData *lastEvent;
+@end
+@implementation OTRoomRequest
 @end
 
 @interface OTApp : NSObject <NSWindowDelegate, NSApplicationDelegate, NSSplitViewDelegate, NSMenuItemValidation>
 @property NSWindow *window;
 @property NSSplitView *split;
 @property OTSidebar *sidebar;
-@property NSView *detail, *backdrop;
+@property OTDetail *detail;
+@property NSView *backdrop;
 @property OTConversation *conversation;
 @property OTInspector *inspector;
 @property NSTextField *banner, *authDetail;
@@ -80,7 +104,8 @@ static const CGFloat OTMinimumConversation = 360;
 @property NSString *renderPath;
 @property BOOL closing, applying, shown, focusFilter;
 @property CGFloat sidebarWidth;
-@property BOOL showList, pendingNavigation, pendingFind, focusGlobal, pendingComposer, returning;
+@property BOOL showList, pendingFind, focusGlobal, pendingComposer, returning;
+@property OTRoomRequest *roomRequest;
 @property NSMutableArray *backStack, *forwardStack, *parentPanels;
 @end
 
@@ -113,17 +138,25 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
              @"query":[model[@"panel"] isEqual:@"search"] ? (model[@"server_search"] ?: @"") : @""};
 }
 
-- (void)queue:(NSString *)action number:(uint64_t)number value:(NSString *)value extra:(NSString *)extra {
+- (NSData *)queue:(NSString *)action number:(uint64_t)number value:(NSString *)value extra:(NSString *)extra {
     NSDictionary *event = @{@"action":action, @"number":@(number), @"value":value ?: @"", @"extra":extra ?: @""};
     NSData *data = [NSJSONSerialization dataWithJSONObject:event options:0 error:nil];
-    if (!data) return;
+    if (!data) return nil;
     if (!_events.count) [self wake];
     [_events addObject:data];
+    return data;
 }
 - (void)route:(NSString *)action number:(uint64_t)number {
     [self queue:action number:number value:nil extra:nil];
 }
+- (void)cancelRoomRequest {
+    // Only coalesce adjacent clicks. An intervening edit belongs to its original room.
+    if (_roomRequest.origin && _roomRequest.roomID && _events.count && _events.lastObject == _roomRequest.lastEvent)
+        [_events removeLastObject];
+    _roomRequest = nil;
+}
 - (void)travel:(BOOL)forward {
+    [self cancelRoomRequest];
     NSMutableArray *from = forward ? _forwardStack : _backStack;
     NSMutableArray *to = forward ? _backStack : _forwardStack;
     while (from.count) {
@@ -132,13 +165,19 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
         NSNumber *room = place[@"room"];
         if (![[_model[@"rooms"] valueForKey:@"id"] containsObject:room]) continue;
         _returning = !forward;
-        [to addObject:[self location:_model]];
-        _showList = NO;
-        [self arrange];
-        if (![room isEqual:_model[@"room_id"]]) [self route:@"SelectRoom" number:room.unsignedLongLongValue];
-        else [self route:@"ShowConversation" number:0];
-        if ([place[@"thread"] unsignedLongLongValue]) [self route:@"OpenThread" number:[place[@"thread"] unsignedLongLongValue]];
+        NSDictionary *current = [self location:_model];
+        [to addObject:current];
         NSString *panel = place[@"panel"];
+        BOOL sameRoom = [room isEqual:_model[@"room_id"]];
+        if (sameRoom) [self route:@"ShowConversation" number:0];
+        else [self route:@"SelectRoom" number:room.unsignedLongLongValue];
+        if (!panel.length && [current isEqual:place]) {
+            _showList = NO;
+            [self arrange];
+            return;
+        }
+        if ([place[@"thread"] unsignedLongLongValue]) [self route:@"OpenThread" number:[place[@"thread"] unsignedLongLongValue]];
+        else if (sameRoom && [_model[@"open_thread_msg_id"] unsignedLongLongValue]) [self route:@"CloseThread" number:0];
         NSString *open = @{@"search":@"OpenSearch", @"saved":@"ToggleSavedPanel", @"people":@"TogglePeoplePanel",
                            @"status":@"ToggleStatusPanel", @"info":@"ToggleInfoPanel", @"meetings":@"ToggleMeetingsPanel",
                            @"tabs":@"ToggleTabsPanel", @"manage":@"ToggleManagePanel", @"schedule":@"ToggleSchedulePanel"}[panel];
@@ -147,11 +186,18 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
             [self queue:@"ServerSearchChange" number:0 value:place[@"query"] extra:nil];
             [self route:@"SetSearchTab" number:[place[@"tab"] unsignedLongLongValue]];
         }
+        _roomRequest = [OTRoomRequest new];
+        _roomRequest.roomID = room;
+        _roomRequest.lastEvent = _events.lastObject;
         return;
     }
 }
 - (void)enqueue:(NSString *)action number:(uint64_t)number value:(NSString *)value extra:(NSString *)extra {
     if (_applying || _closing) return;
+    if (_roomRequest && ([action hasSuffix:@"Panel"] || [@[@"OpenSearch",@"OpenNewChat",@"ShowConversation",
+        @"ToggleSidebar",@"Back",@"EscapeKey",@"OpenThread",@"CloseThread",@"RevealMessage",@"LookupPerson",
+        @"OpenFilePreview",@"CloseFilePreview",@"Find",@"Latest"] containsObject:action]))
+        [self cancelRoomRequest];
     if ([action isEqual:@"ToggleSidebar"] && !_sidebar.superview && !_inspector.hidden && ![self fitsBothPanes]) {
         [self enqueue:@"ShowConversation" number:0 value:nil extra:nil];
         if ([_model[@"sidebar_visible"] boolValue]) return;
@@ -198,8 +244,8 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
         return;
     }
     if ([action isEqual:@"RevealMessage"]) {
-        [self route:@"ShowConversation" number:0];
         if (thread) [self route:@"CloseThread" number:0];
+        if (panel) [self route:@"ShowConversation" number:0];
         _showList = NO;
         [_conversation revealMessage:@(number)];
         return;
@@ -235,21 +281,25 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
         else _focusGlobal = YES;
     }
     if ([action isEqual:@"OpenThread"]) _showList = NO;
-    if ([action isEqual:@"SelectRoom"] && number == [_model[@"room_id"] unsignedLongLongValue] && !panel && !thread) {
+    BOOL select = [action isEqual:@"SelectRoom"];
+    if (select && number == [_model[@"room_id"] unsignedLongLongValue] && !panel && !thread && !_roomRequest) {
         _showList = NO;
         [self arrange];
         return;
     }
     if ([action isEqual:@"ShowConversation"] && !panel) [_sidebar scrollToTop];
-    if ([action isEqual:@"SelectRoom"] || [action isEqual:@"JumpToHit"] || [action isEqual:@"StartChatWith"]) {
-        _pendingNavigation = YES;
-        _showList = NO;
-        [self arrange];
-    }
-    [self queue:action number:number value:value extra:extra];
+    if (select || [action isEqual:@"JumpToHit"] || [action isEqual:@"StartChatWith"]) {
+        NSDictionary *origin = _roomRequest.origin ?: [self location:_model];
+        [self cancelRoomRequest];
+        _roomRequest = [OTRoomRequest new];
+        _roomRequest.roomID = select ? @(number) : nil;
+        _roomRequest.origin = origin;
+        _roomRequest.lastEvent = [self queue:action number:number value:value extra:extra];
+    } else [self queue:action number:number value:value extra:extra];
 }
 - (void)command:(id)sender {
     NSString *name = [sender representedObject];
+    if ([name isEqual:@"FocusComposer"] || [name isEqual:@"FocusSearch"]) [self cancelRoomRequest];
     if ([name isEqual:@"FocusComposer"]) {
         _showList = NO;
         if (self.compact && [_model[@"panel"] length]) {
@@ -389,7 +439,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     OTEmit emit = ^(NSString *action, unsigned long long number, NSString *value, NSString *extra) {
         [weak enqueue:action number:number value:value extra:extra];
     };
-    _split = [[NSSplitView alloc] initWithFrame:rect];
+    _split = [[OTWorkspaceSplit alloc] initWithFrame:rect];
     _split.vertical = YES;
     _split.dividerStyle = NSSplitViewDividerStyleThin;
     _split.delegate = self;
@@ -400,7 +450,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     _inspector = [[OTInspector alloc] initWithEmit:emit];
     _inspector.hidden = YES;
     _banner = caption(@"",12,NSFontWeightMedium);
-    _banner.textColor = NSColor.secondaryLabelColor;
+    _banner.textColor = OTSecondary();
     _banner.selectable = YES;
     _banner.lineBreakMode = NSLineBreakByTruncatingTail;
     _reconnect = [NSButton buttonWithTitle:@"Reconnect" target:self action:@selector(login:)];
@@ -463,8 +513,11 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     }
 #endif
     _window.opaque = !_backdrop;
+    _sidebar.needsLayout = YES;
+    _sidebar.page.needsLayout = YES;
     _window.backgroundColor = _backdrop ? NSColor.clearColor : NSColor.windowBackgroundColor;
-    for (NSView *view in @[_sidebar,_sidebar.page,_detail,_conversation,_inspector,_banner]) {
+    if (!OTMotionEnabled()) [_welcome.layer removeAnimationForKey:@"ot.navigation"];
+    for (NSView *view in @[_sidebar,_sidebar.currentContent,_detail,_conversation,_inspector,_banner]) {
         if (!OTMotionEnabled()) [view.layer removeAnimationForKey:@"ot.navigation"];
         view.needsDisplay = YES;
     }
@@ -487,6 +540,10 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
 - (void)layoutDetail {
     CGFloat width = NSWidth(_detail.bounds), height = NSHeight(_detail.bounds);
     CGFloat inset = _banner.hidden ? 0 : (_reconnect.hidden ? 28 : 38);
+    if (_detail.statusHeight != inset) {
+        _detail.statusHeight = inset;
+        _detail.needsDisplay = YES;
+    }
     BOOL onlyPanel = self.compact && !_inspector.hidden;
     _inspector.compact = onlyPanel;
     _conversation.hidden = !_welcome.hidden || onlyPanel;
@@ -529,6 +586,12 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     else if (rail && !hadSidebar && _shown) OTTransition(_sidebar,-16,NO);
 }
 - (void)apply:(NSDictionary *)model {
+    BOOL signedOut = [model[@"signed_out"] boolValue];
+    BOOL restoring = _roomRequest && !_roomRequest.origin;
+    BOOL queued = _roomRequest.lastEvent && [_events indexOfObjectIdenticalTo:_roomRequest.lastEvent] != NSNotFound;
+    // Back and Forward can restore a room, a panel, its query and its tab in separate events.
+    // The last event supplies a complete model. Keep the old page visible until then.
+    if (restoring && queued && !signedOut) return;
     if ([model[@"editor_update"] boolValue]) {
         NSMutableDictionary *next = [_model mutableCopy];
         [next addEntriesFromDictionary:model];
@@ -564,22 +627,34 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
             [_parentPanels addObject:@"ToggleStatusPanel"];
         else [_parentPanels removeAllObjects];
     }
-    if (_pendingNavigation && (![_model[@"room_id"] isEqual:model[@"room_id"]] ||
-        ([_model[@"panel"] length] && ![model[@"panel"] length]))) {
-        if (_model[@"room_id"] && ![model[@"signed_out"] boolValue]) {
-            [_backStack addObject:[self location:_model]];
+    BOOL moved = ![_model[@"room_id"] isEqual:model[@"room_id"]] || (previousPanel.length && !newPanel.length);
+    // A refresh or an earlier click can produce the destination before the last click is delivered.
+    BOOL arrived = _roomRequest && !queued && (restoring || !newPanel.length) &&
+        (_roomRequest.roomID ? [_roomRequest.roomID isEqual:model[@"room_id"]] : moved);
+    if (arrived) {
+        _showList = OTInSidebar(newPanel);
+        if (_roomRequest.origin && ![_roomRequest.origin isEqual:[self location:model]] && !signedOut) {
+            [_backStack addObject:_roomRequest.origin];
             if (_backStack.count > 64) [_backStack removeObjectAtIndex:0];
             [_forwardStack removeAllObjects];
         }
-        _pendingNavigation = NO;
+        _roomRequest = nil;
+    } else if (_roomRequest && !_roomRequest.roomID && !queued && newPanel.length) {
+        // Only a completed lookup can reject a pending chat. While it runs, Back follows edits to Search.
+        if (![model[@"loading"] boolValue] && ([model[@"lookup_notice"] length] || [previous[@"loading"] boolValue]))
+            [self cancelRoomRequest];
+        else if ([newPanel isEqual:@"search"]) _roomRequest.origin = [self location:model];
+    } else if (_roomRequest.roomID && ![[model[@"rooms"] valueForKey:@"id"] containsObject:_roomRequest.roomID]) {
+        [self cancelRoomRequest];
     }
-    if (![model[@"panel"] length] || ![model[@"status_banner"] ?: @"" isEqual:_model[@"status_banner"] ?: @""])
-        _pendingNavigation = NO;
-    if ([_model isEqual:model]) return;
+    if ([_model isEqual:model]) {
+        if (arrived) [self arrange];
+        return;
+    }
     _applying = YES;
-    BOOL signedOut = [model[@"signed_out"] boolValue];
     if (signedOut && _model && ![_model[@"signed_out"] boolValue]) {
-        _pendingFind = _focusFilter = _pendingComposer = _focusGlobal = _pendingNavigation = NO;
+        _roomRequest = nil;
+        _pendingFind = _focusFilter = _pendingComposer = _focusGlobal = NO;
         [_window makeFirstResponder:nil];
         [_window.undoManager removeAllActions];
         [_events removeAllObjects];
@@ -603,6 +678,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     _banner.hidden = welcome || !_banner.stringValue.length;
     _conversation.hidden = welcome;
     BOOL left = OTInSidebar(newPanel);
+    BOOL hadSidebar = _sidebar.superview != nil;
     _inspector.hidden = welcome || left || !newPanel.length;
     _sidebar.page.showsChild = left && _parentPanels.count;
     [self arrange];
@@ -613,10 +689,10 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
         if (welcome != wasWelcome) {
             OTTransition(welcome ? _welcome : _conversation,12,NO);
         } else if (![previousPanel isEqual:newPanel]) {
-            if (left) OTTransition(_sidebar.page,returning ? -24 : 24,NO);
-            else if (newPanel.length) OTTransition(_inspector,returning ? -24 : 24,NO);
-            else if (OTInSidebar(previousPanel)) {
-                if (_sidebar.superview) OTTransition(_sidebar,-14,NO);
+            if (newPanel.length && !left) OTTransition(_inspector,returning ? -24 : 24,NO);
+            else if (hadSidebar && _sidebar.superview && (left || OTInSidebar(previousPanel))) {
+                BOOL backward = left ? returning || [newPanel isEqual:@"people"] : ![previousPanel isEqual:@"people"];
+                OTTransition(_sidebar.currentContent,backward ? -16 : 16,NO);
             }
         }
         if (!_banner.hidden && ![model[@"status_banner"] isEqual:previous[@"status_banner"]]) OTTransition(_banner,0,NO);

@@ -59,7 +59,9 @@ int ot_http_async_start(int slot, const char *method, const char *url, const cha
             break;
         }
         case 6: payload[slot] = "{\"value\":[]}"; break;
-        case 7: code[slot] = 201; payload[slot] = "{\"id\":\"19:ada\"}"; break;
+        case 7:
+            if (strstr(url, "lookup-failure.invalid")) { code[slot] = 503; break; }
+            code[slot] = 201; payload[slot] = "{\"id\":\"19:ada\"}"; break;
         case 9: case 12: case 17: code[slot] = 204; payload[slot] = ""; break;
         case 14:
             if (strstr(url,"authz")) payload[slot] = "{\"regionGtms\":{\"ams\":\"https://eu.asm.skype.com\",\"amsV2\":\"https://eu.asm.skype.com\"}}";

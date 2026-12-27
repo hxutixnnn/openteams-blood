@@ -27,9 +27,10 @@ int main(void) {
         [app enqueue:@"JumpRoomSlot" number:0 value:nil extra:nil];
         NSDictionary *key = lastEvent(app);
         [matches selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
-        NSDictionary *click = lastEvent(app);
+        NSDictionary *click = takeEvent(app,@"SelectRoom");
         assert([key[@"action"] isEqual:@"SelectRoom"] && [click[@"action"] isEqual:@"SelectRoom"]);
         assert([key[@"number"] isEqual:@4] && [click[@"number"] isEqual:@4]);
+        assert(!app.events.count && !app.backStack.count);
         puts("N1 Plan only, shortcut=4 click=4");
         state[@"panel"] = @"";
         state[@"room_id"] = @4;
@@ -40,27 +41,36 @@ int main(void) {
         state[@"server_search"] = @"Jordan";
         present(app,state);
         [app enqueue:@"SelectRoom" number:2 value:nil extra:nil];
+        NSDictionary *jordan = takeEvent(app,@"SelectRoom");
+        assert([jordan[@"number"] isEqual:@2]);
         state[@"panel"] = @"";
         state[@"room_id"] = @2;
         state[@"selected_room"] = @1;
         present(app,state);
         assert(app.backStack.count == 2);
         for (int i=0;i<2;i++) {
-            [app.events removeAllObjects];
+            assert(!app.events.count);
+            NSDictionary *previous = app.model;
             [app travel:NO];
             assert(app.events.count == 4);
             NSArray *expected = @[@"SelectRoom",@"OpenSearch",@"ServerSearchChange",@"SetSearchTab"];
             for (int j=0;j<4;j++) {
-                NSDictionary *ev = [NSJSONSerialization JSONObjectWithData:app.events[j] options:0 error:nil];
-                assert([ev[@"action"] isEqual:expected[j]]);
+                NSDictionary *ev = takeEvent(app,expected[j]);
                 if (j==2) assert([ev[@"value"] isEqual:i ? @"Plan" : @"Jordan"]);
                 else assert(![ev[@"value"] length]);
-                if (j==0) assert([ev[@"number"] isEqual:i ? @1 : @4]);
+                if (j==0) {
+                    assert([ev[@"number"] isEqual:i ? @1 : @4]);
+                    selectRoom(state,[ev[@"number"] integerValue]);
+                } else if (j==1) state[@"panel"] = @"search";
+                else if (j==2) state[@"server_search"] = ev[@"value"];
+                else state[@"search_tab"] = ev[@"number"];
+                present(app,state);
+                if (j<3) assert([app.model isEqual:previous]);
             }
-            state[@"room_id"] = @4;
-            state[@"selected_room"] = @3;
-            state[@"panel"] = @"search";
-            present(app,state);
+            assert([app.model[@"room_id"] isEqual:i ? @1 : @4]);
+            assert([app.model[@"server_search"] isEqual:i ? @"Plan" : @"Jordan"]);
+            assert([app.model[@"search_tab"] isEqual:@2]);
+            assert(app.backStack.count == 1-i && app.forwardStack.count == i+1);
         }
         puts("N2 two histories, both returns restore their own query");
         client = app;
