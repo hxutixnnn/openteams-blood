@@ -73,7 +73,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 @interface OTSidebar () <NSTableViewDataSource,NSTableViewDelegate,NSSearchFieldDelegate>
 @property (copy) OTEmit emit;
 @property NSSearchField *search;
-@property NSSegmentedControl *filter;
+@property OTSegmentBar *filter;
 @property NSScrollView *scroll;
 @property NSTableView *list;
 @property NSTextField *empty;
@@ -92,11 +92,9 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
         _search.delegate = self;
         _search.target = self;
         _search.action = @selector(searchChanged:);
-        _filter = [NSSegmentedControl segmentedControlWithLabels:@[@"All",@"Unread",@"Chats",@"Channels"]
-            trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(filterChanged:)];
-        _filter.controlSize = NSControlSizeSmall;
-        _filter.segmentDistribution = NSSegmentDistributionFill;
-        _filter.accessibilityLabel = @"Conversation type";
+        _filter = [[OTSegmentBar alloc] initWithLabels:@[@"All",@"Unread",@"Chats",@"Channels"]
+                                               target:self action:@selector(filterChanged:)];
+        _filter.control.accessibilityLabel = @"Conversation type";
         _list = [[NSTableView alloc] initWithFrame:self.bounds];
         NSTableColumn *col = [[NSTableColumn alloc] initWithIdentifier:@"conversations"];
         col.resizingMask = NSTableColumnAutoresizingMask;
@@ -127,7 +125,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     CGFloat width = self.bounds.size.width;
     CGFloat top = self.safeAreaInsets.top + 14;
     _search.frame = NSMakeRect(12,top,width-24,28);
-    _filter.frame = NSMakeRect(10,NSMaxY(_search.frame)+8,width-20,24);
+    _filter.frame = NSMakeRect(10,NSMaxY(_search.frame)+8,width-20,32);
     CGFloat listTop = NSMaxY(_filter.frame)+8;
     _scroll.frame = NSMakeRect(0,listTop,width,MAX(1,NSHeight(self.bounds)-listTop-14));
     _empty.frame = NSMakeRect(5,top+106,width-10,22);
@@ -139,7 +137,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     if (!_applying && ![(NSTextView *)_search.currentEditor hasMarkedText])
         _emit(@"SearchChange",0,_search.stringValue,@"");
 }
-- (void)filterChanged:(id)sender { _emit(@"SetFilter",_filter.selectedSegment,@"",@""); }
+- (void)filterChanged:(id)sender { _emit(@"SetFilter",_filter.control.selectedSegment,@"",@""); }
 - (void)clearFilter:(id)sender {
     _search.stringValue = @"";
     _emit(@"SearchChange",0,@"",@"");
@@ -180,7 +178,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     NSString *query = model[@"search"];
     if (![_search.stringValue isEqual:query] && !_search.currentEditor) _search.stringValue = query;
     NSInteger tab = [model[@"filter_tab"] integerValue];
-    _filter.selectedSegment = tab;
+    if (_filter.control.selectedSegment != tab) _filter.control.selectedSegment = tab;
     NSArray *groups = @[[NSMutableArray array],[NSMutableArray array],[NSMutableArray array]];
     query = [query stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     for (NSDictionary *room in model[@"rooms"]) {

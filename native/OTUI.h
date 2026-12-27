@@ -12,6 +12,11 @@ static inline BOOL OTUseGlass(void) {
 
 typedef void (^OTEmit)(NSString *action, unsigned long long number, NSString *value, NSString *extra);
 
+@interface OTSegmentBar : NSView
+@property (readonly) NSSegmentedControl *control;
+- (instancetype)initWithLabels:(NSArray<NSString *> *)labels target:(id)target action:(SEL)action;
+@end
+
 @interface OTConversation : NSView
 - (instancetype)initWithEmit:(OTEmit)emit;
 - (void)apply:(NSDictionary *)model;

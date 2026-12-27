@@ -45,6 +45,7 @@ static const CGFloat OTBodyWidth = 292;
     NSScrollView *_scroll;
     OTInspectorDocument *_body;
     NSTextField *_heading;
+    OTSegmentBar *_tabs;
     NSTextField *_field;
     NSString *_changeEvent;
     NSString *_returnEvent;
@@ -253,13 +254,15 @@ static const CGFloat OTBodyWidth = 292;
 
 - (void)search {
     BOOL directory = [_state[@"search_tab"] boolValue];
-    NSSegmentedControl *tabs = [NSSegmentedControl segmentedControlWithLabels:@[@"Messages", @"New chat"]
-                                                                    trackingMode:NSSegmentSwitchTrackingSelectOne
-                                                                          target:self action:@selector(selectSearchTab:)];
-    tabs.selectedSegment = directory ? 1 : 0;
-    tabs.frame = NSMakeRect(OTInset, _y, OTBodyWidth, 28);
-    [_body addSubview:tabs];
-    _y += 38;
+    if (!_tabs) {
+        _tabs = [[OTSegmentBar alloc] initWithLabels:@[@"Messages", @"New chat"] target:self action:@selector(selectSearchTab:)];
+        _tabs.control.accessibilityLabel = @"Search type";
+        _tabs.control.segmentDistribution = NSSegmentDistributionFillEqually;
+        [_body addSubview:_tabs];
+    }
+    _tabs.control.selectedSegment = directory ? 1 : 0;
+    _tabs.frame = NSMakeRect(OTInset, _y, OTBodyWidth, 32);
+    _y = NSMaxY(_tabs.frame) + 12;
     [self field:directory ? @"Search people" : @"Search messages" key:@"server_search"
           event:@"ServerSearchChange" submit:@"RunServerSearch" title:@"Search"];
     if (![_state[@"search_complete"] boolValue]) {
@@ -501,6 +504,8 @@ static const CGFloat OTBodyWidth = 292;
         (roomPanel && (![_state[@"room_id"] isEqual:model[@"room_id"]] ||
                        [_state[@"hasRoom"] boolValue] != hasRoom));
     if (switched) {
+        [_tabs removeFromSuperview];
+        _tabs = nil;
         _field.delegate = nil;
         [_field removeFromSuperview];
         _field = nil;
@@ -539,7 +544,7 @@ static const CGFloat OTBodyWidth = 292;
             || ![state[@"selected_profile"] ?: @{} isEqual:_state[@"selected_profile"] ?: @{}];
         _state = state;
         _heading.stringValue = titles[panel];
-        for (NSView *view in _body.subviews.copy) if (view != _field) [view removeFromSuperview];
+        for (NSView *view in _body.subviews.copy) if (view != _field && view != _tabs) [view removeFromSuperview];
         _y = 16;
         if (roomPanel) [self title:hasRoom ? state[@"room_title"] : @"Select a conversation first."];
         if ([panel isEqual:@"search"]) [self search];

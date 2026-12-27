@@ -71,6 +71,53 @@ static const CGFloat OTMinimumConversation = 600;
 }
 @end
 
+@implementation OTSegmentBar {
+    NSView *_glass;
+}
+- (instancetype)initWithLabels:(NSArray<NSString *> *)labels target:(id)target action:(SEL)action {
+    if ((self = [super initWithFrame:NSMakeRect(0,0,260,32)])) {
+        _control = [NSSegmentedControl segmentedControlWithLabels:labels trackingMode:NSSegmentSwitchTrackingSelectOne
+                                                         target:target action:action];
+        _control.segmentDistribution = NSSegmentDistributionFill;
+        _control.controlSize = NSControlSizeLarge;
+        [self addSubview:_control];
+        [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(updateMaterial:)
+            name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
+        [self updateMaterial:nil];
+    }
+    return self;
+}
+- (void)updateMaterial:(NSNotification *)note { [self useGlass:OTUseGlass()]; }
+- (void)useGlass:(BOOL)enabled {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if (@available(macOS 26.0, *)) {
+        _control.borderShape = NSControlBorderShapeCapsule;
+        if (enabled && !_glass) {
+            NSGlassEffectView *glass = [[NSGlassEffectView alloc] initWithFrame:self.bounds];
+            glass.cornerRadius = NSHeight(self.bounds)/2;
+            [self addSubview:glass positioned:NSWindowBelow relativeTo:_control];
+            _glass = glass;
+        }
+    }
+#endif
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
+    if (@available(macOS 27.0, *)) {
+        _control.role = enabled ? NSSegmentedControlRoleTabs : NSSegmentedControlRoleValueSelection;
+        ((NSGlassEffectView *)_glass).effectIsInteractive = YES;
+    }
+#endif
+    if (!enabled) {
+        [_glass removeFromSuperview];
+        _glass = nil;
+    }
+}
+- (void)layout {
+    [super layout];
+    _glass.frame = self.bounds;
+    _control.frame = NSInsetRect(self.bounds,2,0);
+}
+@end
+
 @interface OTDetail : NSView
 @end
 

@@ -65,6 +65,25 @@ static void checkConversationTitle(OTApp *app) {
     assert(ink>0);
 }
 
+static void checkSegments(OTApp *app, NSMutableDictionary *state, OTSegmentBar *bar, NSString *key, NSString *action, NSInteger count) {
+    NSSegmentedControl *tabs = bar.control;
+    assert(tabs.segmentCount == count && tabs.trackingMode == NSSegmentSwitchTrackingSelectOne);
+    assert(NSContainsRect(bar.bounds, tabs.frame) && !NSIsEmptyRect(tabs.visibleRect));
+    for (NSInteger i=0; i<count; i++) {
+        [app.events removeAllObjects];
+        tabs.selectedSegment = i;
+        [NSApp sendAction:tabs.action to:tabs.target from:tabs];
+        NSDictionary *event = [NSJSONSerialization JSONObjectWithData:app.events.lastObject options:0 error:nil];
+        assert([event[@"action"] isEqual:action] && [event[@"number"] isEqual:@(i)]);
+        state[key] = @(i);
+        present(app,state);
+        assert(tabs.window==app.window && tabs.selectedSegment==i);
+    }
+    state[key] = @0;
+    present(app,state);
+    assert(tabs.selectedSegment==0);
+}
+
 static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
     NSArray *panels = @[@"search",@"status",@"people",@"meetings",@"tabs",@"forward",@"schedule",@"manage",@"gif",@"file",@"saved"];
     NSArray *actions = @[@"ToggleSearchPanel",@"ToggleStatusPanel",@"TogglePeoplePanel",@"ToggleMeetingsPanel",
@@ -88,17 +107,29 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
     puts("PASS 11 inspectors, bounds and close actions");
     state[@"panel"] = @"search";
     present(app,state);
+    checkSegments(app,state,control(app.rail,OTSegmentBar.class,nil),@"filter_tab",@"SetFilter",4);
+    checkSegments(app,state,control(app.panel,OTSegmentBar.class,nil),@"search_tab",@"SetSearchTab",2);
+    puts("PASS all six segment actions and selection after refresh");
     NSSearchField *search = control(app.panel,NSSearchField.class,@"Search messages");
     assert(search && [app.window makeFirstResponder:search]);
     NSTextView *editor = (NSTextView *)search.currentEditor;
     editor.selectedRange = NSMakeRange(1,3);
     for (OTNavigationPane *pane in @[app.rail,app.panel]) {
+        OTSegmentBar *bar = control(pane,OTSegmentBar.class,nil);
+        assert(bar);
+        [bar useGlass:NO];
         [pane useGlass:NO];
         [app.split layoutSubtreeIfNeeded];
         assert(!control(pane,NSClassFromString(@"NSGlassEffectView"),nil));
         [pane useGlass:OTUseGlass()];
+        [bar useGlass:OTUseGlass()];
         [app.split layoutSubtreeIfNeeded];
-        if (OTUseGlass()) assert(control(pane,NSClassFromString(@"NSGlassEffectView"),nil));
+        if (OTUseGlass()) {
+            Class glass = NSClassFromString(@"NSGlassEffectView");
+            assert([pane.subviews.firstObject isKindOfClass:glass]);
+            assert([bar.subviews.firstObject isKindOfClass:glass]);
+        }
+        assert(bar.control.selectedSegment==0);
         assert(editor && editor==search.currentEditor && NSEqualRanges(editor.selectedRange,NSMakeRange(1,3)));
         assert([search.stringValue isEqual:@"review"]);
     }
