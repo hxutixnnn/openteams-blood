@@ -97,7 +97,7 @@ clang -fobjc-arc -Wall -Werror -framework AppKit -framework QuartzCore -I native
 build/render_workspace build/previews
 ```
 
-Check both appearances and include the window width in your report. The previews include the title bar of an inactive window, so its buttons appear gray. Use a running window to check their colors, hover symbols, and click targets, as well as the glass effects.
+Check both appearances and include the window width in your report. The previews show an inactive window with gray window buttons. Round buttons such as Back use a solid background in offline renders. Check the colors, hover symbols, click targets and glass effects in a running window.
 
 - Below 700 points, the window shows one destination at a time.
 - Below 671 points of conversation width, a thread replaces the chat.
