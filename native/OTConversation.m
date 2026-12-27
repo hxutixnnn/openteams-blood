@@ -402,15 +402,15 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     }
 }
 
-- (void)chooseEmoji:(NSButton *)button {
+- (NSMenu *)emojiMenuForMessage:(NSNumber *)mid {
     NSMenu *menu = [NSMenu new];
-    NSNumber *mid = button.cell.representedObject;
     if (!mid) {
         for (NSString *recent in _model[@"recent_emojis"]) {
             NSString *glyph = findBy(_model[@"reaction_keys"],@"key",recent)[@"glyph"];
             BOOL custom = findBy(_model[@"custom_emojis"],@"display_name",recent) != nil;
+            if (!custom && !glyph && !findBy(_model[@"emoji_catalog"],@"glyph",recent)) continue;
             NSString *title = custom ? [NSString stringWithFormat:@":%@:",recent] : glyph ?: recent;
-            [self item:menu title:title icon:nil event:action(custom ? @"InsertCustomEmoji" : @"InsertShortcode",nil,glyph ?: recent)];
+            [self item:menu title:title icon:nil event:action(custom ? @"InsertCustomEmoji" : @"InsertShortcode",nil,custom ? recent : title)];
             if (menu.numberOfItems == 6) break;
         }
         if (menu.numberOfItems) [menu addItem:NSMenuItem.separatorItem];
@@ -427,6 +427,17 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
         [self item:menu title:[NSString stringWithFormat:@":%@:",name] icon:nil
              event:mid ? action(@"ReactCustom",mid,@(i).stringValue) : action(@"InsertCustomEmoji",nil,name)];
     }
+    NSString *notice = _model[@"custom_emoji_notice"];
+    if (!custom.count && notice.length) {
+        [menu addItem:NSMenuItem.separatorItem];
+        NSMenuItem *item = [menu addItemWithTitle:notice action:NULL keyEquivalent:@""];
+        item.enabled = NO;
+    }
+    return menu;
+}
+
+- (void)chooseEmoji:(NSButton *)button {
+    NSMenu *menu = [self emojiMenuForMessage:button.cell.representedObject];
     [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,NSHeight(button.bounds)) inView:button];
 }
 

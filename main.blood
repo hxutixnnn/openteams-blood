@@ -215,7 +215,9 @@ struct State {
     gif_results: Vec<gif.Gif> = Vec.with_capacity<gif.Gif>(0)
     gif_policy_label: str = ""
     custom_emojis: Vec<custom_emoji.CustomEmoji> = Vec.with_capacity<custom_emoji.CustomEmoji>(0)
-    custom_emojis_loaded: bool = false
+    custom_catalog: CatalogState = .Unknown
+    custom_catalog_expiry: i64 = 0
+    custom_catalog_refreshed: bool = false
     recent_emojis: Vec<custom_emoji.RecentEmoji> = Vec.with_capacity<custom_emoji.RecentEmoji>(0)
     recent_emojis_loaded: bool = false
     file_preview_panel_open: bool = false
@@ -843,6 +845,47 @@ fn merge_channel_rooms(mut s: State, incoming: Vec<teams.Room>) {
     }
 }
 
+@derive(Copy, Eq)
+enum CatalogState {
+    Unknown
+    Loading
+    Ready
+    Excluded
+    Restricted
+    Failed
+}
+
+fn should_request_catalog(s: State, sess: auth.TeamsSession) -> bool {
+    if sess.graph_token.is_empty() || sess.custom_emoji_excluded { return false }
+    match s.custom_catalog {
+        .Unknown => true
+        .Excluded => true
+        .Restricted => s.custom_catalog_expiry != sess.graph_expiry_unix
+        .Failed => s.custom_catalog_expiry != sess.graph_expiry_unix
+        _ => false
+    }
+}
+
+fn finish_emoji(mut s: State, phase: custom_emoji.EmojiPhase) -> bool {
+    if phase == .Catalog {
+        if s.custom_catalog == .Excluded { return false }
+        let refresh = s.custom_emoji_sync.needs_reauth && !s.custom_catalog_refreshed
+        s.custom_catalog_refreshed = s.custom_emoji_sync.needs_reauth
+        if s.custom_emoji_sync.ok {
+            s.custom_emojis = s.custom_emoji_sync.catalog.clone()
+            s.custom_catalog = .Ready
+        } else {
+            s.custom_emojis.clear()
+            s.custom_catalog = if s.custom_emoji_sync.status == 403i32 { .Restricted } else { .Failed }
+        }
+        return refresh
+    }
+    if phase == .Reaction && !s.custom_emoji_sync.ok && !s.custom_emoji_sync.needs_reauth {
+        s.status_banner = "Custom reaction failed (${s.custom_emoji_sync.status})"
+    }
+    s.custom_emoji_sync.needs_reauth
+}
+
 fn maybe_start_live_sync(mut s: State, move cmds: Timers) -> Timers needs { auth.MacNative, std.sys.Env, std.sys.Fs } {
     if s.auth_ctrl.tier == .Live {
         if s.auth_ctrl.session is .Some(sess) {
@@ -872,9 +915,14 @@ fn maybe_start_live_sync(mut s: State, move cmds: Timers) -> Timers needs { auth
                     cmds = schedule_presence(move cmds, 400u64)
                 }
             }
-            if !s.custom_emojis_loaded && !sess.graph_token.is_empty() {
+            if sess.custom_emoji_excluded {
+                s.custom_emojis.clear()
+                s.custom_catalog = .Excluded
+                s.custom_catalog_refreshed = false
+            } else if should_request_catalog(s, sess) {
                 if s.custom_emoji_sync.start_catalog(sess) {
-                    s.custom_emojis_loaded = true
+                    s.custom_catalog = .Loading
+                    s.custom_catalog_expiry = sess.graph_expiry_unix
                     cmds = schedule_custom_emoji(move cmds, 150u64)
                 }
             }
@@ -2734,16 +2782,9 @@ fn on(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth.Mac
         .CustomEmojiTick => {
             let prev_phase = s.custom_emoji_sync.phase
             if s.custom_emoji_sync.poll() {
-                if s.custom_emoji_sync.needs_reauth {
+                if finish_emoji(mut s, prev_phase) {
                     let ms = s.auth_ctrl.trigger_refresh()
                     return schedule_tick(move cmds, ms)
-                }
-                if s.custom_emoji_sync.ok {
-                    if prev_phase == .Catalog {
-                        s.custom_emojis = s.custom_emoji_sync.catalog.clone()
-                    }
-                } else {
-                    s.status_banner = "Custom emoji failed (${s.custom_emoji_sync.status})"
                 }
             }
             if s.custom_emoji_sync.phase != .Idle {
@@ -3272,4 +3313,23 @@ pub fn main() -> u8 {
         }
         run_window(move state, start_live)
     }
+}
+
+test "catalog denial waits for a new grant and repeated 401 cannot loop refresh" {
+    let s = empty_state()
+    let session = auth.TeamsSession { graph_token: "test", graph_expiry_unix: 99 }
+    assert should_request_catalog(s, session)
+    session.custom_emoji_excluded = true
+    assert !should_request_catalog(s, session)
+    session.custom_emoji_excluded = false
+    s.custom_catalog_expiry = session.graph_expiry_unix
+    s.custom_emoji_sync.status = 403i32
+    assert !finish_emoji(mut s, .Catalog)
+    assert !should_request_catalog(s, session)
+    session.graph_expiry_unix = 199
+    assert should_request_catalog(s, session)
+    s.custom_emoji_sync.status = 401i32
+    s.custom_emoji_sync.needs_reauth = true
+    assert finish_emoji(mut s, .Catalog)
+    assert !finish_emoji(mut s, .Catalog)
 }

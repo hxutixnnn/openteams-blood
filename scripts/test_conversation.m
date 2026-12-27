@@ -1,6 +1,10 @@
 #import "OTUI.h"
 #include <assert.h>
 
+@interface OTConversation (PickerTest)
+- (NSMenu *)emojiMenuForMessage:(NSNumber *)mid;
+@end
+
 static id find(NSView *root, Class type, NSString *text) {
     if (root.hidden) return nil;
     if ([root isKindOfClass:type]) {
@@ -115,6 +119,29 @@ int main(void) {
         render(view,model(5,@[@{@"id":@500,@"deleted":@YES,@"body":@"Removed"}]));
         assert(find(view,NSTextField.class,@"Removed"));
         assert(!find(view,NSButton.class,@"Message actions"));
+        NSMutableDictionary *picker = [model(6,@[]) mutableCopy];
+        picker[@"emoji_catalog"] = @[@{@"glyph":@"🔥",@"label":@"Fire"}];
+        picker[@"reaction_keys"] = @[@{@"glyph":@"👍",@"label":@"Like",@"key":@"like"}];
+        picker[@"recent_emojis"] = @[@"party_cat",@"🔥"];
+        picker[@"custom_emoji_notice"] = @"Custom emoji unavailable for this account";
+        render(view,picker);
+        NSMenu *menu = [view emojiMenuForMessage:nil];
+        assert(![menu itemWithTitle:@"party_cat"] && [menu itemWithTitle:@"🔥"]);
+        NSMenuItem *notice = [menu itemWithTitle:picker[@"custom_emoji_notice"]];
+        assert(notice && !notice.enabled && !notice.action);
+        NSMenuItem *fire = [menu itemWithTitle:@"🔥  Fire"];
+        [NSApp sendAction:fire.action to:fire.target from:fire];
+        assert([action isEqual:@"InsertShortcode"]);
+        NSMenuItem *like = [[view emojiMenuForMessage:@42] itemWithTitle:@"👍  Like"];
+        [NSApp sendAction:like.action to:like.target from:like];
+        assert([action isEqual:@"React"] && target==42);
+        picker[@"custom_emojis"] = @[@{@"display_name":@"party_cat"}];
+        picker[@"custom_emoji_notice"] = @"";
+        render(view,[picker copy]);
+        NSMenuItem *cat = [[view emojiMenuForMessage:@42] itemWithTitle:@":party_cat:"];
+        [NSApp sendAction:cat.action to:cat.target from:cat];
+        assert([action isEqual:@"ReactCustom"] && target==42);
+        puts("PASS restricted picker, standard emoji and reactions, restored custom emoji");
         render(view,model(6,@[]));
         assert(find(view,NSTextField.class,@"No messages yet"));
         NSMutableDictionary *loading = [model(6,@[]) mutableCopy];

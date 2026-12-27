@@ -224,6 +224,7 @@ struct DesktopView {
     composer_preview: LinkCard
     composer_url: str
     custom_emojis: Vec<CustomEmojiRow>
+    custom_emoji_notice: str
     recent_emojis: Vec<str>
     emoji_catalog: Vec<emoji.ShortcodeHit>
     reaction_keys: Vec<ReactionChoice>
@@ -327,6 +328,13 @@ fn view_json(s: State) -> str {
         composer_preview: link_card(s.composer_preview)
         composer_url: links.extract_first_url(s.composer.value) ?? ""
         custom_emojis: Vec.with_capacity<CustomEmojiRow>(s.custom_emojis.len())
+        custom_emoji_notice: match s.custom_catalog {
+            .Excluded => "Custom emoji access not granted"
+            .Restricted => "Custom emoji unavailable for this account"
+            .Failed => "Could not load custom emoji"
+            .Loading => "Loading custom emoji…"
+            _ => ""
+        }
         recent_emojis: Vec.with_capacity<str>(s.recent_emojis.len())
         emoji_catalog: emoji.catalog()
         reaction_keys: Vec.with_capacity<ReactionChoice>(keys.len())
@@ -447,4 +455,23 @@ test "desktop snapshot tracks active inspector and filters delivery metadata" {
     assert model.work_location == "TimeOff"
     assert model.scheduled_drafts[0].chat_id == "chat" && model.scheduled_drafts[0].send_at_ms == 18
     assert model.gif_results[0].width == 320 && model.gif_results[0].height == 180
+}
+
+test "catalog denial stays in the picker and reaction failures still reach the chat" {
+    let s = empty_state()
+    s.status_banner = "Offline"
+    s.custom_emoji_sync.status = 403i32
+    assert !finish_emoji(mut s, .Catalog)
+    let denied = std.json.decode<DesktopView>(view_json(s))?
+    assert denied.status_banner == "Offline" && !denied.custom_emoji_notice.is_empty()
+    assert !denied.emoji_catalog.is_empty() && !denied.reaction_keys.is_empty()
+    assert denied.custom_emojis.is_empty()
+    s.custom_emoji_sync.ok = true
+    s.custom_emoji_sync.catalog.push(custom_emoji.CustomEmoji { id: "1", display_name: "party_cat", content_type: "image/png" })
+    assert !finish_emoji(mut s, .Catalog)
+    let restored = std.json.decode<DesktopView>(view_json(s))?
+    assert restored.custom_emoji_notice.is_empty() && restored.custom_emojis.len() == 1
+    s.custom_emoji_sync.ok = false
+    assert !finish_emoji(mut s, .Reaction)
+    assert s.status_banner == "Custom reaction failed (403)" && s.custom_emojis.len() == 1
 }

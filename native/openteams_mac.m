@@ -634,6 +634,7 @@ int32_t ot_renew_start(
                     @"directoryExpiry": @(directoryExpiry),
                     @"graphToken": graphToken ? graphToken : @"",
                     @"graphExpiry": @(graphExpiry),
+                    @"graphScope": [graph[@"scope"] isKindOfClass:NSString.class] ? graph[@"scope"] : @"",
                     @"presenceToken": presenceToken ? presenceToken : @"",
                     @"presenceExpiry": @(presenceExpiry),
                     @"refreshToken": currentRefresh ? currentRefresh : @"",

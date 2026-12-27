@@ -183,6 +183,7 @@ class MockTeamsHandler(http.server.BaseHTTPRequestHandler):
 
         body = json.dumps({
             "access_token": f"tok-{label}-new",
+            "scope": "User.Read" if label == "graph" else scope,
             "refresh_token": next_rt,
             "expires_in": 3600,
         }).encode("utf-8")

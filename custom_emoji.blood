@@ -59,7 +59,7 @@ priv fn begin(mut s: CustomEmojiSync, sess: openteams_blood.auth.TeamsSession, p
 }
 
 pub fn CustomEmojiSync.start_catalog(mut s: CustomEmojiSync, sess: openteams_blood.auth.TeamsSession) -> bool needs { openteams_blood.auth.MacNative } {
-    if !begin(mut s, sess, .Catalog, CATALOG, "") { return false }
+    if sess.custom_emoji_excluded || !begin(mut s, sess, .Catalog, CATALOG, "") { return false }
     s.catalog.clear()
     s.pages = Pages { endpoint: "${s.graph_base}${CATALOG}", token: sess.graph_token.clone() }
     true
@@ -210,6 +210,11 @@ pub fn run_e2e_custom_emoji(base: str) -> u8 needs { openteams_blood.auth.MacNat
     if !s.start_catalog(sess) || finish(mut s) || s.needs_reauth || s.status != 200i32 || !s.catalog.is_empty() { return 7u8 }
     if !s.start_catalog(sess) || finish(mut s) || !s.needs_reauth || !s.pages.token.is_empty() { return 8u8 }
     if !s.start_reaction(sess, "19:room", "m/1", emoji, true) || finish(mut s) || !s.needs_reauth { return 9u8 }
+    let excluded = openteams_blood.auth.TeamsSession { graph_token: "mock-graph", custom_emoji_excluded: true }
+    if s.start_catalog(excluded) || s.phase != .Idle { return 11u8 }
+    if !s.start_catalog(sess) || finish(mut s) || s.status != 403i32 || s.needs_reauth || !s.pages.token.is_empty() { return 12u8 }
+    if !s.start_catalog(sess) || !finish(mut s) || s.catalog.len() != 1 { return 13u8 }
+    if !s.start_reaction(sess, "19:room", "m/1", emoji, true) || finish(mut s) || s.status != 403i32 || s.needs_reauth { return 14u8 }
     let persisted = try { exercise_recent()? } catch { std.sys.IoError { .. } => false }
     if !persisted { return 10u8 }
     openteams_blood.auth.write_line("custom emoji ok")

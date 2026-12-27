@@ -14,6 +14,8 @@ scripts/build_app_bundle.sh --skip-build --sign-identity -
 
 A normal launch attempts to resume your saved session. Use `--signed-out` to skip automatic login. Use `--headless-render /tmp/openteams.png --theme light` to capture the signed-out content without opening a visible window. Both modes leave the saved session in place.
 
+The [Microsoft Graph custom emoji catalog](https://learn.microsoft.com/en-us/graph/api/teamworkmessaging-list-customemojis?view=graph-rest-beta) requires `TeamworkCustomEmoji.Read`. OpenTeams skips this optional request when the returned Graph permissions exclude it. Older sessions without permission metadata can still ask Graph. If Graph refuses access, the emoji picker explains the restriction and keeps standard emoji and reactions available.
+
 ## Keyboard
 
 | Shortcut | Action |
