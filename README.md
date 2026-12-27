@@ -1,96 +1,99 @@
-# OpenTeams Blood for macOS
+<p align="center">
+  <img src="docs/images/icon.png" width="104" height="104" alt="">
+</p>
 
-OpenTeams Blood is an unofficial Microsoft Teams client. Blood handles sessions, synchronization, the message outbox and application state. AppKit provides the window, controls, menus, text editing and accessibility. Microsoft sign-in still uses WebKit.
+<h1 align="center">OpenTeams Blood</h1>
 
-## Build and try
+<p align="center">
+  An unofficial Microsoft Teams client for macOS, built with AppKit and <a href="https://github.com/anomalyco/blood">Blood</a>.
+</p>
 
-Use a Mac with Blood and the Xcode command line tools. The bundle targets macOS 13 or later. These commands build and sign a separate local copy. They leave Applications untouched.
+<p align="center">
+  <a href="#build-from-source">Build from source</a> ·
+  <a href="#keyboard-shortcuts">Keyboard shortcuts</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a> ·
+  <a href="verification/REPORT.md">Verification report</a>
+</p>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/chat-dark.png">
+  <img src="docs/images/chat-light.png" width="100%" alt="OpenTeams Blood with Saved Messages in the sidebar and a sample design review conversation open beside it.">
+</picture>
+
+## Keep your place in a conversation
+
+Check **Saved Messages** without closing the chat you’re writing in. If you jump to another conversation, your draft stays with the first one.
+
+- **Search across Teams.** Find a person, chat, or message in the sidebar. Use Find to search only the messages loaded in the current conversation.
+- **Follow a thread.** Read replies beside the chat in a wide window. In a narrow window, the thread fills the chat pane.
+- **Catch up on unread chats.** Pin conversations, mute busy channels, or jump straight to the next unread conversation.
+- **Send later.** Open the paperclip menu to schedule a message. The menu also contains attachments, GIFs, and message importance.
+
+## Build from source
+
+Use an Apple silicon Mac running macOS 15 or later. Install the Xcode Command Line Tools and [Blood](https://github.com/anomalyco/blood#get-started). The build below was tested with Blood `0.0.23`.
 
 ```sh
+git clone --branch feat/appkit-client https://github.com/hxutixnnn/openteams-blood.git
+cd openteams-blood
+export PATH="$HOME/.blood/bin:$PATH"
 blood build openteams_blood.main --release -o ./openteams-blood
 scripts/build_app_bundle.sh --skip-build --sign-identity -
+```
+
+This builds a locally signed app in `build/` and leaves `/Applications` untouched. The clone command selects the AppKit branch from [PR #2](https://github.com/hxutixnnn/openteams-blood/pull/2). Once that change lands on `main`, omit `--branch feat/appkit-client` to build the default branch.
+
+To inspect the sign-in screen without resuming a saved session, run the following command.
+
+```sh
 "build/OpenTeams Blood.app/Contents/MacOS/openteams-blood" --signed-out
 ```
 
-The sidebar groups pinned conversations, chats and channels. The floating People, Chats and Account tabs switch the left pane while keeping the conversation in place. Open Saved Messages from Chats or Account. Open Meetings and change appearance in Account. The pencil starts a new chat. Reduce Motion skips navigation transitions and sliding selection.
+Open **OpenTeams Blood** in the **build** folder to resume a saved session. On first launch, sign in with Microsoft to load your chats.
 
-Click Search or press ⌘K for local chat matches, Teams messages and people in the left pane. Use ⇧⌘F to filter the current list instead. The conversation magnifying glass finds text in the loaded chat or thread. Click the conversation title to browse files and links in loaded messages. More contains conversation actions.
+Liquid Glass requires macOS 26 or later and a build with the macOS 26 SDK or newer. Earlier versions use solid controls. The app respects **Reduce Motion**, **Reduce Transparency**, and **Increase Contrast**.
 
-For supported non-image chat files up to 10 MiB, the client uploads to the root of your OneDrive and requests signed-in read access for other known chat members. It queues a file card after all requested grants match. If sharing fails, check OneDrive before retrying. An uploaded file and partial permissions may remain.
+## Keyboard shortcuts
 
-The paperclip opens attachments, GIFs, scheduling and message importance. Each message menu includes thread replies and reactions. Below 671 points of conversation width, an open thread replaces the chat. When an inspector would leave less than 360 points for the chat, the sidebar hides temporarily. Below 700 points the window shows one destination at a time. Use Back to return to the previous screen. Right-click a chat to pin, mute or change its read state. Thread drafts and scroll positions are remembered during the session.
-
-On macOS 26 or later with a matching or newer SDK, the window backdrop, floating tab bar, sign-in, segmented controls, conversation actions and editors use Liquid Glass. Message bubbles stay solid and follow the selected appearance. Reduce Transparency and Increase Contrast switch the custom controls to solid surfaces. Older systems and SDKs use the solid layout.
-
-A normal launch attempts to resume your saved session. If renewal fails, the app opens Microsoft sign-in and pauses sending. Closing sign-in keeps the existing workspace offline. Choose Reconnect to try again. On restart the saved account and organization identify the local chat list, previews and message drafts. Full history and thread drafts only stay in memory. Switching accounts resets the workspace. Sign Out closes the workspace and reports if the saved login could not be removed from Keychain. Use `--signed-out` to skip automatic login. Use `--headless-render /tmp/openteams.png --theme light` to capture the signed-out content without opening a visible window. Both modes leave the saved session in place.
-
-The [Microsoft Graph custom emoji catalog](https://learn.microsoft.com/en-us/graph/api/teamworkmessaging-list-customemojis?view=graph-rest-beta) requires `TeamworkCustomEmoji.Read`. OpenTeams skips this optional request when the returned Graph permissions exclude it. Older sessions without permission metadata can still ask Graph. If Graph refuses access, the emoji picker explains the restriction and keeps standard emoji and reactions available.
-
-## Keyboard
-
-| Shortcut | Action |
+| To do this | Press |
 | --- | --- |
-| ⌘F | Find in the current chat or thread. Return goes to the previous match, Shift-Return to the next |
-| ⇧⌘F | Filter conversations on this Mac |
-| ⌘[ / ⌘] | Back / forward |
-| ⌘I | Conversation info |
-| ⌘J | Latest message |
-| ⌘K | Search Teams |
-| ⌘N | New chat |
-| ⌘L | Focus the message editor |
-| Return / Shift-Return | Send / insert a line break |
-| ⌘1 through ⌘9 | Jump by visible sidebar order |
-| ⌥↑ / ⌥↓ | Previous / next visible conversation |
-| ⇧⌥↑ / ⇧⌥↓ | Previous / next visible unread conversation |
-| ⌘\\ | Toggle sidebar |
-| ⇧⌘L | Switch light and dark appearance |
-| Esc | Cancel editing, close a panel or leave a thread |
+| Search chats, messages, and people | `⌘K` |
+| Filter the local chat list | `⇧⌘F` |
+| Find text in a chat or thread | `⌘F` |
+| Start a chat | `⌘N` |
+| Jump to a visible chat in the list or search results | `⌘1` through `⌘9` |
+| Move to the previous or next unread chat | `⇧⌥↑` or `⇧⌥↓` |
+| Focus the message editor | `⌘L` |
+| Go back or forward | `⌘[` or `⌘]` |
 
-## Where to change a screen
+<details>
+<summary>More shortcuts</summary>
 
-- `desktop.blood` runs the main thread and schedules work. While idle, AppKit waits for an event or the next Blood deadline.
-- `events.blood` maps native actions to the messages handled by `main.blood`. A new action needs an explicit mapping here.
-- `view_model.blood` selects display fields. Keep session objects and service credentials out of this boundary. Edits in the message, reply and edit fields send a small update back to AppKit unless another visible change needs a full refresh.
-- `native/OTApp.m` owns the window, split view and menu. `OTSidebar.m`, `OTConversation.m` and `OTInspector.m` render the chat list, conversation and destination pages. App navigation uses the sidebar. Chat tools use the right inspector. `native/openteams_mac.m` provides platform services.
+| To do this | Press |
+| --- | --- |
+| Move to the previous or next chat | `⌥↑` or `⌥↓` |
+| Go to the previous or next match in Find | `Return` or `Shift-Return` |
+| Send a message or insert a line break | `Return` or `Shift-Return` |
+| Show conversation info, files, and links | `⌘I` |
+| Jump to the latest message | `⌘J` |
+| Toggle the sidebar | `⌘\` |
+| Open account and status settings | `⌘,` |
+| Switch between light and dark appearance | `⇧⌘L` |
+| Cancel an edit, close a panel, or leave a thread | `Esc` |
 
-## Check
+</details>
 
-The [verification report](verification/REPORT.md) maps 46 historical failures to their regression tests and formal models. Run the strict audit on macOS with sample data and a disposable build.
+## Sign-in, local data, and file sharing
 
-```sh
-uv run --no-project --with z3-solver==4.13.4.0 python -B verification/audit.py --strict
-```
+OpenTeams Blood uses Keychain for your saved login. If renewal fails, sending pauses and Microsoft sign-in opens. Close the sign-in window to browse cached chats, or choose **Reconnect** to try again.
 
-```sh
-blood check
-blood lint
-blood test
-blood test --engine vm
-```
+The chat list, previews, and message drafts can survive a restart. Full history and thread drafts stay in memory for the current session. Switching accounts resets the workspace. **Sign Out** reports any failure to remove the saved login.
 
-Run the native timeline regression test on macOS. It checks scrolling and offscreen rows, switches between rooms with the same row heights, verifies button targets, and exercises thread and empty states. It also checks the compact menu and verifies that switching between glass and solid controls preserves the draft, selection and focus. All messages are synthetic.
+> [!IMPORTANT]
+> For supported non-image chat files up to 10 MiB, the app uploads a copy to the root of your OneDrive. It requests signed-in read access for the other known chat members. If sharing fails, check OneDrive before retrying. The file and some permissions can remain.
 
-```sh
-mkdir -p build
-clang -fobjc-arc -Wall -Werror -framework AppKit -framework QuartzCore -I native \
-  scripts/test_conversation.m native/OTConversation.m -o build/test_conversation
-build/test_conversation
-```
+## Contribute
 
-Run the navigation test to check all inspector close actions, a full repaint with Search open, keyboard focus across material changes, compact widths, empty filters and sign-in. It uses local sample data.
+Found a bug? [Open an issue](https://github.com/hxutixnnn/openteams-blood/issues/new) with your macOS version, steps to reproduce, and what you expected. Remove private messages, account details, and tokens before sharing logs or screenshots.
 
-```sh
-mkdir -p build
-clang -fobjc-arc -Wall -Werror -framework AppKit -framework QuartzCore -I native \
-  scripts/test_navigation.m native/OTSidebar.m native/OTInspector.m \
-  native/OTConversation.m -o build/test_navigation
-build/test_navigation
-```
-
-After building the binary, run the integration scripts from the repository root on a Mac with a window session. They use mock services. The authentication script opens temporary WebKit windows and tests a disposable Keychain entry. Render checks write local PNG files.
-
-```sh
-for test in scripts/e2e_p0_*.py; do python3 "$test" || exit 1; done
-```
-
-The mock checks do not verify a real Microsoft account or live message delivery.
+The [contributor guide](CONTRIBUTING.md) maps the source files and explains how to test with sample data. The [verification report](verification/REPORT.md) pairs 46 historical failures with regression tests and describes the limits of the formal models.
