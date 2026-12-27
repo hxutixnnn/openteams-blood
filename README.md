@@ -25,6 +25,7 @@
 Check **Saved Messages** without closing the chat you’re writing in. If you jump to another conversation, your draft stays with the first one.
 
 - **Search across Teams.** Find a person, chat, or message in the sidebar. Use Find to search only the messages loaded in the current conversation.
+- **Use message actions.** Hover over a message or move keyboard focus to its **Message actions** button to reply, react, or save it.
 - **Follow a thread.** Read replies beside the chat in a wide window. In a narrow window, the thread fills the chat pane.
 - **Catch up on unread chats.** Pin conversations, mute busy channels, or jump straight to the next unread conversation.
 - **Send later.** Open the paperclip menu to schedule a message. The menu also contains attachments, GIFs, and message importance.

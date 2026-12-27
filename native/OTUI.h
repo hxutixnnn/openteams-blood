@@ -2,19 +2,32 @@
 #import <QuartzCore/QuartzCore.h>
 
 static const CGFloat OTFilterHeight = 28;
-static const CGFloat OTRoomHeight = 62;
-static const CGFloat OTTabHeight = 62;
+static const CGFloat OTRoomHeight = 60;
+static const CGFloat OTTabHeight = 56;
 static const CGFloat OTTabInset = 12;
+static const CGFloat OTEdgeFade = 18;
 static const CGFloat OTTitleSize = 16;
 static const CGFloat OTActionRadius = 22;
+static inline NSColor *OTRGB(unsigned rgb) {
+    return [NSColor colorWithSRGBRed:(rgb>>16)/255. green:((rgb>>8)&255)/255. blue:(rgb&255)/255. alpha:1];
+}
 static inline NSColor *OTColor(unsigned light, unsigned dark) {
     return [NSColor colorWithName:nil dynamicProvider:^NSColor *(NSAppearance *appearance) {
         BOOL night = [[appearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua,NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
-        unsigned rgb = night ? dark : light;
-        return [NSColor colorWithSRGBRed:(rgb>>16)/255. green:((rgb>>8)&255)/255. blue:(rgb&255)/255. alpha:1];
+        return OTRGB(night ? dark : light);
     }];
 }
-static inline NSColor *OTAccent(void) { return OTColor(0x5046BC,0xB5ADFF); }
+static inline NSColor *OTAccent(void) { return OTColor(0x404FC0,0xB5BFFF); }
+static inline NSColor *OTSelection(void) { return OTColor(0x495BC3,0x4055AE); }
+static inline NSColor *OTCanvas(void) { return OTColor(0xF0F3F9,0x141722); }
+static inline NSColor *OTSidebarColor(void) { return OTColor(0xFFFFFF,0x202532); }
+static inline NSColor *OTControlFill(void) { return OTColor(0xFBFCFF,0x272E40); }
+static inline NSColor *OTGlassFill(void) { return [OTColor(0xFBFCFF,0x394769) colorWithAlphaComponent:.34]; }
+static inline NSColor *OTGlassEdge(void) { return [NSColor.whiteColor colorWithAlphaComponent:.1]; }
+static inline NSColor *OTSecondary(void) {
+    return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast
+        ? NSColor.labelColor : OTColor(0x586177,0xB6BDCE);
+}
 
 static inline BOOL OTMotionEnabled(void) {
     return !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
@@ -30,7 +43,7 @@ static inline void OTApplyMotion(NSView *view, CGFloat distance, BOOL selection,
     slide.additive = YES;
     slide.fromValue = @(selection ? distance : distance * .4);
     slide.toValue = @0;
-    slide.duration = selection ? 0.22 : 0.17;
+    slide.duration = selection ? 0.16 : 0.17;
     CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
     fade.fromValue = @0.88;
     fade.toValue = @1;
@@ -46,15 +59,14 @@ static inline void OTTransition(NSView *view, CGFloat distance, BOOL selection) 
     OTApplyMotion(view,distance,selection,OTMotionEnabled());
 }
 
-
 static const CGFloat OTChatMargin = 10;
 
-static inline NSColor *OTAvatarColor(NSString *name) {
-    static const unsigned day[] = {0x5145A8,0x116E72,0x84449D,0xA13862,0x305CAE,0x925027,0x1B704F};
-    static const unsigned night[] = {0xC4BCFF,0x80DCDD,0xE2AEFF,0xFFACC7,0xA8CBFF,0xFFC297,0x84DFB9};
-    NSUInteger index = name.hash % (sizeof(day)/sizeof(day[0]));
-    return OTColor(day[index],night[index]);
-}
+@interface OTGlassBackground : NSView
+@end
+
+@interface OTAvatar : NSView
+- (void)configure:(NSString *)name initials:(NSString *)initials channel:(BOOL)channel;
+@end
 
 static inline BOOL OTUseGlass(void) {
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
@@ -70,6 +82,36 @@ static inline void OTDrawPane(NSView *view, NSColor *color, CGFloat alpha) {
     NSColor *fill = OTUseGlass() ? [color colorWithAlphaComponent:alpha] : color;
     [fill setFill];
     NSRectFillUsingOperation(view.bounds,NSCompositingOperationSourceOver);
+}
+
+static inline void OTScrollEdges(NSScrollView *scroll, CGFloat top, CGFloat bottom, CGFloat covered) {
+    CALayer *existing = scroll.layer.mask;
+    if (existing && ![existing isKindOfClass:CAGradientLayer.class]) return;
+    CGFloat height = NSHeight(scroll.bounds);
+    if (!OTUseGlass()) top = bottom = 0;
+    if (height < 1 || (!top && !bottom && !covered)) {
+        if (existing) scroll.layer.mask = nil;
+        return;
+    }
+    if (!scroll.wantsLayer) scroll.wantsLayer = YES;
+    CAGradientLayer *mask = (CAGradientLayer *)existing;
+    CGFloat end = MAX(0,1-covered/height);
+    CGFloat start = MAX(end/2,end-bottom/height);
+    NSArray *locations = @[@0,@(MIN(end/2,top/height)),@(start),@(end)];
+    if (mask && CGRectEqualToRect(mask.frame,scroll.bounds) && [mask.locations isEqual:locations]) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (!mask) {
+        mask = [CAGradientLayer layer];
+        mask.startPoint = CGPointMake(.5,scroll.isFlipped ? 0 : 1);
+        mask.endPoint = CGPointMake(.5,scroll.isFlipped ? 1 : 0);
+        id clear = (id)NSColor.clearColor.CGColor, solid = (id)NSColor.blackColor.CGColor;
+        mask.colors = @[clear,solid,solid,clear];
+        scroll.layer.mask = mask;
+    }
+    mask.frame = scroll.bounds;
+    mask.locations = locations;
+    [CATransaction commit];
 }
 
 typedef void (^OTEmit)(NSString *action, unsigned long long number, NSString *value, NSString *extra);
@@ -110,6 +152,7 @@ static inline BOOL OTInSidebar(NSString *panel) {
 @interface OTSidebar : NSView
 @property(nonatomic) BOOL listOnly;
 @property(readonly) OTInspector *page;
+@property(readonly) NSView *currentContent;
 - (instancetype)initWithEmit:(OTEmit)emit;
 - (void)apply:(NSDictionary *)model;
 - (void)focusSearch;

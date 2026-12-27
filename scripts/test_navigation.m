@@ -87,6 +87,9 @@ static void checkSegments(OTApp *app, NSMutableDictionary *state, OTSegmentBar *
 }
 
 static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
+    NSString *email = @"alexandra.michelle.ocallaghan@example.org";
+    state[@"contacts_list"] = @[@{@"display_name":@"Alexandra Michelle O’Callaghan",@"id":@"contact-a",
+                                   @"email":email,@"job_title":@"Principal designer for mobile and desktop applications"}];
     NSArray *panels = @[@"search",@"status",@"people",@"meetings",@"tabs",@"forward",@"schedule",@"manage",@"gif",@"file",@"saved",@"info"];
     NSArray *actions = @[@"ToggleSearchPanel",@"ToggleStatusPanel",@"TogglePeoplePanel",@"ToggleMeetingsPanel",
         @"ToggleTabsPanel",@"CloseForward",@"ToggleSchedulePanel",@"ToggleManagePanel",@"ToggleGifPanel",
@@ -99,6 +102,17 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
         assert(app.sidebar.superview && app.inspector.hidden==left && app.sidebar.page.hidden!=left);
         assert((control(app.sidebar,NSTableView.class,@"Conversations")==nil)==left);
         if (i==0) checkConversationTitle(app);
+        if ([panels[i] isEqual:@"people"]) {
+            NSButton *contact = control(app.sidebar.page,NSButton.class,@"View profile");
+            assert(contact);
+            BOOL found = NO;
+            for (NSView *line in contact.superview.subviews) {
+                if (![line isKindOfClass:NSTextField.class] || ![[(NSTextField *)line stringValue] containsString:email]) continue;
+                assert([line.toolTip containsString:email] && NSHeight(line.frame) <= 18);
+                found = YES;
+            }
+            assert(found);
+        }
         if (left) {
             assert(NSEqualRects(app.conversation.frame,app.detail.bounds));
             assert(NSWidth(app.sidebar.page.frame)==NSWidth(app.sidebar.frame));
@@ -158,7 +172,9 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
         state[@"panel"] = destinations[index];
         present(app,state);
         assert(tab.isAccessibilitySelected);
-        if (OTMotionEnabled()) assert([(index==1 ? (NSView *)app.sidebar : (NSView *)app.sidebar.page).layer animationForKey:@"ot.navigation"]);
+        NSView *content = index == 1 ? list.enclosingScrollView.superview : app.sidebar.page;
+        assert(![app.sidebar.layer animationForKey:@"ot.navigation"] && ![nav.layer animationForKey:@"ot.navigation"]);
+        assert(([content.layer animationForKey:@"ot.navigation"] != nil) == OTMotionEnabled());
     }
     OTApplyMotion(app.conversation,10,NO,NO);
     assert(![app.conversation.layer animationForKey:@"ot.navigation"]);
@@ -222,6 +238,8 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
     NSString *snippet = match.attributedTitle.string;
     assert(match && [snippet containsString:@"… "] && [snippet containsString:@"Réview"]);
     assert([match.toolTip containsString:longPreview]);
+    NSPoint leading = NSMakePoint(32,NSMidY(match.frame));
+    assert([match hitTest:leading]==match);
     state[@"search_hits"] = @[];
     state[@"search_complete"] = @NO;
     present(app,state);
@@ -302,6 +320,38 @@ static NSDictionary *lastEvent(OTApp *app) {
     return [NSJSONSerialization JSONObjectWithData:app.events.lastObject options:0 error:nil];
 }
 
+static void checkReferences(void) {
+    __block NSArray *sent;
+    OTInspector *info = [[OTInspector alloc] initWithEmit:^(NSString *action, unsigned long long mid, NSString *value, NSString *extra) {
+        sent = @[action,@(mid),value,extra];
+    }];
+    NSString *name = @"A presentation with a very long title for the final review.pdf";
+    NSString *file = @"https://example.org/file.pdf", *url = @"https://example.org/notes?part=2";
+    NSMutableDictionary *state = sample();
+    state[@"panel"] = @"info";
+    state[@"messages"] = @[@{@"id":@37,@"url":url,@"file_attachments":@[@{@"name":name,@"url":file}]},
+                           @{@"id":@38,@"url":@"https://example.org/removed",@"deleted":@YES}];
+    info.frame = NSMakeRect(0,0,340,620);
+    [info apply:state];
+    [info layoutSubtreeIfNeeded];
+    NSButton *preview = control(info,NSButton.class,@"Preview");
+    NSButton *jump = control(info,NSButton.class,@"Go to message");
+    NSButton *open = control(info,NSButton.class,@"Open link");
+    NSButton *copy = control(info,NSButton.class,@"Copy link");
+    assert(preview && jump && open && copy);
+    assert(!NSIntersectsRect(open.frame,copy.frame) && !NSIntersectsRect(preview.frame,jump.frame));
+    assert([preview.toolTip containsString:name] && [open.toolTip containsString:url]);
+    [NSApp sendAction:preview.action to:preview.target from:preview];
+    assert(([sent isEqual:@[@"OpenFilePreview",@0,name,file]]));
+    [NSApp sendAction:jump.action to:jump.target from:jump];
+    assert(([sent isEqual:@[@"RevealMessage",@37,@"",@""]]));
+    [NSApp sendAction:open.action to:open.target from:open];
+    assert(([sent isEqual:@[@"OpenMsgUrl",@0,url,@""]]));
+    [NSApp sendAction:copy.action to:copy.target from:copy];
+    assert(([sent isEqual:@[@"CopyText",@0,url,@""]]));
+    puts("PASS file preview, jump to message, open and copy link in Conversation Info");
+}
+
 static void checkRoutes(OTApp *app, NSMutableDictionary *state) {
     state[@"panel"] = @"";
     NSArray *rooms = state[@"rooms"];
@@ -331,16 +381,52 @@ static void checkRoutes(OTApp *app, NSMutableDictionary *state) {
     [app enqueue:@"ForwardHistory" number:0 value:nil extra:nil];
     assert([lastEvent(app)[@"number"] isEqual:@4]);
     puts("PASS visible-order slots, collapsed groups, unread and room history");
-    [app.window setContentSize:NSMakeSize(390,620)];
+    [app.window setContentSize:NSMakeSize(390,520)];
     [app arrange];
     [app.split layoutSubtreeIfNeeded];
     assert(!app.sidebar.superview && app.detail.superview);
     [app enqueue:@"ToggleSidebar" number:0 value:nil extra:nil];
     [app.split layoutSubtreeIfNeeded];
     assert(app.sidebar.superview && !app.detail.superview && NSWidth(app.sidebar.frame)==390);
+    NSTableView *list = control(app.sidebar,NSTableView.class,@"Conversations");
+    NSView *nav = [control(app.sidebar,NSButton.class,@"Chats") superview];
+    [app.sidebar scrollToTop];
+    NSRect fourth = [list convertRect:[list rectOfRow:5] toView:app.sidebar];
+    assert(NSMaxY(fourth) < NSMinY(nav.frame));
+    NSPoint edge = [app.sidebar convertPoint:NSMakePoint(21,NSMidY(nav.frame)) toView:app.sidebar.superview];
+    assert(![[app.sidebar hitTest:edge] isDescendantOf:list]);
+    puts("PASS fourth chat above navigation and no clicks through its margins");
     [app enqueue:@"SelectRoom" number:1 value:nil extra:nil];
     [app.split layoutSubtreeIfNeeded];
     assert(!app.sidebar.superview && app.detail.superview && NSWidth(app.conversation.frame)==390);
+    [app enqueue:@"ToggleSidebar" number:0 value:nil extra:nil];
+    [app enqueue:@"SelectRoom" number:2 value:nil extra:nil];
+    [app.split layoutSubtreeIfNeeded];
+    assert(app.sidebar.superview && !app.detail.superview);
+    // Two quick clicks can resolve back to the original model in a single update.
+    [app enqueue:@"SelectRoom" number:1 value:nil extra:nil];
+    present(app,state);
+    assert(app.detail.superview && !app.sidebar.superview);
+    [app enqueue:@"ToggleSidebar" number:0 value:nil extra:nil];
+    [app enqueue:@"SelectRoom" number:2 value:nil extra:nil];
+    state[@"rooms"] = @[rooms[0],rooms[2],rooms[1],rooms[3],rooms[4],rooms[5]];
+    present(app,state);
+    [app arrange];
+    assert(app.sidebar.superview && !app.detail.superview);
+    state[@"rooms"] = rooms;
+    state[@"room_id"] = @2;
+    state[@"selected_room"] = @1;
+    state[@"room_title"] = rooms[1][@"title"];
+    present(app,state);
+    assert(app.detail.superview && !app.sidebar.superview);
+    assert([control(app.conversation,NSButton.class,@"Conversation info") isEnabled]);
+    [app enqueue:@"SelectRoom" number:1 value:nil extra:nil];
+    assert([lastEvent(app)[@"number"] isEqual:@1]);
+    state[@"room_id"] = @1;
+    state[@"selected_room"] = @0;
+    state[@"room_title"] = rooms[0][@"title"];
+    present(app,state);
+    puts("PASS compact switches wait for the selected room");
     [app enqueue:@"Find" number:0 value:nil extra:nil];
     NSSearchField *find = control(app.conversation,NSSearchField.class,@"Find in chat");
     assert(find && NSWidth(find.frame)>100);
@@ -501,6 +587,7 @@ int main(void) {
         assert(NSWidth(app.sidebar.frame)==initialWidth);
         puts("PASS initial sidebar width and stable conversation during reply and edit");
         checkNavigation(app,sample());
+        checkReferences();
         checkRoutes(app,sample());
         checkRecovery(app,sample());
         return 0;

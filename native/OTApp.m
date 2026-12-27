@@ -14,6 +14,7 @@ static const CGFloat OTMinimumConversation = 360;
                                                          target:target action:action];
         _control.segmentDistribution = NSSegmentDistributionFill;
         _control.controlSize = NSControlSizeRegular;
+        _control.selectedSegmentBezelColor = OTSelection();
         _control.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
         [self addSubview:_control];
         [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(updateMaterial:)
@@ -30,6 +31,7 @@ static const CGFloat OTMinimumConversation = 360;
         if (enabled && !_glass) {
             NSGlassEffectView *glass = [[NSGlassEffectView alloc] initWithFrame:self.bounds];
             glass.cornerRadius = NSHeight(self.bounds)/2;
+            glass.contentView = [[OTGlassBackground alloc] initWithFrame:self.bounds];
             [self addSubview:glass positioned:NSWindowBelow relativeTo:_control];
             _glass = glass;
         }
@@ -56,6 +58,13 @@ static const CGFloat OTMinimumConversation = 360;
 }
 @end
 
+@interface OTWorkspaceSplit : NSSplitView
+@end
+
+@implementation OTWorkspaceSplit
+- (NSColor *)dividerColor { return OTCanvas(); }
+@end
+
 @interface OTDetail : NSView
 @end
 
@@ -80,7 +89,8 @@ static const CGFloat OTMinimumConversation = 360;
 @property NSString *renderPath;
 @property BOOL closing, applying, shown, focusFilter;
 @property CGFloat sidebarWidth;
-@property BOOL showList, pendingNavigation, pendingFind, focusGlobal, pendingComposer, returning;
+@property BOOL showList, pendingLookup, pendingFind, focusGlobal, pendingComposer, returning;
+@property NSNumber *pendingRoom;
 @property NSMutableArray *backStack, *forwardStack, *parentPanels;
 @end
 
@@ -134,7 +144,6 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
         _returning = !forward;
         [to addObject:[self location:_model]];
         _showList = NO;
-        [self arrange];
         if (![room isEqual:_model[@"room_id"]]) [self route:@"SelectRoom" number:room.unsignedLongLongValue];
         else [self route:@"ShowConversation" number:0];
         if ([place[@"thread"] unsignedLongLongValue]) [self route:@"OpenThread" number:[place[@"thread"] unsignedLongLongValue]];
@@ -235,16 +244,16 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
         else _focusGlobal = YES;
     }
     if ([action isEqual:@"OpenThread"]) _showList = NO;
-    if ([action isEqual:@"SelectRoom"] && number == [_model[@"room_id"] unsignedLongLongValue] && !panel && !thread) {
+    BOOL select = [action isEqual:@"SelectRoom"];
+    if (select && number == [_model[@"room_id"] unsignedLongLongValue] && !panel && !thread && !_pendingRoom) {
         _showList = NO;
         [self arrange];
         return;
     }
     if ([action isEqual:@"ShowConversation"] && !panel) [_sidebar scrollToTop];
-    if ([action isEqual:@"SelectRoom"] || [action isEqual:@"JumpToHit"] || [action isEqual:@"StartChatWith"]) {
-        _pendingNavigation = YES;
-        _showList = NO;
-        [self arrange];
+    if (select || [action isEqual:@"JumpToHit"] || [action isEqual:@"StartChatWith"]) {
+        _pendingRoom = select ? @(number) : nil;
+        _pendingLookup = !select;
     }
     [self queue:action number:number value:value extra:extra];
 }
@@ -389,7 +398,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     OTEmit emit = ^(NSString *action, unsigned long long number, NSString *value, NSString *extra) {
         [weak enqueue:action number:number value:value extra:extra];
     };
-    _split = [[NSSplitView alloc] initWithFrame:rect];
+    _split = [[OTWorkspaceSplit alloc] initWithFrame:rect];
     _split.vertical = YES;
     _split.dividerStyle = NSSplitViewDividerStyleThin;
     _split.delegate = self;
@@ -463,8 +472,10 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     }
 #endif
     _window.opaque = !_backdrop;
+    _sidebar.needsLayout = YES;
     _window.backgroundColor = _backdrop ? NSColor.clearColor : NSColor.windowBackgroundColor;
-    for (NSView *view in @[_sidebar,_sidebar.page,_detail,_conversation,_inspector,_banner]) {
+    if (!OTMotionEnabled()) [_welcome.layer removeAnimationForKey:@"ot.navigation"];
+    for (NSView *view in @[_sidebar,_sidebar.currentContent,_detail,_conversation,_inspector,_banner]) {
         if (!OTMotionEnabled()) [view.layer removeAnimationForKey:@"ot.navigation"];
         view.needsDisplay = YES;
     }
@@ -564,22 +575,32 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
             [_parentPanels addObject:@"ToggleStatusPanel"];
         else [_parentPanels removeAllObjects];
     }
-    if (_pendingNavigation && (![_model[@"room_id"] isEqual:model[@"room_id"]] ||
-        ([_model[@"panel"] length] && ![model[@"panel"] length]))) {
-        if (_model[@"room_id"] && ![model[@"signed_out"] boolValue]) {
+    BOOL moved = ![_model[@"room_id"] isEqual:model[@"room_id"]] || (previousPanel.length && !newPanel.length);
+    BOOL arrived = ([_pendingRoom isEqual:model[@"room_id"]] && !newPanel.length) || (_pendingLookup && moved);
+    if (arrived) {
+        _showList = NO;
+        if (moved && _model[@"room_id"] && ![model[@"signed_out"] boolValue]) {
             [_backStack addObject:[self location:_model]];
             if (_backStack.count > 64) [_backStack removeObjectAtIndex:0];
             [_forwardStack removeAllObjects];
         }
-        _pendingNavigation = NO;
+        _pendingRoom = nil;
+        _pendingLookup = NO;
+    } else if (_pendingRoom && ![[model[@"rooms"] valueForKey:@"id"] containsObject:_pendingRoom]) {
+        // A background refresh can reorder the list. Cancel only if the destination disappeared.
+        _pendingRoom = nil;
     }
-    if (![model[@"panel"] length] || ![model[@"status_banner"] ?: @"" isEqual:_model[@"status_banner"] ?: @""])
-        _pendingNavigation = NO;
-    if ([_model isEqual:model]) return;
+    if (!newPanel.length || ![model[@"status_banner"] ?: @"" isEqual:_model[@"status_banner"] ?: @""])
+        _pendingLookup = NO;
+    if ([_model isEqual:model]) {
+        if (arrived) [self arrange];
+        return;
+    }
     _applying = YES;
     BOOL signedOut = [model[@"signed_out"] boolValue];
     if (signedOut && _model && ![_model[@"signed_out"] boolValue]) {
-        _pendingFind = _focusFilter = _pendingComposer = _focusGlobal = _pendingNavigation = NO;
+        _pendingRoom = nil;
+        _pendingFind = _focusFilter = _pendingComposer = _focusGlobal = _pendingLookup = NO;
         [_window makeFirstResponder:nil];
         [_window.undoManager removeAllActions];
         [_events removeAllObjects];
@@ -603,6 +624,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     _banner.hidden = welcome || !_banner.stringValue.length;
     _conversation.hidden = welcome;
     BOOL left = OTInSidebar(newPanel);
+    BOOL hadSidebar = _sidebar.superview != nil;
     _inspector.hidden = welcome || left || !newPanel.length;
     _sidebar.page.showsChild = left && _parentPanels.count;
     [self arrange];
@@ -613,10 +635,10 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
         if (welcome != wasWelcome) {
             OTTransition(welcome ? _welcome : _conversation,12,NO);
         } else if (![previousPanel isEqual:newPanel]) {
-            if (left) OTTransition(_sidebar.page,returning ? -24 : 24,NO);
-            else if (newPanel.length) OTTransition(_inspector,returning ? -24 : 24,NO);
-            else if (OTInSidebar(previousPanel)) {
-                if (_sidebar.superview) OTTransition(_sidebar,-14,NO);
+            if (newPanel.length && !left) OTTransition(_inspector,returning ? -24 : 24,NO);
+            else if (hadSidebar && _sidebar.superview && (left || OTInSidebar(previousPanel))) {
+                BOOL backward = left ? returning || [newPanel isEqual:@"people"] : ![previousPanel isEqual:@"people"];
+                OTTransition(_sidebar.currentContent,backward ? -16 : 16,NO);
             }
         }
         if (!_banner.hidden && ![model[@"status_banner"] isEqual:previous[@"status_banner"]]) OTTransition(_banner,0,NO);

@@ -51,6 +51,73 @@ static void render(OTConversation *view, NSDictionary *state) {
     [view.window displayIfNeeded];
 }
 
+static NSData *pixels(NSView *view) {
+    NSBitmapImageRep *image = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+    [view cacheDisplayInRect:view.bounds toBitmapImageRep:image];
+    return [image representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+}
+
+static void checkActions(NSButton *button) {
+    NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+    if (workspace.accessibilityDisplayShouldIncreaseContrast || workspace.isVoiceOverEnabled) return;
+    NSView *row = button.superview;
+    NSRect frame = button.frame;
+    NSData *idle = pixels(button);
+    NSEvent *enter = [NSEvent enterExitEventWithType:NSEventTypeMouseEntered location:NSZeroPoint modifierFlags:0
+        timestamp:0 windowNumber:row.window.windowNumber context:nil eventNumber:1 trackingNumber:0 userData:NULL];
+    [row mouseEntered:enter];
+    NSData *hover = pixels(button);
+    assert(![hover isEqual:idle] && NSEqualRects(frame,button.frame));
+    [row mouseExited:[NSEvent enterExitEventWithType:NSEventTypeMouseExited location:NSZeroPoint modifierFlags:0
+        timestamp:1 windowNumber:row.window.windowNumber context:nil eventNumber:2 trackingNumber:0 userData:NULL]];
+    assert([idle isEqual:pixels(button)]);
+    assert([button.window makeFirstResponder:button]);
+    assert([hover isEqual:pixels(button)]);
+    [button.window makeFirstResponder:nil];
+    assert([idle isEqual:pixels(button)]);
+    [row mouseEntered:enter];
+    [row prepareForReuse];
+    assert([idle isEqual:pixels(button)]);
+    puts("PASS message actions on hover, keyboard focus and row reuse without reflow");
+}
+
+static void checkBubbles(OTConversation *view) {
+    NSMutableDictionary *urgent = [message(31,@"OK") mutableCopy];
+    urgent[@"importance"] = @2;
+    urgent[@"replies"] = @[message(34,@"Why?")];
+    NSMutableDictionary *failed = [message(32,@"No") mutableCopy];
+    failed[@"from_me"] = @YES;
+    failed[@"delivery_state"] = @2;
+    NSMutableDictionary *sent = [message(33,@"This line has enough text to wrap in the smallest chat pane.") mutableCopy];
+    sent[@"from_me"] = sent[@"read"] = @YES;
+    sent[@"likes"] = @1;
+    NSMutableDictionary *shortLines = [message(35,@"A\nB") mutableCopy];
+    shortLines[@"from_me"] = shortLines[@"read"] = @YES;
+    shortLines[@"time"] = @"12:26 AM";
+    NSArray *messages = @[urgent,failed,sent,shortLines];
+    NSSize original = view.bounds.size;
+    for (NSNumber *width in @[@360,@390,@400,@680,@930]) {
+        [view.window setContentSize:NSMakeSize(width.doubleValue,610)];
+        render(view,model(9,messages));
+        NSTableView *table = find(view,NSTableView.class,nil);
+        for (NSInteger i=1; i<=(NSInteger)messages.count; i++) {
+            NSView *row = [table viewAtColumn:0 row:i makeIfNecessary:YES];
+            NSButton *menu = find(row,NSButton.class,@"Message actions");
+            NSTextField *text = find(row,NSTextField.class,messages[i-1][@"body"]);
+            NSView *card = text.superview;
+            assert(menu && card.menu == menu.menu && NSContainsRect(row.bounds,menu.frame));
+            assert(!NSIntersectsRect(card.frame,menu.frame));
+            for (NSView *child in card.subviews) assert(NSContainsRect(card.bounds,child.frame));
+        }
+        for (NSString *name in @[@"Acknowledge",@"Retry",@"1 reply"])
+            assert(find(table,NSButton.class,name));
+        NSTextField *stamp = find(table,NSTextField.class,@"10:14  ✓✓");
+        assert([stamp.accessibilityLabel isEqual:@"10:14, Seen"]);
+    }
+    [view.window setContentSize:original];
+    puts("PASS message controls stay inside their rows at 360–930 points and expose read state");
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -65,11 +132,14 @@ int main(void) {
             target = mid;
         }];
         window.contentView = view;
+        checkBubbles(view);
         NSMutableDictionary *second = [message(2,@"A follow-up") mutableCopy];
         second[@"continues_sender"] = @YES;
         render(view,model(7,@[message(1,@"Hello"),[second copy]]));
         NSTableView *groupTable = find(view,NSTableView.class,nil);
         NSView *followUp = [groupTable viewAtColumn:0 row:2 makeIfNecessary:YES];
+        NSView *first = [groupTable viewAtColumn:0 row:1 makeIfNecessary:YES];
+        assert(!find(first,OTAvatar.class,nil) && find(followUp,OTAvatar.class,nil));
         assert(find(followUp,NSTextField.class,@"A follow-up"));
         assert(!find(followUp,NSTextField.class,@"Avery"));
         assert(find(followUp,NSButton.class,@"Message actions"));
@@ -77,6 +147,7 @@ int main(void) {
         second[@"continues_sender"] = @NO;
         render(view,model(7,@[message(1,@"Hello"),[second copy]]));
         assert(find([groupTable viewAtColumn:0 row:2 makeIfNecessary:YES],NSTextField.class,@"Avery"));
+        assert(find([groupTable viewAtColumn:0 row:1 makeIfNecessary:YES],OTAvatar.class,nil));
         assert(NSHeight([groupTable rectOfRow:2])>grouped);
         second[@"continues_sender"] = @YES;
         second[@"arrival_ms"] = @1798426800000;
@@ -92,6 +163,10 @@ int main(void) {
         assert(![table viewAtColumn:0 row:1 makeIfNecessary:NO]);
         NSView *last = [table viewAtColumn:0 row:160 makeIfNecessary:NO];
         assert(find(last,NSTextField.class,@"Message 160"));
+        [view revealMessage:@82];
+        [view layoutSubtreeIfNeeded];
+        NSRect hit = [table rectOfRow:82];
+        assert(NSContainsRect(NSInsetRect(table.visibleRect,0,12),hit));
         [table scrollRowToVisible:1];
         [view layoutSubtreeIfNeeded];
         assert(find(table,NSTextField.class,@"Message 1"));
@@ -110,8 +185,16 @@ int main(void) {
         assert(find(table,NSTextField.class,@"Final"));
 
         render(view,model(2,@[message(200,@"First")]));
+        NSView *locatedCard = [find(table,NSTextField.class,@"First") superview];
+        NSData *normal = pixels(locatedCard);
+        [view revealMessage:@200];
+        [view layoutSubtreeIfNeeded];
+        assert(![normal isEqual:pixels(locatedCard)]);
+        [view scrollToLatest];
+        assert([normal isEqual:pixels(locatedCard)]);
         NSButton *more = find(table,NSButton.class,@"Message actions");
         assert(more.menu.delegate);
+        checkActions(more);
         NSMutableDictionary *other = [model(3,@[message(300,@"Other")]) mutableCopy];
         other[@"reaction_keys"] = @[@{@"key":@"like",@"glyph":@"👍",@"label":@"Like"}];
         render(view,other);
@@ -129,6 +212,16 @@ int main(void) {
         [NSApp sendAction:react.action to:react.target from:react];
         assert([action isEqual:@"React"] && target==300);
         CGFloat shortHeight = NSHeight([table rectOfRow:1]);
+        for (NSNumber *mine in @[@YES,@NO]) {
+            NSMutableDictionary *reacted = [message(300,@"Other") mutableCopy];
+            reacted[@"reactions"] = @[@{@"key":@"like", @"count":@2, @"by_me":mine}];
+            NSMutableDictionary *update = [other mutableCopy];
+            update[@"messages"] = @[reacted];
+            render(view,update);
+            NSButton *like = find(table,NSButton.class,@"👍  2");
+            assert(like && like.isAccessibilitySelected == mine.boolValue);
+            assert([like.accessibilityLabel hasPrefix:mine.boolValue ? @"Remove" : @"Add"]);
+        }
         NSString *longBody = [@"More text " stringByPaddingToLength:850 withString:@"wrap here " startingAtIndex:0];
         render(view,model(3,@[message(300,longBody)]));
         assert(NSHeight([table rectOfRow:1]) > shortHeight);
@@ -173,7 +266,10 @@ int main(void) {
             assert(NSHeight(view.bounds)-NSMaxY(frame)==OTChatMargin);
             assert([[surface valueForKey:glassGroup(sendButton) ? @"cornerRadius" : @"radius"] doubleValue]==22);
         }
-        assert(find(table,NSButton.class,@"Draft.pdf"));
+        NSButton *preview = find(table,NSButton.class,@"Draft.pdf");
+        assert(preview.image && [preview.accessibilityLabel isEqual:@"Preview Draft.pdf"]);
+        [preview performClick:nil];
+        assert([action isEqual:@"OpenFilePreview"]);
         NSButton *quote = find(view,NSButton.class,@"Quote reply");
         [quote performClick:nil];
         assert([action isEqual:@"SetThreadReplyTarget"] && target==401);
