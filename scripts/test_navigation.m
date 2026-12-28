@@ -1477,6 +1477,52 @@ int main(void) {
         }
         assert(!sawRaw && sawFormatted);
         puts("PASS meetings panel formats UTC ISO timestamps into local date and time");
+
+        NSMutableDictionary *fwdState = sample();
+        fwdState[@"panel"] = @"forward";
+        fwdState[@"forward_msg_sender"] = @"Avery Kim";
+        fwdState[@"forward_msg_excerpt"] = @"Quoted text to forward safely.";
+        present(app, fwdState);
+        BOOL sawFwdSender = NO, sawFwdExcerpt = NO;
+        queue = [NSMutableArray arrayWithObject:app.inspector];
+        while (queue.count) {
+            NSView *v = queue.firstObject;
+            [queue removeObjectAtIndex:0];
+            if ([v isKindOfClass:NSTextField.class]) {
+                NSString *txt = ((NSTextField *)v).stringValue;
+                if ([txt isEqual:@"Avery Kim"]) sawFwdSender = YES;
+                if ([txt isEqual:@"Quoted text to forward safely."]) sawFwdExcerpt = YES;
+            }
+            [queue addObjectsFromArray:v.subviews];
+        }
+        assert(sawFwdSender && sawFwdExcerpt);
+        puts("PASS forward inspector renders quoted sender and excerpt card");
+
+        NSString *amsURL = @"https://as-prod.asyncgw.teams.microsoft.com/v1/objects/info1/views/imgo";
+        NSMutableDictionary *mediaInfoState = sample();
+        mediaInfoState[@"panel"] = @"info";
+        mediaInfoState[@"messages"] = @[
+            @{@"id": @42, @"sender": @"Avery", @"body": @"[Attachment]", @"url": amsURL, @"image_urls": @[amsURL], @"reactions": @[], @"replies": @[]}
+        ];
+        present(app, mediaInfoState);
+        BOOL sawMediaHeader = NO, sawRawAmsLink = NO;
+        queue = [NSMutableArray arrayWithObject:app.inspector];
+        while (queue.count) {
+            NSView *v = queue.firstObject;
+            [queue removeObjectAtIndex:0];
+            if ([v isKindOfClass:NSTextField.class]) {
+                NSString *txt = ((NSTextField *)v).stringValue;
+                if ([txt isEqual:@"Media (1)"]) sawMediaHeader = YES;
+                if ([txt containsString:@"asyncgw.teams.microsoft.com"]) sawRawAmsLink = YES;
+            }
+            if ([v isKindOfClass:NSButton.class]) {
+                NSString *title = ((NSButton *)v).title;
+                if ([title containsString:@"asyncgw.teams.microsoft.com"]) sawRawAmsLink = YES;
+            }
+            [queue addObjectsFromArray:v.subviews];
+        }
+        assert(sawMediaHeader && !sawRawAmsLink);
+        puts("PASS Conversation Info shows Media grid and keeps AMS URLs out of Links");
         return 0;
     }
 }

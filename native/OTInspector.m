@@ -127,6 +127,53 @@
 }
 @end
 
+@interface OTMediaGridTile : OTInspectorButton
+@property(nonatomic, strong) NSImage *thumbImage;
+@property(nonatomic) BOOL failed;
+@end
+
+@implementation OTMediaGridTile
+- (void)drawRect:(NSRect)dirty {
+    CGFloat bw = NSWidth(self.bounds), bh = NSHeight(self.bounds);
+    NSBezierPath *clip = [NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:8 yRadius:8];
+    [OTColor(0xE8ECF5, 0x22283A) setFill];
+    [clip fill];
+    if (_thumbImage && _thumbImage.isValid && _thumbImage.size.width > 0 && _thumbImage.size.height > 0) {
+        [NSGraphicsContext saveGraphicsState];
+        [clip addClip];
+        CGFloat iw = _thumbImage.size.width, ih = _thumbImage.size.height;
+        CGFloat scale = MAX(bw / iw, bh / ih);
+        CGFloat dw = iw * scale, dh = ih * scale;
+        NSRect dest = NSMakeRect((bw - dw) / 2.0, (bh - dh) / 2.0, dw, dh);
+        [_thumbImage drawInRect:dest fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:YES hints:nil];
+        if (self.hovered) {
+            [[NSColor.blackColor colorWithAlphaComponent:0.12] setFill];
+            NSRectFillUsingOperation(self.bounds, NSCompositingOperationSourceOver);
+        }
+        [NSGraphicsContext restoreGraphicsState];
+    } else {
+        NSString *sym = _failed ? @"photo.badge.exclamationmark" : @"photo";
+        NSImage *raw = [[NSImage imageWithSystemSymbolName:sym accessibilityDescription:nil]
+            imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:16 weight:NSFontWeightRegular]];
+        if (raw) {
+            NSSize isz = raw.size;
+            NSImage *tinted = [[NSImage alloc] initWithSize:isz];
+            [tinted lockFocusFlipped:NO];
+            [raw drawInRect:NSMakeRect(0, 0, isz.width, isz.height) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:NO hints:nil];
+            [OTSecondary() set];
+            NSRectFillUsingOperation(NSMakeRect(0, 0, isz.width, isz.height), NSCompositingOperationSourceAtop);
+            [tinted unlockFocus];
+            [tinted drawInRect:NSMakeRect(round((bw - isz.width) / 2), round((bh - isz.height) / 2), isz.width, isz.height)
+                      fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:YES hints:nil];
+        }
+    }
+    NSBezierPath *strokePath = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 0.5, 0.5) xRadius:7.5 yRadius:7.5];
+    strokePath.lineWidth = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast ? 1.0 : 0.5;
+    [OTControlStroke() setStroke];
+    [strokePath stroke];
+}
+@end
+
 @interface OTMessageResult : OTInspectorButton
 @property CGFloat textInset;
 @property(weak) NSView *previousResult;
@@ -258,6 +305,20 @@ static const CGFloat OTInset = 16;
     [OTControlStroke() setStroke];
     path.lineWidth = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast ? 1 : 0.5;
     [path stroke];
+}
+@end
+
+@interface OTInspectorQuoteCard : NSView
+@end
+@implementation OTInspectorQuoteCard
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:10 yRadius:10];
+    [OTColor(0xEAEFF8,0x1D2333) setFill];
+    [path fill];
+    NSBezierPath *bar = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(6,8,3,MAX(6,NSHeight(self.bounds)-16)) xRadius:1.5 yRadius:1.5];
+    [OTAccent() setFill];
+    [bar fill];
 }
 @end
 
@@ -407,7 +468,7 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
             self->_field.layer.backgroundColor = OTColor(0xFFFFFF,0x262C3D).CGColor;
             self->_field.layer.borderColor = OTControlStroke().CGColor;
         } else {
-            self->_field.layer.backgroundColor = OTColor(0xF3F5FA,0x262C3D).CGColor;
+            self->_field.layer.backgroundColor = OTColor(0xFFFFFF,0x181D2B).CGColor;
             self->_field.layer.borderColor = OTControlStroke().CGColor;
         }
     }];
@@ -456,7 +517,25 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
     _body = [[OTInspectorDocument alloc] initWithFrame:NSMakeRect(0, 0, _bodyWidth + 2 * OTInset, 1)];
     _scroll.documentView = _body;
     [self addSubview:_scroll];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(mediaUpdated:)
+        name:OTMediaDidUpdateNotification object:OTMediaStore.shared];
     return self;
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (void)mediaUpdated:(NSNotification *)note {
+    if (![_state[@"panel"] isEqual:@"info"]) return;
+    BOOL authChanged = [note.userInfo[@"authChanged"] boolValue];
+    NSString *url = note.userInfo[@"url"];
+    for (NSDictionary *msg in _state[@"messages"]) {
+        if ([msg[@"deleted"] boolValue]) continue;
+        NSArray<NSString *> *images = OTMessageInlineImages(msg);
+        if (authChanged && images.count) { [self renderBody]; return; }
+        if (url.length && [images containsObject:url]) { [self renderBody]; return; }
+    }
 }
 
 - (void)updateCloseGlyph {
@@ -804,6 +883,12 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
         [([key isEqual:@"server_search"] ? _searchHeader : _body) addSubview:_field];
     }
     _field.placeholderString = placeholder;
+    if (![_field isKindOfClass:NSSearchField.class]) {
+        _field.placeholderAttributedString = [[NSAttributedString alloc]
+            initWithString:placeholder ?: @""
+                attributes:@{NSFontAttributeName:[NSFont systemFontOfSize:13],
+                             NSForegroundColorAttributeName:OTColor(0x6E778D,0x8F98AE)}];
+    }
     [_field setAccessibilityLabel:placeholder];
     CGFloat width = _bodyWidth;
     CGFloat fieldHeight = ([key isEqual:@"server_search"] || [key isEqual:@"gif_query_field"]) ? 30 : 30;
@@ -1271,6 +1356,42 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
 }
 
 - (void)forward {
+    NSString *qSender = _state[@"forward_msg_sender"];
+    NSString *qExcerpt = _state[@"forward_msg_excerpt"];
+    if (([qSender isKindOfClass:NSString.class] && qSender.length) || ([qExcerpt isKindOfClass:NSString.class] && qExcerpt.length)) {
+        OTInspectorQuoteCard *card = [OTInspectorQuoteCard new];
+        CGFloat padX = 16;
+        CGFloat padR = 12;
+        CGFloat textW = MAX(1,_bodyWidth-padX-padR);
+        CGFloat cy = 9;
+        NSImageView *icon = [[NSImageView alloc] initWithFrame:NSMakeRect(padX,cy+2,13,13)];
+        icon.image = [[NSImage imageWithSystemSymbolName:@"quote.bubble.fill" accessibilityDescription:nil]
+            imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:11 weight:NSFontWeightMedium]];
+        icon.contentTintColor = OTAccent();
+        [card addSubview:icon];
+        NSString *senderText = [qSender length] ? qSender : @"Message";
+        NSTextField *sender = [NSTextField labelWithString:senderText];
+        sender.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightSemibold];
+        sender.textColor = OTAccent();
+        sender.lineBreakMode = NSLineBreakByTruncatingTail;
+        sender.selectable = YES;
+        sender.frame = NSMakeRect(padX+18,cy,MAX(1,textW-18),16);
+        [card addSubview:sender];
+        cy += 19;
+        if ([qExcerpt isKindOfClass:NSString.class] && qExcerpt.length) {
+            NSTextField *excerpt = [NSTextField wrappingLabelWithString:qExcerpt];
+            excerpt.font = [NSFont systemFontOfSize:12.5];
+            excerpt.textColor = NSColor.labelColor;
+            excerpt.selectable = YES;
+            CGFloat eh = ceil([excerpt.cell cellSizeForBounds:NSMakeRect(0,0,textW,CGFLOAT_MAX)].height);
+            excerpt.frame = NSMakeRect(padX,cy,textW,eh+1);
+            [card addSubview:excerpt];
+            cy += eh + 2;
+        }
+        card.frame = NSMakeRect(self.bodyInset,_y,_bodyWidth,cy+8);
+        [_body addSubview:card];
+        _y += NSHeight(card.frame)+12;
+    }
     [self field:@"Optional note" key:@"forward_note" event:@"ForwardNoteChange" submit:nil title:nil];
     [self title:@"Send to"];
     if ([_state[@"rooms"] count] < 2) [self detail:@"No other conversations available."];
@@ -1484,9 +1605,44 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
     NSString *symbol = @"link";
     if (file) {
         NSString *ext = name.pathExtension.lowercaseString;
-        if ([@[@"png",@"jpg",@"jpeg",@"gif",@"webp",@"heic"] containsObject:ext]) symbol = @"photo";
-        else if ([@[@"zip",@"tar",@"gz",@"tgz"] containsObject:ext]) symbol = @"doc.zipper";
-        else symbol = @"doc.text.fill";
+        NSString *kindLabel = @"Document";
+        if ([@[@"png",@"jpg",@"jpeg",@"gif",@"webp",@"heic"] containsObject:ext]) {
+            symbol = @"photo";
+            kindLabel = @"Image";
+        } else if ([ext isEqual:@"pdf"]) {
+            symbol = @"doc.text.fill";
+            kindLabel = @"PDF";
+        } else if ([@[@"zip",@"tar",@"gz",@"tgz"] containsObject:ext]) {
+            symbol = @"doc.zipper";
+            kindLabel = @"Archive";
+        } else {
+            symbol = @"doc.text.fill";
+        }
+        NSData *cached = [OTMediaStore.shared cachedDataForURL:url];
+        NSString *meta = cached.length
+            ? [NSString stringWithFormat:@"%@ · %@", kindLabel, [NSByteCountFormatter stringFromByteCount:(long long)cached.length countStyle:NSByteCountFormatterCountStyleFile]]
+            : kindLabel;
+        [self actionRow:open symbol:symbol];
+        NSMutableParagraphStyle *p1 = [NSMutableParagraphStyle new];
+        p1.lineBreakMode = NSLineBreakByTruncatingMiddle;
+        p1.paragraphSpacing = 1;
+        NSMutableParagraphStyle *p2 = [NSMutableParagraphStyle new];
+        p2.lineBreakMode = NSLineBreakByTruncatingTail;
+        NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] initWithString:title attributes:@{
+            NSFontAttributeName:[NSFont systemFontOfSize:13 weight:NSFontWeightRegular],
+            NSForegroundColorAttributeName:NSColor.labelColor,
+            NSParagraphStyleAttributeName:p1
+        }];
+        [attr appendAttributedString:[[NSAttributedString alloc] initWithString:[@"\n" stringByAppendingString:meta] attributes:@{
+            NSFontAttributeName:[NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular],
+            NSForegroundColorAttributeName:OTSecondary(),
+            NSParagraphStyleAttributeName:p2
+        }]];
+        open.attributedTitle = attr;
+        [open setFrameSize:NSMakeSize(MAX(1,_bodyWidth-32*actions.count),42)];
+        [self placeActions:actions at:NSMinY(open.frame)+5 context:title];
+        _y += 8;
+        return;
     }
     [self actionRow:open symbol:symbol];
     [open setFrameSize:NSMakeSize(MAX(1,_bodyWidth-32*actions.count),34)];
@@ -1528,7 +1684,7 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
             [_body addSubview:face];
             NSString *avail = presenceMap[member];
             if (OTPresenceKnown(avail)) {
-                OTPresenceBadge *badge = [[OTPresenceBadge alloc] initWithFrame:NSMakeRect(self.bodyInset+17,_y+17,10,10)];
+                OTPresenceBadge *badge = [[OTPresenceBadge alloc] initWithFrame:NSMakeRect(self.bodyInset+18,_y+18,10,10)];
                 badge.availability = avail;
                 badge.ringColor = OTSidebarColor();
                 badge.accessibilityLabel = OTPresenceDisplayName(avail);
@@ -1545,6 +1701,50 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
         if (members.count > shown)
             [self detail:[NSString stringWithFormat:@"+%lu more", (unsigned long)(members.count - shown)]];
     }
+    NSMutableArray<NSDictionary *> *mediaItems = [NSMutableArray array];
+    for (NSDictionary *message in [_state[@"messages"] reverseObjectEnumerator]) {
+        if ([message[@"deleted"] boolValue]) continue;
+        for (NSString *imgURL in OTMessageInlineImages(message)) {
+            [mediaItems addObject:@{@"url": imgURL, @"id": message[@"id"]}];
+        }
+    }
+    if (mediaItems.count) {
+        [self separator];
+        [self title:[NSString stringWithFormat:@"Media (%lu)", (unsigned long)mediaItems.count]];
+        NSUInteger shownMedia = MIN(mediaItems.count, 9u);
+        CGFloat gutter = 6;
+        CGFloat cell = MAX(48, floor((_bodyWidth - gutter * 2) / 3));
+        CGFloat startY = _y;
+        for (NSUInteger i = 0; i < shownMedia; i++) {
+            NSDictionary *item = mediaItems[i];
+            NSString *url = item[@"url"];
+            [OTMediaStore.shared loadURL:url graphURL:nil forceRetry:NO];
+            NSImage *thumb = [OTMediaStore.shared cachedImageForURL:url];
+            NSUInteger col = i % 3;
+            NSUInteger row = i / 3;
+            NSRect frame = NSMakeRect(self.bodyInset + col * (cell + gutter), startY + row * (cell + gutter), cell, cell);
+            OTMediaGridTile *tile = [[OTMediaGridTile alloc] initWithFrame:frame];
+            tile.event = @"RevealMessage";
+            tile.value = @"";
+            tile.extra = @"";
+            tile.number = [item[@"id"] unsignedLongLongValue];
+            tile.title = @"";
+            tile.bordered = NO;
+            tile.hoverPill = NO;
+            tile.target = self;
+            tile.action = @selector(performButton:);
+            tile.thumbImage = thumb;
+            tile.failed = !thumb && [OTMediaStore.shared didFailURL:url];
+            tile.accessibilityLabel = @"Go to media message";
+            tile.toolTip = @"Go to message";
+            [_body addSubview:tile];
+        }
+        NSUInteger rowCount = (shownMedia + 2) / 3;
+        _y = startY + rowCount * cell + (rowCount > 1 ? (rowCount - 1) * gutter : 0) + 10;
+        if (mediaItems.count > shownMedia) {
+            [self detail:[NSString stringWithFormat:@"+%lu more", (unsigned long)(mediaItems.count - shownMedia)]];
+        }
+    }
     for (NSString *section in @[@"Files",@"Links"]) {
         NSMutableArray<NSDictionary *> *items = [NSMutableArray array];
         for (NSDictionary *message in [_state[@"messages"] reverseObjectEnumerator]) {
@@ -1554,7 +1754,7 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
                     if (![file[@"url"] length]) continue;
                     [items addObject:@{@"name":file[@"name"] ?: @"", @"url":file[@"url"], @"id":message[@"id"]}];
                 }
-            } else if ([message[@"url"] length]) {
+            } else if ([message[@"url"] length] && !OTInlineMediaURL(message[@"url"])) {
                 [items addObject:@{@"url":message[@"url"], @"id":message[@"id"]}];
             }
         }
@@ -1635,7 +1835,7 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
         @"people": @[@"last_invitation", @"contacts_list", @"selected_profile", @"rooms"],
         @"meetings": @[@"last_meeting", @"calendar_events"],
         @"tabs": @[@"chat_tabs"],
-        @"forward": @[@"rooms", @"selected_room"],
+        @"forward": @[@"rooms", @"selected_room", @"forward_msg_sender", @"forward_msg_excerpt"],
         @"schedule": @[@"scheduled_drafts"],
         @"gif": @[@"gif_policy_label", @"gif_results"],
         @"file": @[@"preview_file_name", @"preview_file_url", @"preview_file_mime", @"preview_file_error",

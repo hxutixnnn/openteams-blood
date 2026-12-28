@@ -244,6 +244,14 @@ pub fn run_e2e_media(base: str) -> u8 needs { openteams_blood.auth.MacNative, st
     if !s.image_id.is_empty() || !s.image_url.is_empty() { return 11u8 }
     if !s.start_upload(sess, "19:room", image_fixture()) || finish(mut s) || !s.needs_reauth { return 12u8 }
     if !s.image_id.is_empty() || !s.image_url.is_empty() || !s.token.is_empty() || !s.image.is_empty() { return 13u8 }
+    let parsed_mix = openteams_blood.teams.parse_html_content("<p>Hi <img itemtype=\"http://schema.skype.com/Emoji\" alt=\"🙂\" src=\"https://statics.teams.cdn.office.net/evergreen-assets/emoticons/smile/20_f.png\"> check <img src=\"https://eu.asm.skype.com/v1/objects/a/views/imgo\" alt=\"one\"><img src=\"https://as-prod.asyncgw.teams.microsoft.com/v1/objects/b/views/imgo\" alt=\"two\"></p>")
+    if !parsed_mix.text.contains("🙂") || parsed_mix.image_urls.len() != 2 || parsed_mix.href != "https://eu.asm.skype.com/v1/objects/a/views/imgo" { return 14u8 }
+    if parsed_mix.image_urls.contains("https://statics.teams.cdn.office.net/evergreen-assets/emoticons/smile/20_f.png") || parsed_mix.media.len() != 2 { return 15u8 }
+    let reply_raw = openteams_blood.teams.parse_messages_json(r#"{"messages":[{"id":"r1","content":"root"},{"id":"r2","parentMessageId":"r1","messageType":"RichText/Html","content":"<p><img src='https://eu.asm.skype.com/v1/objects/r/views/imgo' alt='reply'></p>"}]}"#, "")
+    let reply_threads = openteams_blood.teams.project_threads(reply_raw)
+    if reply_threads.len() != 1 || reply_threads[0].replies.len() != 1 { return 16u8 }
+    let first_reply = reply_threads[0].replies[0]
+    if openteams_blood.teams.reply_url(first_reply) != "https://eu.asm.skype.com/v1/objects/r/views/imgo" || first_reply.image_urls.len() != 1 { return 17u8 }
     openteams_blood.auth.write_line("media ok")
     0u8
 }

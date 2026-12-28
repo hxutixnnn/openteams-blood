@@ -4,6 +4,7 @@ extern service Desktop {
     fn open() -> i32 = "ot_app_open"
     fn next(wait_ms: u64, @ptr mut out: [u8], cap: u64) -> i64 = "ot_app_next"
     fn present(@ptr data: [u8], length: u64) -> i32 = "ot_app_present"
+    fn set_media_auth(account: std.ffi.CStr, directory_token: std.ffi.CStr, messaging_token: std.ffi.CStr, graph_token: std.ffi.CStr) = "ot_app_set_media_auth"
     fn now_ms() -> u64 = "ot_app_now_ms"
     fn close() = "ot_app_close"
 }
@@ -76,6 +77,32 @@ fn editor_json(s: State) -> str {
     })
 }
 
+fn sync_media_auth(s: State) needs { Desktop } {
+    if s.auth_ctrl.tier == .SignedOut {
+        Desktop.set_media_auth(c"", c"", c"", c"")
+        return
+    }
+    let .Some(sess) = s.auth_ctrl.session else {
+        Desktop.set_media_auth(c"", c"", c"", c"")
+        return
+    }
+    provide { std.mem.Arena } {
+        let applied = try {
+            let acct = std.ffi.CStr.from_str(sess.account_id)?
+            let dir = std.ffi.CStr.from_str(sess.directory_token)?
+            let msg = std.ffi.CStr.from_str(sess.messaging_token)?
+            let graph = std.ffi.CStr.from_str(sess.graph_token)?
+            Desktop.set_media_auth(acct, dir, msg, graph)
+            true
+        } catch {
+            std.Malformed { .. } => false
+        }
+        if !applied {
+            Desktop.set_media_auth(c"", c"", c"", c"")
+        }
+    }
+}
+
 fn render_window(s: State, editor_only: bool) -> bool needs { Desktop } {
     let json = if editor_only { editor_json(s) } else { view_json(s) }
     let raw = std.bytes.of_str(json)
@@ -100,11 +127,13 @@ fn read_event(mut buffer: Vec<u8>, wait: u64) -> Option<NativeEvent> needs { Des
 fn run_window(move state: State, start_live: bool) -> u8 needs { Desktop, auth.MacNative, std.sys.Env, std.sys.Fs } {
     if Desktop.open() != 1 { return 2u8 }
     defer Desktop.close()
+    defer Desktop.set_media_auth(c"", c"", c"", c"")
     let buffer = Vec.filled<u8>(4096u64, 0u8)
     let timers = Timers { now: Desktop.now_ms() }
     if start_live {
         timers = on(mut state, .SignIn, move timers)
     }
+    sync_media_auth(state)
     if !render_window(state, false) { return 3u8 }
     loop {
         timers.now = Desktop.now_ms()
@@ -131,9 +160,13 @@ fn run_window(move state: State, start_live: bool) -> u8 needs { Desktop, auth.M
         }
         if state.reset_desktop {
             state.reset_desktop = false
+            Desktop.set_media_auth(c"", c"", c"", c"")
             if !render_window(empty_state(), false) { return 3u8 }
         }
-        if dirty && !editor_only { resolve_jump(mut state) }
+        if dirty && !editor_only {
+            resolve_jump(mut state)
+            sync_media_auth(state)
+        }
         if dirty && !render_window(state, editor_only) { return 3u8 }
     }
     0u8

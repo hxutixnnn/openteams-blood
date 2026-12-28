@@ -31,6 +31,8 @@ struct ReplyRow {
     delivery_state: u8
     reply_to_sender: str
     reply_to_excerpt: str = ""
+    url: str = ""
+    image_urls: Vec<str> = Vec.new<str>()
     file_attachments: Vec<teams.FileAttachment>
     attachments: Vec<str>
 }
@@ -70,6 +72,7 @@ struct MessageRow {
     reactions: Vec<teams.ReactionEntry>
     replies: Vec<ReplyRow>
     url: str
+    image_urls: Vec<str> = Vec.new<str>()
     read: bool
 }
 
@@ -132,6 +135,8 @@ priv fn message_row(m: teams.Message, read_through: i64) -> MessageRow {
             delivery_state: r.delivery_state
             reply_to_sender: r.reply_to_sender.clone()
             reply_to_excerpt: r.reply_to_excerpt.clone()
+            url: teams.reply_url(r)
+            image_urls: r.image_urls.clone()
             file_attachments: r.file_attachments.clone()
             attachments: r.attachments.clone()
         })
@@ -162,6 +167,7 @@ priv fn message_row(m: teams.Message, read_through: i64) -> MessageRow {
         reactions: m.reactions.clone()
         replies: move replies
         url: teams.message_url(m)
+        image_urls: m.image_urls.clone()
         read: m.from_me && !m.deleted && m.delivery_state == 0u8 && m.arrival_ms > 0 && m.arrival_ms <= read_through
     }
 }
@@ -286,6 +292,8 @@ struct DesktopView {
     meeting_subject_field: str
     tab_app_field: str
     forward_note: str
+    forward_msg_sender: str = ""
+    forward_msg_excerpt: str = ""
     schedule_field: str
     rename_field: str
     gif_query_field: str
@@ -345,6 +353,26 @@ priv fn populate_rooms(mut model: DesktopView, s: State) {
         let row = message_row(message, room.read_by_peer_ms)
         row.continues_sender = !model.room_channel && i > 0 && continues_sender(room.messages[i - 1], message)
         model.messages.push(move row)
+    }
+    if s.forward_msg_id is .Some(fmid) && model.panel == "forward" {
+        for i in 0..room.messages.len() {
+            if room.messages[i].id == fmid {
+                let fm = room.messages[i]
+                model.forward_msg_sender = fm.sender.clone()
+                model.forward_msg_excerpt = if fm.deleted {
+                    "This message has been deleted"
+                } else if !fm.body.trim().is_empty() && fm.body != "[Attachment]" {
+                    teams.excerpt_for(fm.body)
+                } else if !fm.file_attachments.is_empty() {
+                    fm.file_attachments[0].name.clone()
+                } else if !fm.attachments.is_empty() {
+                    fm.attachments[0].clone()
+                } else {
+                    "Attachment"
+                }
+                break
+            }
+        }
     }
 }
 

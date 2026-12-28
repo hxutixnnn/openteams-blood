@@ -20,6 +20,8 @@ pub struct Reply {
     pub reply_to_id: str = ""
     pub reply_to_sender: str = ""
     pub reply_to_excerpt: str = ""
+    pub href: str = ""
+    pub image_urls: Vec<str> = Vec.new<str>()
     pub file_attachments: Vec<FileAttachment> = Vec.new<FileAttachment>()
     pub attachments: Vec<str> = Vec.new<str>()
     pub initials: str
@@ -60,6 +62,7 @@ pub struct Message {
     pub translated_lang: str = ""
     pub reminder_due_ms: i64 = 0
     pub href: str = ""
+    pub image_urls: Vec<str> = Vec.new<str>()
     pub link_preview: Option<openteams_blood.preview.Preview> = .None
     pub file_attachments: Vec<FileAttachment> = Vec.with_capacity<FileAttachment>(0)
     pub attachments: Vec<str> = Vec.with_capacity<str>(0)
@@ -120,6 +123,7 @@ pub struct RawMessage {
     pub importance: u8 = 0
     pub urgent_acked: bool = false
     pub href: str = ""
+    pub image_urls: Vec<str> = Vec.new<str>()
     pub link_preview: Option<openteams_blood.preview.Preview> = .None
     pub file_attachments: Vec<FileAttachment> = Vec.with_capacity<FileAttachment>(0)
     pub attachments: Vec<str> = Vec.with_capacity<str>(0)
@@ -133,11 +137,17 @@ pub struct HtmlResult {
     pub reply_parent_id: str
     pub href: str = ""
     pub media: Vec<str> = Vec.new<str>()
+    pub image_urls: Vec<str> = Vec.new<str>()
 }
 
 pub fn message_url(m: Message) -> str {
     if !m.href.is_empty() { return m.href.clone() }
     openteams_blood.links.extract_first_url(m.body) ?? ""
+}
+
+pub fn reply_url(r: Reply) -> str {
+    if !r.href.is_empty() { return r.href.clone() }
+    openteams_blood.links.extract_first_url(r.body) ?? ""
 }
 
 pub fn url_encode(s: str) -> str {
@@ -503,6 +513,7 @@ pub fn parse_html_content(html: str) -> HtmlResult {
     let reply_parent_id = ""
     let href = ""
     let media = Vec.new<str>()
+    let image_urls = Vec.new<str>()
     let out = Vec.with_capacity<u8>(html.len())
     let i: u64 = 0
     let quote_depth: u64 = 0
@@ -525,12 +536,30 @@ pub fn parse_html_content(html: str) -> HtmlResult {
                     if quote_depth > 0 { quote_depth -= 1 }
                 } else if quote_depth == 0 {
                     if low == "img" || low.starts_with("img ") {
-                        let src = push_decoded_entities(find_attr_value(tag, " src"))
-                        let alt = collapse_ws(push_decoded_entities(find_attr_value(tag, " alt")))
-                        let kind = if openteams_blood.gif.media(src) { "GIF" } else { "Image" }
-                        media.push(if alt.is_empty() { kind.clone() } else { "${kind}: ${alt}" })
-                        if href.is_empty() && openteams_blood.preview.web_url(src) && openteams_blood.media.media_access(src) != .Blocked {
-                            href = src
+                        if low.contains("schema.skype.com/emoji") {
+                            let alt = collapse_ws(push_decoded_entities(find_attr_value(tag, " alt")))
+                            if !alt.is_empty() {
+                                let alt_bytes = std.bytes.of_str(alt)
+                                for k in 0..alt_bytes.len() {
+                                    out.push(alt_bytes[k])
+                                }
+                            }
+                        } else {
+                            let src = push_decoded_entities(find_attr_value(tag, " src"))
+                            if src.is_empty() {
+                                src = push_decoded_entities(find_attr_value(tag, " target-src"))
+                            }
+                            let alt = collapse_ws(push_decoded_entities(find_attr_value(tag, " alt")))
+                            let kind = if openteams_blood.gif.media(src) { "GIF" } else { "Image" }
+                            media.push(if alt.is_empty() { kind.clone() } else { "${kind}: ${alt}" })
+                            if openteams_blood.preview.web_url(src) && openteams_blood.media.media_access(src) != .Blocked {
+                                if href.is_empty() {
+                                    href = src.clone()
+                                }
+                                if !image_urls.contains(src) && image_urls.len() < 8 {
+                                    image_urls.push(src)
+                                }
+                            }
                         }
                     } else if low.starts_with("a ") && href.is_empty() {
                         let url = push_decoded_entities(find_attr_value(tag, " href"))
@@ -560,7 +589,7 @@ pub fn parse_html_content(html: str) -> HtmlResult {
     }
     let stripped = try { std.text.from_utf8_slice(out)? } catch { std.Malformed { .. } => html.clone() }
     let decoded = push_decoded_entities(stripped)
-    HtmlResult { text: normalize_multiline(decoded), reply_parent_id: reply_parent_id, href: href, media: move media }
+    HtmlResult { text: normalize_multiline(decoded), reply_parent_id: reply_parent_id, href: href, media: move media, image_urls: move image_urls }
 }
 
 pub fn parse_message_content(mt: str, content: str) -> HtmlResult {
@@ -1011,6 +1040,7 @@ priv fn checked_messages(text: str, own_account_id: str) -> Option<Vec<RawMessag
                 importance: importance
                 urgent_acked: rstats.urgent_acked
                 href: if deleted { "" } else { parsed_html.href }
+                image_urls: if deleted { Vec.new<str>() } else { move parsed_html.image_urls }
                 link_preview: move link_preview
                 file_attachments: move file_attachments
                 attachments: move attachments
@@ -1136,6 +1166,7 @@ pub fn project_threads(raw: Vec<RawMessage>) -> Vec<Message> {
                 importance: raw[idx].importance
                 urgent_acked: raw[idx].urgent_acked
                 href: raw[idx].href.clone()
+                image_urls: raw[idx].image_urls.clone()
                 link_preview: raw[idx].link_preview.clone()
                 file_attachments: raw[idx].file_attachments.clone()
                 attachments: raw[idx].attachments.clone()
@@ -1171,6 +1202,8 @@ pub fn project_threads(raw: Vec<RawMessage>) -> Vec<Message> {
                         reply_to_id: raw[idx].parent_id.clone()
                         reply_to_sender: parent_sender.clone()
                         reply_to_excerpt: parent_excerpt.clone()
+                        href: raw[idx].href.clone()
+                        image_urls: raw[idx].image_urls.clone()
                         file_attachments: raw[idx].file_attachments.clone()
                         attachments: raw[idx].attachments.clone()
                         initials: initials_for(raw[idx].sender)

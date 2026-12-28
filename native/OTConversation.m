@@ -1,5 +1,702 @@
 #import "OTUI.h"
 
+NSNotificationName const OTMediaDidUpdateNotification = @"OTMediaDidUpdateNotification";
+
+static BOOL OTValidImageData(NSData *data, NSUInteger maxBytes) {
+    if (!data || data.length < 6 || data.length > maxBytes) return NO;
+    const uint8_t *b = data.bytes;
+    if (data.length >= 8 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' && b[4] == '\r' && b[5] == '\n' && b[6] == 0x1A && b[7] == '\n') return YES;
+    if (data.length >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF) return YES;
+    if (data.length >= 6 && b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8' && (b[4] == '7' || b[4] == '9') && b[5] == 'a') return YES;
+    if (data.length >= 12 && b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P') return YES;
+    return NO;
+}
+
+static NSImage *OTDecodeValidatedImage(NSData *data, NSUInteger maxBytes) {
+    if (!OTValidImageData(data, maxBytes)) return nil;
+    NSImage *image = [[NSImage alloc] initWithData:data];
+    if (!image || !image.isValid) return nil;
+    NSSize sz = image.size;
+    if (sz.width <= 0 || sz.height <= 0 || sz.width > 8192 || sz.height > 8192) return nil;
+    return image;
+}
+
+static BOOL OTIsAsyncgwHost(NSString *raw) {
+    NSURLComponents *comp = nil;
+    if (!OTSafeHTTPSURLBase(raw, &comp)) return NO;
+    NSString *host = comp.host.lowercaseString;
+    return [host isEqualToString:@"asyncgw.teams.microsoft.com"]
+        || ([host hasSuffix:@".asyncgw.teams.microsoft.com"] && host.length > @".asyncgw.teams.microsoft.com".length);
+}
+
+static BOOL OTSafeGraphRedirectURL(NSString *raw) {
+    NSURLComponents *comp = nil;
+    if (!OTSafeHTTPSURLBase(raw, &comp)) return NO;
+    NSString *host = comp.host.lowercaseString;
+    return [host hasSuffix:@".sharepoint.com"] || [host hasSuffix:@".1drv.com"]
+        || [host hasSuffix:@".svc.ms"] || [host hasSuffix:@".microsoft.com"];
+}
+
+typedef NS_ENUM(NSInteger, OTMediaTaskKind) {
+    OTMediaTaskAuthz = 1,
+    OTMediaTaskPublic = 2,
+    OTMediaTaskSkype = 3,
+    OTMediaTaskGraph = 4
+};
+
+@interface OTMediaTaskContext : NSObject
+@property OTMediaTaskKind kind;
+@end
+@implementation OTMediaTaskContext
+@end
+
+typedef void (^OTSkypeTokenWaiter)(NSString *token, NSUInteger generation);
+
+@interface OTMediaStore () <NSURLSessionTaskDelegate>
+@end
+
+@implementation OTMediaStore {
+    NSObject *_lock;
+    NSURLSession *_session;
+    NSCache<NSString *, NSImage *> *_publicCache;
+    NSCache<NSString *, NSData *> *_publicDataCache;
+    NSCache<NSString *, NSImage *> *_authCache;
+    NSCache<NSString *, NSData *> *_authDataCache;
+    NSMutableSet<NSString *> *_inFlight;
+    NSMutableSet<NSString *> *_failedURLs;
+    NSMutableSet<NSURLSessionTask *> *_activeTasks;
+    NSMutableDictionary<NSNumber *, OTMediaTaskContext *> *_taskContexts;
+    NSMutableDictionary<NSString *, NSHashTable<NSImageView *> *> *_publicWaiters;
+    NSMutableArray<OTSkypeTokenWaiter> *_pendingSkypeWaiters;
+    BOOL _authzInFlight;
+    NSString *_accountID;
+    NSString *_directoryToken;
+    NSString *_messagingToken;
+    NSString *_graphToken;
+    NSString *_skypeToken;
+    NSTimeInterval _skypeExpiry;
+    NSString *_testBase;
+    NSUInteger _generation;
+}
+
++ (instancetype)shared {
+    static OTMediaStore *store;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        store = [OTMediaStore new];
+    });
+    return store;
+}
+
+- (instancetype)init {
+    if ((self = [super init])) {
+        _lock = [NSObject new];
+        _publicCache = [NSCache new];
+        _publicCache.countLimit = 64;
+        _publicDataCache = [NSCache new];
+        _publicDataCache.countLimit = 32;
+        _authCache = [NSCache new];
+        _authCache.countLimit = 48;
+        _authDataCache = [NSCache new];
+        _authDataCache.countLimit = 32;
+        _inFlight = [NSMutableSet set];
+        _failedURLs = [NSMutableSet set];
+        _activeTasks = [NSMutableSet set];
+        _taskContexts = [NSMutableDictionary dictionary];
+        _publicWaiters = [NSMutableDictionary dictionary];
+        _pendingSkypeWaiters = [NSMutableArray array];
+        _accountID = @"";
+        _directoryToken = @"";
+        _messagingToken = @"";
+        _graphToken = @"";
+        _skypeToken = @"";
+        NSURLSessionConfiguration *cfg = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+        cfg.HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicyNever;
+        cfg.URLCredentialStorage = nil;
+        cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+        cfg.timeoutIntervalForRequest = 20;
+        _session = [NSURLSession sessionWithConfiguration:cfg delegate:self delegateQueue:nil];
+    }
+    return self;
+}
+
+- (void)postUpdate:(NSDictionary *)info {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [NSNotificationCenter.defaultCenter postNotificationName:OTMediaDidUpdateNotification object:self userInfo:info];
+    });
+}
+
+- (void)setAccount:(NSString *)account
+    directoryToken:(NSString *)dirToken
+    messagingToken:(NSString *)msgToken
+        graphToken:(NSString *)graphToken {
+    NSString *nextAcct = account ?: @"";
+    NSString *nextDir = dirToken ?: @"";
+    NSString *nextMsg = msgToken ?: @"";
+    NSString *nextGraph = graphToken ?: @"";
+    BOOL notify = NO;
+    BOOL accountChanged = NO;
+    NSArray<NSURLSessionTask *> *toCancel = nil;
+    @synchronized (_lock) {
+        if (!nextAcct.length || (_accountID.length && ![_accountID isEqualToString:nextAcct])) {
+            accountChanged = _accountID.length > 0 || nextAcct.length > 0 || _skypeToken.length > 0 || _directoryToken.length > 0 || _messagingToken.length > 0 || _graphToken.length > 0;
+            [_authCache removeAllObjects];
+            [_authDataCache removeAllObjects];
+            [_failedURLs removeAllObjects];
+            [_inFlight removeAllObjects];
+            toCancel = _activeTasks.allObjects;
+            [_activeTasks removeAllObjects];
+            [_taskContexts removeAllObjects];
+            [_pendingSkypeWaiters removeAllObjects];
+            _authzInFlight = NO;
+            _skypeToken = @"";
+            _skypeExpiry = 0;
+            _generation += 1;
+        }
+        BOOL tokenUpdated = (nextDir.length && ![nextDir isEqualToString:_directoryToken])
+            || (nextMsg.length && ![nextMsg isEqualToString:_messagingToken])
+            || (nextGraph.length && ![nextGraph isEqualToString:_graphToken]);
+        if (tokenUpdated) {
+            [_failedURLs removeAllObjects];
+        }
+        if (accountChanged || tokenUpdated || ![_accountID isEqualToString:nextAcct]) {
+            _accountID = [nextAcct copy];
+            _directoryToken = [nextDir copy];
+            _messagingToken = [nextMsg copy];
+            _graphToken = [nextGraph copy];
+            notify = accountChanged || tokenUpdated;
+        }
+    }
+    for (NSURLSessionTask *task in toCancel) [task cancel];
+    if (notify) [self postUpdate:@{@"authChanged": @YES}];
+}
+
+- (void)setTestEndpointBase:(NSString *)base {
+    NSString *validated = nil;
+    if ([base isKindOfClass:NSString.class] && [base hasPrefix:@"http://127.0.0.1:"]) {
+        NSString *port = [base substringFromIndex:@"http://127.0.0.1:".length];
+        BOOL digits = port.length > 0;
+        for (NSUInteger i = 0; i < port.length; i++) {
+            unichar c = [port characterAtIndex:i];
+            if (c < '0' || c > '9') { digits = NO; break; }
+        }
+        if (digits) validated = [base copy];
+    }
+    @synchronized (_lock) {
+        _testBase = validated;
+    }
+}
+
+- (void)resetForTesting {
+    NSArray<NSURLSessionTask *> *toCancel = nil;
+    @synchronized (_lock) {
+        [_publicCache removeAllObjects];
+        [_publicDataCache removeAllObjects];
+        [_authCache removeAllObjects];
+        [_authDataCache removeAllObjects];
+        [_inFlight removeAllObjects];
+        [_failedURLs removeAllObjects];
+        toCancel = _activeTasks.allObjects;
+        [_activeTasks removeAllObjects];
+        [_taskContexts removeAllObjects];
+        [_publicWaiters removeAllObjects];
+        [_pendingSkypeWaiters removeAllObjects];
+        _authzInFlight = NO;
+        _accountID = @"";
+        _directoryToken = @"";
+        _messagingToken = @"";
+        _graphToken = @"";
+        _skypeToken = @"";
+        _skypeExpiry = 0;
+        _testBase = nil;
+        _generation += 1;
+    }
+    for (NSURLSessionTask *task in toCancel) [task cancel];
+}
+
+- (BOOL)hasAuthForURL:(NSString *)url graphImage:(BOOL)graphImage {
+    if (OTPublicMediaURL(url)) return YES;
+    @synchronized (_lock) {
+        if (graphImage) return _graphToken.length > 0;
+        if (!OTSkypeMediaURL(url)) return NO;
+        if (_directoryToken.length > 0 || _skypeToken.length > 0) return YES;
+        return _messagingToken.length > 0 && OTIsAsyncgwHost(url);
+    }
+}
+
+- (NSImage *)cachedImageForURL:(NSString *)url {
+    if (!url.length) return nil;
+    if (OTPublicMediaURL(url)) return [_publicCache objectForKey:url];
+    return [_authCache objectForKey:url];
+}
+
+- (NSData *)cachedDataForURL:(NSString *)url {
+    if (!url.length) return nil;
+    if (OTPublicMediaURL(url)) return [_publicDataCache objectForKey:url];
+    return [_authDataCache objectForKey:url];
+}
+
+- (BOOL)isLoadingURL:(NSString *)url {
+    if (!url.length) return NO;
+    @synchronized (_lock) {
+        return [_inFlight containsObject:url];
+    }
+}
+
+- (BOOL)didFailURL:(NSString *)url {
+    if (!url.length) return NO;
+    @synchronized (_lock) {
+        return [_failedURLs containsObject:url];
+    }
+}
+
+- (void)seedImage:(NSImage *)image data:(NSData *)data forURL:(NSString *)url {
+    if (!url.length || !image) return;
+    BOOL isPublic = OTPublicMediaURL(url);
+    if (isPublic) {
+        [_publicCache setObject:image forKey:url];
+        if (data.length) [_publicDataCache setObject:data forKey:url];
+    } else {
+        [_authCache setObject:image forKey:url];
+        if (data.length) [_authDataCache setObject:data forKey:url];
+    }
+    @synchronized (_lock) {
+        [_failedURLs removeObject:url];
+        [_inFlight removeObject:url];
+    }
+    [self postUpdate:@{@"url": url}];
+}
+
+- (NSURL *)requestURLFor:(NSString *)raw testBase:(NSString *)testBase {
+    if (!testBase.length) return [NSURL URLWithString:raw];
+    NSURLComponents *comp = [NSURLComponents componentsWithString:raw];
+    if (!comp) return nil;
+    NSString *path = comp.percentEncodedPath ?: @"/";
+    NSString *query = comp.percentEncodedQuery;
+    NSString *rewritten = query.length ? [NSString stringWithFormat:@"%@%@?%@", testBase, path, query]
+                                       : [NSString stringWithFormat:@"%@%@", testBase, path];
+    return [NSURL URLWithString:rewritten];
+}
+
+- (BOOL)isAllowedTestURL:(NSString *)raw testBase:(NSString *)testBase {
+    return testBase.length > 0 && ([raw isEqualToString:testBase] || [raw hasPrefix:[testBase stringByAppendingString:@"/"]]);
+}
+
+- (void)trackTask:(NSURLSessionTask *)task kind:(OTMediaTaskKind)kind {
+    OTMediaTaskContext *ctx = [OTMediaTaskContext new];
+    ctx.kind = kind;
+    @synchronized (_lock) {
+        [_activeTasks addObject:task];
+        _taskContexts[@(task.taskIdentifier)] = ctx;
+    }
+}
+
+- (void)untrackTask:(NSURLSessionTask *)task {
+    @synchronized (_lock) {
+        [_activeTasks removeObject:task];
+        [_taskContexts removeObjectForKey:@(task.taskIdentifier)];
+    }
+}
+
+- (void)URLSession:(NSURLSession *)session
+              task:(NSURLSessionTask *)task
+willPerformHTTPRedirection:(NSHTTPURLResponse *)response
+        newRequest:(NSURLRequest *)request
+ completionHandler:(void (^)(NSURLRequest *))completionHandler {
+    (void)session;
+    (void)response;
+    OTMediaTaskContext *ctx = nil;
+    NSString *testBase = nil;
+    @synchronized (_lock) {
+        ctx = _taskContexts[@(task.taskIdentifier)];
+        testBase = _testBase;
+    }
+    if (!ctx || ctx.kind == OTMediaTaskAuthz) {
+        completionHandler(nil);
+        return;
+    }
+    NSString *dest = request.URL.absoluteString ?: @"";
+    BOOL allowedTest = [self isAllowedTestURL:dest testBase:testBase];
+    if (ctx.kind == OTMediaTaskPublic) {
+        if (allowedTest || OTPublicMediaURL(dest)) {
+            NSMutableURLRequest *clean = [request mutableCopy];
+            [clean setValue:nil forHTTPHeaderField:@"Authorization"];
+            completionHandler(clean);
+        } else {
+            completionHandler(nil);
+        }
+        return;
+    }
+    if (ctx.kind == OTMediaTaskSkype) {
+        if (!allowedTest && !OTSkypeMediaURL(dest)) {
+            completionHandler(nil);
+            return;
+        }
+        NSString *oldHost = task.currentRequest.URL.host.lowercaseString ?: @"";
+        NSString *newHost = request.URL.host.lowercaseString ?: @"";
+        if (![oldHost isEqualToString:newHost]) {
+            NSMutableURLRequest *clean = [request mutableCopy];
+            [clean setValue:nil forHTTPHeaderField:@"Authorization"];
+            completionHandler(clean);
+            return;
+        }
+        completionHandler(request);
+        return;
+    }
+    if (ctx.kind == OTMediaTaskGraph) {
+        if (!allowedTest && !OTSafeGraphRedirectURL(dest)) {
+            completionHandler(nil);
+            return;
+        }
+        NSMutableURLRequest *clean = [request mutableCopy];
+        [clean setValue:nil forHTTPHeaderField:@"Authorization"];
+        completionHandler(clean);
+        return;
+    }
+    completionHandler(nil);
+}
+
+- (void)finishURL:(NSString *)origURL
+            image:(NSImage *)image
+             data:(NSData *)data
+         isPublic:(BOOL)isPublic
+       generation:(NSUInteger)gen {
+    NSArray<NSImageView *> *waiters = nil;
+    @synchronized (_lock) {
+        if (gen != _generation && !isPublic) return;
+        [_inFlight removeObject:origURL];
+        if (image) {
+            [_failedURLs removeObject:origURL];
+            if (isPublic) {
+                [_publicCache setObject:image forKey:origURL];
+                if (data.length) [_publicDataCache setObject:data forKey:origURL];
+            } else {
+                [_authCache setObject:image forKey:origURL];
+                if (data.length) [_authDataCache setObject:data forKey:origURL];
+            }
+        } else {
+            [_failedURLs addObject:origURL];
+        }
+        if (isPublic) {
+            waiters = _publicWaiters[origURL].allObjects;
+            [_publicWaiters removeObjectForKey:origURL];
+        }
+    }
+    if (image && waiters.count) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            for (NSImageView *view in waiters) {
+                if ([view.identifier isEqualToString:origURL]) view.image = image;
+            }
+        });
+    }
+    [self postUpdate:@{@"url": origURL}];
+}
+
+- (void)acquireSkypeTokenForGeneration:(NSUInteger)gen completion:(OTSkypeTokenWaiter)completion {
+    NSString *cached = nil;
+    NSString *dirToken = nil;
+    NSString *testBase = nil;
+    BOOL shouldStart = NO;
+    @synchronized (_lock) {
+        if (gen != _generation) {
+            completion(nil, gen);
+            return;
+        }
+        NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+        if (_skypeToken.length && now + 300.0 < _skypeExpiry) {
+            cached = _skypeToken;
+        } else if (!_directoryToken.length) {
+            completion(nil, gen);
+            return;
+        } else {
+            [_pendingSkypeWaiters addObject:[completion copy]];
+            if (!_authzInFlight) {
+                _authzInFlight = YES;
+                shouldStart = YES;
+                dirToken = _directoryToken;
+                testBase = _testBase;
+            }
+        }
+    }
+    if (cached) {
+        completion(cached, gen);
+        return;
+    }
+    if (!shouldStart) return;
+    NSString *endpoint = testBase.length
+        ? [testBase stringByAppendingString:@"/api/authsvc/v1.0/authz"]
+        : @"https://teams.microsoft.com/api/authsvc/v1.0/authz";
+    NSURL *url = [NSURL URLWithString:endpoint];
+    if (!url) {
+        NSArray<OTSkypeTokenWaiter> *waiters = nil;
+        @synchronized (_lock) {
+            _authzInFlight = NO;
+            waiters = [_pendingSkypeWaiters copy];
+            [_pendingSkypeWaiters removeAllObjects];
+        }
+        for (OTSkypeTokenWaiter w in waiters) w(nil, gen);
+        return;
+    }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = @"POST";
+    [req setValue:[@"Bearer " stringByAppendingString:dirToken] forHTTPHeaderField:@"Authorization"];
+    [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+    __block NSURLSessionDataTask *task = nil;
+    task = [_session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        [self untrackTask:task];
+        NSString *token = nil;
+        NSTimeInterval expiry = 0;
+        NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        if (!error && status >= 200 && status < 300 && data.length > 0 && data.length <= 1024 * 1024) {
+            id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if ([json isKindOfClass:NSDictionary.class]) {
+                NSDictionary *dict = json;
+                NSDictionary *tokens = [dict[@"tokens"] isKindOfClass:NSDictionary.class] ? dict[@"tokens"] : nil;
+                id sk = tokens[@"skypeToken"] ?: dict[@"skypeToken"];
+                if ([sk isKindOfClass:NSString.class] && [(NSString *)sk length] > 0) {
+                    token = sk;
+                    id exp = tokens[@"expiresIn"] ?: dict[@"expiresIn"];
+                    double ttl = [exp isKindOfClass:NSNumber.class] ? [(NSNumber *)exp doubleValue]
+                               : ([exp isKindOfClass:NSString.class] ? [(NSString *)exp doubleValue] : 3600.0);
+                    if (ttl < 300.0) ttl = 300.0;
+                    if (ttl > 86400.0) ttl = 86400.0;
+                    expiry = NSDate.date.timeIntervalSince1970 + ttl;
+                }
+            }
+        }
+        NSArray<OTSkypeTokenWaiter> *waiters = nil;
+        @synchronized (self->_lock) {
+            if (gen == self->_generation) {
+                self->_authzInFlight = NO;
+                if (token.length) {
+                    self->_skypeToken = [token copy];
+                    self->_skypeExpiry = expiry;
+                }
+                waiters = [self->_pendingSkypeWaiters copy];
+                [self->_pendingSkypeWaiters removeAllObjects];
+            }
+        }
+        for (OTSkypeTokenWaiter w in waiters) w(token, gen);
+    }];
+    [self trackTask:task kind:OTMediaTaskAuthz];
+    [task resume];
+}
+
+- (void)fetchSkypeURL:(NSString *)origURL
+           skypeToken:(NSString *)skypeToken
+         usedOriginal:(BOOL)usedOriginal
+           didRefresh:(BOOL)didRefresh
+     triedMsgFallback:(BOOL)triedMsgFallback
+           generation:(NSUInteger)gen {
+    NSString *testBase = nil;
+    NSString *msgToken = nil;
+    @synchronized (_lock) {
+        if (gen != _generation) return;
+        testBase = _testBase;
+        msgToken = _messagingToken;
+    }
+    NSString *targetStr = usedOriginal ? origURL : OTFullsizeImageURL(origURL);
+    NSURL *reqURL = [self requestURLFor:targetStr testBase:testBase];
+    if (!reqURL) {
+        [self finishURL:origURL image:nil data:nil isPublic:NO generation:gen];
+        return;
+    }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:reqURL];
+    req.HTTPMethod = @"GET";
+    [req setValue:@"image/png, image/jpeg, image/gif, image/webp" forHTTPHeaderField:@"Accept"];
+    if (triedMsgFallback) {
+        if (!msgToken.length) {
+            [self finishURL:origURL image:nil data:nil isPublic:NO generation:gen];
+            return;
+        }
+        [req setValue:[@"Bearer " stringByAppendingString:msgToken] forHTTPHeaderField:@"Authorization"];
+        [req setValue:@"True" forHTTPHeaderField:@"X-MS-Migration"];
+        [req setValue:@"False" forHTTPHeaderField:@"X-Ms-Test-User"];
+    } else if (skypeToken.length) {
+        [req setValue:[@"skype_token " stringByAppendingString:skypeToken] forHTTPHeaderField:@"Authorization"];
+    } else if (msgToken.length && OTIsAsyncgwHost(origURL)) {
+        [self fetchSkypeURL:origURL skypeToken:nil usedOriginal:usedOriginal didRefresh:didRefresh triedMsgFallback:YES generation:gen];
+        return;
+    } else {
+        [self finishURL:origURL image:nil data:nil isPublic:NO generation:gen];
+        return;
+    }
+    __block NSURLSessionDataTask *task = nil;
+    task = [_session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        [self untrackTask:task];
+        @synchronized (self->_lock) {
+            if (gen != self->_generation) return;
+        }
+        NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        if (!error && status >= 200 && status < 300) {
+            NSImage *image = OTDecodeValidatedImage(data, 12 * 1024 * 1024);
+            [self finishURL:origURL image:image data:image ? data : nil isPublic:NO generation:gen];
+            return;
+        }
+        if (!triedMsgFallback && status == 401 && !didRefresh) {
+            @synchronized (self->_lock) {
+                if (gen == self->_generation) {
+                    self->_skypeToken = @"";
+                    self->_skypeExpiry = 0;
+                }
+            }
+            [self acquireSkypeTokenForGeneration:gen completion:^(NSString *freshToken, NSUInteger g) {
+                if (freshToken.length) {
+                    [self fetchSkypeURL:origURL skypeToken:freshToken usedOriginal:usedOriginal didRefresh:YES triedMsgFallback:NO generation:g];
+                } else if (msgToken.length && OTIsAsyncgwHost(origURL)) {
+                    [self fetchSkypeURL:origURL skypeToken:nil usedOriginal:usedOriginal didRefresh:YES triedMsgFallback:YES generation:g];
+                } else {
+                    [self finishURL:origURL image:nil data:nil isPublic:NO generation:g];
+                }
+            }];
+            return;
+        }
+        if ((status == 400 || status == 404) && !usedOriginal && ![targetStr isEqualToString:origURL]) {
+            [self fetchSkypeURL:origURL skypeToken:skypeToken usedOriginal:YES didRefresh:didRefresh triedMsgFallback:triedMsgFallback generation:gen];
+            return;
+        }
+        if (!triedMsgFallback && (status == 401 || status == 403) && msgToken.length && OTIsAsyncgwHost(origURL)) {
+            [self fetchSkypeURL:origURL skypeToken:nil usedOriginal:usedOriginal didRefresh:didRefresh triedMsgFallback:YES generation:gen];
+            return;
+        }
+        [self finishURL:origURL image:nil data:nil isPublic:NO generation:gen];
+    }];
+    [self trackTask:task kind:OTMediaTaskSkype];
+    [task resume];
+}
+
+- (void)fetchPublicURL:(NSString *)origURL {
+    NSString *testBase = nil;
+    NSUInteger gen = 0;
+    @synchronized (_lock) {
+        testBase = _testBase;
+        gen = _generation;
+    }
+    NSURL *reqURL = [self requestURLFor:origURL testBase:testBase];
+    if (!reqURL) {
+        [self finishURL:origURL image:nil data:nil isPublic:YES generation:gen];
+        return;
+    }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:reqURL];
+    req.HTTPMethod = @"GET";
+    __block NSURLSessionDataTask *task = nil;
+    task = [_session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        [self untrackTask:task];
+        NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        NSImage *image = (!error && status >= 200 && status < 300) ? OTDecodeValidatedImage(data, 4 * 1024 * 1024) : nil;
+        [self finishURL:origURL image:image data:image ? data : nil isPublic:YES generation:gen];
+    }];
+    [self trackTask:task kind:OTMediaTaskPublic];
+    [task resume];
+}
+
+- (void)fetchGraphURL:(NSString *)origURL graphURL:(NSString *)graphURL generation:(NSUInteger)gen {
+    NSString *graphToken = nil;
+    NSString *testBase = nil;
+    @synchronized (_lock) {
+        if (gen != _generation) return;
+        graphToken = _graphToken;
+        testBase = _testBase;
+    }
+    NSURL *reqURL = [self requestURLFor:graphURL testBase:testBase];
+    if (!reqURL || !graphToken.length) {
+        [self finishURL:origURL image:nil data:nil isPublic:NO generation:gen];
+        return;
+    }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:reqURL];
+    req.HTTPMethod = @"GET";
+    [req setValue:[@"Bearer " stringByAppendingString:graphToken] forHTTPHeaderField:@"Authorization"];
+    [req setValue:@"image/png, image/jpeg, image/gif, image/webp" forHTTPHeaderField:@"Accept"];
+    __block NSURLSessionDataTask *task = nil;
+    task = [_session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        [self untrackTask:task];
+        @synchronized (self->_lock) {
+            if (gen != self->_generation) return;
+        }
+        NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        NSImage *image = (!error && status >= 200 && status < 300) ? OTDecodeValidatedImage(data, 5 * 1024 * 1024) : nil;
+        [self finishURL:origURL image:image data:image ? data : nil isPublic:NO generation:gen];
+    }];
+    [self trackTask:task kind:OTMediaTaskGraph];
+    [task resume];
+}
+
+- (void)loadURL:(NSString *)url graphURL:(NSString *)graphURL forceRetry:(BOOL)forceRetry {
+    if (!url.length) return;
+    if ([self cachedImageForURL:url]) return;
+    BOOL isPublic = OTPublicMediaURL(url);
+    BOOL isSkype = !isPublic && OTSkypeMediaURL(url);
+    BOOL isGraph = !isPublic && !isSkype && graphURL.length > 0;
+    if (!isPublic && !isSkype && !isGraph) return;
+    NSUInteger gen = 0;
+    @synchronized (_lock) {
+        BOOL offlineBlocked = NSApp.activationPolicy == NSApplicationActivationPolicyProhibited && !_testBase.length;
+        if (offlineBlocked) return;
+        if ([_inFlight containsObject:url]) return;
+        if (!forceRetry && [_failedURLs containsObject:url]) return;
+        if (isGraph && !_graphToken.length) return;
+        if (isSkype && !_directoryToken.length && !_skypeToken.length && !(_messagingToken.length && OTIsAsyncgwHost(url))) return;
+        [_failedURLs removeObject:url];
+        [_inFlight addObject:url];
+        gen = _generation;
+    }
+    if (isPublic) {
+        [self fetchPublicURL:url];
+    } else if (isGraph) {
+        [self fetchGraphURL:url graphURL:graphURL generation:gen];
+    } else {
+        BOOL tryDirectMsg = NO;
+        @synchronized (_lock) {
+            tryDirectMsg = !_directoryToken.length && !_skypeToken.length && _messagingToken.length > 0 && OTIsAsyncgwHost(url);
+        }
+        if (tryDirectMsg) {
+            [self fetchSkypeURL:url skypeToken:nil usedOriginal:NO didRefresh:NO triedMsgFallback:YES generation:gen];
+        } else {
+            [self acquireSkypeTokenForGeneration:gen completion:^(NSString *token, NSUInteger g) {
+                if (token.length) {
+                    [self fetchSkypeURL:url skypeToken:token usedOriginal:NO didRefresh:NO triedMsgFallback:NO generation:g];
+                } else {
+                    [self fetchSkypeURL:url skypeToken:nil usedOriginal:NO didRefresh:YES triedMsgFallback:YES generation:g];
+                }
+            }];
+        }
+    }
+}
+
+- (void)loadPublicImage:(NSString *)raw into:(NSImageView *)target {
+    if (!target || !OTPublicMediaURL(raw)) return;
+    if ([target.identifier isEqualToString:raw] && target.image) return;
+    target.identifier = raw;
+    NSImage *cached = [_publicCache objectForKey:raw];
+    if (cached) {
+        target.image = cached;
+        return;
+    }
+    target.image = nil;
+    @synchronized (_lock) {
+        if (NSApp.activationPolicy == NSApplicationActivationPolicyProhibited && !_testBase.length) return;
+        NSHashTable<NSImageView *> *table = _publicWaiters[raw];
+        if (!table) {
+            table = [NSHashTable weakObjectsHashTable];
+            _publicWaiters[raw] = table;
+        }
+        [table addObject:target];
+    }
+    [self loadURL:raw graphURL:nil forceRetry:NO];
+}
+
+@end
+
+void ot_app_set_media_auth(const char *account, const char *dir_token, const char *msg_token, const char *graph_token) {
+    @autoreleasepool {
+        NSString *acct = account ? [NSString stringWithUTF8String:account] : @"";
+        NSString *dir = dir_token ? [NSString stringWithUTF8String:dir_token] : @"";
+        NSString *msg = msg_token ? [NSString stringWithUTF8String:msg_token] : @"";
+        NSString *graph = graph_token ? [NSString stringWithUTF8String:graph_token] : @"";
+        [OTMediaStore.shared setAccount:acct directoryToken:dir messagingToken:msg graphToken:graph];
+    }
+}
+
 typedef struct {
     unsigned light, dark, tint;
 } OTIdentity;
@@ -144,7 +841,7 @@ static NSString *nameInitials(NSString *name) {
         [NSGraphicsContext saveGraphicsState];
         [path addClip];
         NSRect bar = _outline ? NSMakeRect(4.5,0,3.5,NSHeight(self.bounds))
-                              : NSMakeRect(4.5,6,3,MAX(6,NSHeight(self.bounds)-12));
+                              : NSMakeRect(5.0,7,3,MAX(6,NSHeight(self.bounds)-14));
         NSBezierPath *pill = _outline ? [NSBezierPath bezierPathWithRect:bar]
                                       : [NSBezierPath bezierPathWithRoundedRect:bar xRadius:1.5 yRadius:1.5];
         [_accentStripeColor setFill];
@@ -175,6 +872,10 @@ static OTChatSurface *surface(OTChatSurface *parent, NSRect frame, NSColor *fill
     if (view.focusOwner != nil) { view.focusOwner = nil; dirty = YES; }
     if (view.menu != nil) view.menu = nil;
     if (view.outline != nil) { view.outline = nil; dirty = YES; }
+    if (view.wantsLayer) {
+        view.layer.masksToBounds = NO;
+        view.layer.cornerRadius = 0;
+    }
     if (!NSEqualRects(view.frame,frame)) { view.frame = frame; dirty = YES; }
     if (!(view.fill == fill || (view.fill && fill && [view.fill isEqual:fill]))) { view.fill = fill; dirty = YES; }
     if (view.radius != radius) { view.radius = radius; dirty = YES; }
@@ -794,6 +1495,633 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
     };
 }
 
+static NSSize OTInlineImageBoxSize(NSString *url, CGFloat maxWidth, BOOL multi) {
+    NSImage *cached = [OTMediaStore.shared cachedImageForURL:url];
+    BOOL hasSize = cached && cached.isValid && cached.size.width > 0 && cached.size.height > 0;
+    if (multi) {
+        CGFloat cellW = MAX(80, floor((maxWidth - 6) / 2));
+        if (hasSize) {
+            CGFloat h = MAX(88, MIN(152, round(cellW * cached.size.height / cached.size.width)));
+            return NSMakeSize(cellW, h);
+        }
+        return NSMakeSize(cellW, 128);
+    }
+    CGFloat maxW = MIN(maxWidth, 300);
+    if (hasSize) {
+        CGFloat iw = cached.size.width, ih = cached.size.height;
+        CGFloat scale = MIN(maxW / iw, 240.0 / ih);
+        if (scale > 1.0 && iw >= 110 && ih >= 76) scale = 1.0;
+        CGFloat w = MAX(MIN(maxW, 110), MIN(maxW, round(iw * scale)));
+        CGFloat h = MAX(76, MIN(240, round(ih * scale)));
+        return NSMakeSize(w, h);
+    }
+    return NSMakeSize(MIN(maxWidth, 280), 124);
+}
+
+static BOOL OTMessageHasAnyMedia(NSDictionary *msg) {
+    if (OTMessageInlineImages(msg).count > 0) return YES;
+    for (NSDictionary *file in msg[@"file_attachments"]) {
+        if (OTIsImageFileName(file[@"name"])) return YES;
+    }
+    return NO;
+}
+
+static BOOL OTModelReferencesMediaURL(NSDictionary *model, NSString *url, BOOL authChanged) {
+    for (NSDictionary *msg in model[@"messages"]) {
+        if (authChanged) {
+            if (OTMessageHasAnyMedia(msg)) return YES;
+            for (NSDictionary *reply in msg[@"replies"]) {
+                if (OTMessageHasAnyMedia(reply)) return YES;
+            }
+            continue;
+        }
+        if ([OTMessageInlineImages(msg) containsObject:url] || [msg[@"url"] isEqual:url]) return YES;
+        for (NSDictionary *file in msg[@"file_attachments"]) {
+            if ([file[@"url"] isEqual:url]) return YES;
+        }
+        for (NSDictionary *reply in msg[@"replies"]) {
+            if ([OTMessageInlineImages(reply) containsObject:url] || [reply[@"url"] isEqual:url]) return YES;
+            for (NSDictionary *file in reply[@"file_attachments"]) {
+                if ([file[@"url"] isEqual:url]) return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+static void OTSaveImageWithPanel(NSWindow *window, NSImage *image, NSData *data, NSString *suggestedName) {
+    NSData *payload = data;
+    if (!payload.length && image) {
+        NSData *tiff = image.TIFFRepresentation;
+        NSBitmapImageRep *rep = tiff ? [NSBitmapImageRep imageRepWithData:tiff] : nil;
+        payload = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    }
+    if (!payload.length) return;
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    panel.nameFieldStringValue = suggestedName.length ? suggestedName : @"image.png";
+    [panel beginSheetModalForWindow:window completionHandler:^(NSModalResponse result) {
+        if (result == NSModalResponseOK && panel.URL) {
+            [payload writeToURL:panel.URL options:NSDataWritingAtomic error:nil];
+        }
+    }];
+}
+
+static void OTCopyImageToPasteboard(NSImage *image) {
+    if (!image) return;
+    NSPasteboard *pb = NSPasteboard.generalPasteboard;
+    [pb clearContents];
+    [pb writeObjects:@[image]];
+}
+
+static NSString *OTMediaCaptionForMessage(NSDictionary *msg, NSString *url) {
+    for (NSDictionary *file in msg[@"file_attachments"]) {
+        if ([file[@"url"] isEqual:url] && [file[@"name"] length]) return file[@"name"];
+    }
+    for (NSString *att in msg[@"attachments"]) {
+        if (![att isKindOfClass:NSString.class]) continue;
+        if ([att hasPrefix:@"Image: "] && att.length > 7) return [att substringFromIndex:7];
+        if ([att hasPrefix:@"GIF: "] && att.length > 5) return [att substringFromIndex:5];
+    }
+    NSString *body = [msg[@"body"] isKindOfClass:NSString.class]
+        ? [msg[@"body"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : @"";
+    if (body.length && ![body isEqual:@"Attachment"] && ![body isEqual:@"[Attachment]"]) {
+        return [body stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+    }
+    return @"Shared Image";
+}
+
+@interface OTScrollFadeOverlay : NSView
+@end
+@implementation OTScrollFadeOverlay
+- (BOOL)isFlipped { return YES; }
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+- (void)drawRect:(NSRect)dirty {
+    NSColor *base = OTCanvas();
+    NSGradient *grad = [[NSGradient alloc] initWithStartingColor:base endingColor:[base colorWithAlphaComponent:0.0]];
+    [grad drawInRect:self.bounds angle:90];
+}
+@end
+
+@interface OTInlineMediaButton : NSButton
+@property BOOL hovered;
+@property BOOL loaded;
+@property BOOL suppressBorder;
+@property(copy) NSArray<NSString *> *mediaURLs;
+@property NSUInteger mediaIndex;
+@property(copy) NSString *mediaCaption;
+@end
+
+@implementation OTInlineMediaButton
+- (instancetype)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.bordered = NO;
+        self.title = @"";
+        self.transparent = NO;
+        NSTrackingAreaOptions options = NSTrackingMouseEnteredAndExited | NSTrackingInVisibleRect | NSTrackingActiveInKeyWindow;
+        [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:options owner:self userInfo:nil]];
+    }
+    return self;
+}
+- (void)mouseEntered:(NSEvent *)event { _hovered = YES; self.needsDisplay = YES; }
+- (void)mouseExited:(NSEvent *)event { _hovered = NO; self.needsDisplay = YES; }
+- (BOOL)becomeFirstResponder { self.needsDisplay = YES; return [super becomeFirstResponder]; }
+- (BOOL)resignFirstResponder { self.needsDisplay = YES; return [super resignFirstResponder]; }
+- (void)drawRect:(NSRect)dirty {
+    if (_loaded && !_suppressBorder) {
+        NSBezierPath *border = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 0.5, 0.5) xRadius:9.5 yRadius:9.5];
+        border.lineWidth = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast ? 1.0 : 0.5;
+        [OTControlStroke() setStroke];
+        [border stroke];
+    }
+    BOOL focused = self.window.firstResponder == self;
+    BOOL showBadge = _loaded && (_hovered || focused || NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast);
+    if (showBadge) {
+        NSRect pill = NSMakeRect(NSWidth(self.bounds) - 30, NSHeight(self.bounds) - 30, 24, 24);
+        [[NSColor colorWithSRGBRed:0.08 green:0.10 blue:0.16 alpha:0.74] setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:pill] fill];
+        [[NSColor.whiteColor colorWithAlphaComponent:0.22] setStroke];
+        NSBezierPath *ring = [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(pill, 0.5, 0.5)];
+        ring.lineWidth = 0.5;
+        [ring stroke];
+        NSImage *raw = [NSImage imageWithSystemSymbolName:@"arrow.up.left.and.arrow.down.right" accessibilityDescription:nil];
+        raw = [raw imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:10.5 weight:NSFontWeightSemibold]];
+        NSSize isz = raw.size;
+        NSImage *tinted = [[NSImage alloc] initWithSize:isz];
+        [tinted lockFocusFlipped:NO];
+        [raw drawInRect:NSMakeRect(0, 0, isz.width, isz.height) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:NO hints:nil];
+        [NSColor.whiteColor set];
+        NSRectFillUsingOperation(NSMakeRect(0, 0, isz.width, isz.height), NSCompositingOperationSourceAtop);
+        [tinted unlockFocus];
+        [tinted drawInRect:NSMakeRect(round(NSMidX(pill) - isz.width / 2), round(NSMidY(pill) - isz.height / 2), isz.width, isz.height)
+                  fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:YES hints:nil];
+    }
+    if (focused) {
+        NSBezierPath *outline = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 1, 1) xRadius:10 yRadius:10];
+        outline.lineWidth = 2;
+        [OTAccent() setStroke];
+        [outline stroke];
+    }
+}
+@end
+
+@interface OTLightboxButton : NSButton
+@property BOOL hovered;
+@property BOOL iconOnly;
+@property(copy) NSString *symbolName;
+@end
+
+@implementation OTLightboxButton
+- (instancetype)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.bordered = NO;
+        self.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+        NSTrackingAreaOptions options = NSTrackingMouseEnteredAndExited | NSTrackingInVisibleRect | NSTrackingActiveInKeyWindow;
+        [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:options owner:self userInfo:nil]];
+    }
+    return self;
+}
+- (void)mouseEntered:(NSEvent *)event { _hovered = YES; self.needsDisplay = YES; }
+- (void)mouseExited:(NSEvent *)event { _hovered = NO; self.needsDisplay = YES; }
+- (CGFloat)preferredWidth {
+    if (_iconOnly) return 28;
+    CGFloat iconW = _symbolName.length ? 18 : 0;
+    CGFloat textW = ceil([self.title sizeWithAttributes:@{NSFontAttributeName: self.font}].width);
+    return MAX(54, iconW + textW + 20);
+}
+- (void)drawRect:(NSRect)dirty {
+    NSRect rect = NSInsetRect(self.bounds, 0.5, 0.5);
+    NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:rect xRadius:6 yRadius:6];
+    BOOL active = self.enabled;
+    NSColor *fill = self.highlighted && active ? OTColor(0xDFE4F0, 0x39435B)
+        : _hovered && active ? OTColor(0xEEF1F8, 0x323B50)
+        : OTColor(0xFFFFFF, 0x2B3347);
+    [fill setFill];
+    [pill fill];
+    [OTControlStroke() setStroke];
+    pill.lineWidth = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast ? 1.0 : 0.5;
+    [pill stroke];
+    NSColor *ink = active ? NSColor.labelColor : [OTSecondary() colorWithAlphaComponent:0.55];
+    NSImage *icon = _symbolName.length
+        ? [[NSImage imageWithSystemSymbolName:_symbolName accessibilityDescription:nil]
+            imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:11.5 weight:NSFontWeightMedium]]
+        : nil;
+    NSImage *tinted = nil;
+    if (icon) {
+        NSSize isz = icon.size;
+        tinted = [[NSImage alloc] initWithSize:isz];
+        [tinted lockFocusFlipped:NO];
+        [icon drawInRect:NSMakeRect(0, 0, isz.width, isz.height) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:NO hints:nil];
+        [ink set];
+        NSRectFillUsingOperation(NSMakeRect(0, 0, isz.width, isz.height), NSCompositingOperationSourceAtop);
+        [tinted unlockFocus];
+    }
+    if (_iconOnly && tinted) {
+        NSSize isz = tinted.size;
+        [tinted drawInRect:NSMakeRect(round((NSWidth(self.bounds) - isz.width) / 2), round((NSHeight(self.bounds) - isz.height) / 2), isz.width, isz.height)
+                  fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:YES hints:nil];
+        return;
+    }
+    NSDictionary *attrs = @{NSFontAttributeName: self.font, NSForegroundColorAttributeName: ink};
+    NSSize tsz = [self.title sizeWithAttributes:attrs];
+    CGFloat iconGap = tinted ? tinted.size.width + 5 : 0;
+    CGFloat totalW = iconGap + tsz.width;
+    CGFloat startX = round((NSWidth(self.bounds) - totalW) / 2);
+    if (tinted) {
+        NSSize isz = tinted.size;
+        [tinted drawInRect:NSMakeRect(startX, round((NSHeight(self.bounds) - isz.height) / 2), isz.width, isz.height)
+                  fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:YES hints:nil];
+        startX += iconGap;
+    }
+    [self.title drawAtPoint:NSMakePoint(startX, round((NSHeight(self.bounds) - tsz.height) / 2)) withAttributes:attrs];
+}
+@end
+
+@interface OTLightboxFrameBorder : NSView
+@end
+@implementation OTLightboxFrameBorder
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+- (void)drawRect:(NSRect)dirty {
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 0.25, 0.25) xRadius:6 yRadius:6];
+    path.lineWidth = 0.5;
+    BOOL dark = OTIsDarkAppearance(self.effectiveAppearance);
+    [[(dark ? NSColor.whiteColor : NSColor.blackColor) colorWithAlphaComponent:0.12] setStroke];
+    [path stroke];
+}
+@end
+
+@interface OTLightboxRootView : NSView
+@property(copy) void (^onLayout)(void);
+@end
+@implementation OTLightboxRootView
+- (BOOL)isFlipped { return YES; }
+- (void)layout {
+    [super layout];
+    if (_onLayout) _onLayout();
+}
+- (void)drawRect:(NSRect)dirty {
+    [OTColor(0xECEFF5, 0x10131C) setFill];
+    NSRectFillUsingOperation(self.bounds, NSCompositingOperationSourceOver);
+}
+@end
+
+@interface OTLightboxHeader : NSView
+@end
+@implementation OTLightboxHeader
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    [OTColor(0xF7F8FC, 0x1A1F2C) setFill];
+    NSRectFillUsingOperation(self.bounds, NSCompositingOperationSourceOver);
+    [OTControlStroke() setFill];
+    NSRectFillUsingOperation(NSMakeRect(0, NSHeight(self.bounds) - 0.5, NSWidth(self.bounds), 0.5), NSCompositingOperationSourceOver);
+}
+@end
+
+@interface OTLightboxDocView : NSView
+@property NSRect imageFrame;
+@property BOOL hasImage;
+@end
+@implementation OTLightboxDocView
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    if (!_hasImage || NSIsEmptyRect(_imageFrame)) return;
+    [NSGraphicsContext saveGraphicsState];
+    NSShadow *shadow = [NSShadow new];
+    shadow.shadowOffset = NSMakeSize(0, -4);
+    shadow.shadowBlurRadius = 16;
+    shadow.shadowColor = [NSColor.blackColor colorWithAlphaComponent:OTIsDarkAppearance(self.effectiveAppearance) ? 0.38 : 0.15];
+    [shadow set];
+    [OTColor(0xFFFFFF, 0x1A1F2C) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:_imageFrame xRadius:6 yRadius:6] fill];
+    [NSGraphicsContext restoreGraphicsState];
+}
+@end
+
+@interface OTImageLightbox : NSPanel <NSWindowDelegate>
+@property(nonatomic, copy) NSArray<NSString *> *urls;
+@property(nonatomic) NSUInteger currentIndex;
+@property(nonatomic, copy) NSString *captionText;
+@property(nonatomic, strong) NSImage *currentImage;
+@property(nonatomic, strong) NSData *currentData;
+@property(nonatomic) BOOL zoomedIn;
+@property(nonatomic, copy) OTEmit emit;
+@end
+
+@implementation OTImageLightbox {
+    OTLightboxRootView *_root;
+    OTLightboxHeader *_header;
+    NSTextField *_titleLabel;
+    NSTextField *_metaLabel;
+    OTLightboxButton *_prevBtn;
+    OTLightboxButton *_nextBtn;
+    OTLightboxButton *_zoomBtn;
+    OTLightboxButton *_copyBtn;
+    OTLightboxButton *_saveBtn;
+    OTLightboxButton *_openBtn;
+    NSScrollView *_scroll;
+    OTLightboxDocView *_doc;
+    NSImageView *_imageView;
+    OTLightboxFrameBorder *_imageBorder;
+    NSTextField *_placeholder;
+}
+
+- (instancetype)init {
+    NSRect frame = NSMakeRect(0, 0, 920, 680);
+    NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView;
+    if ((self = [super initWithContentRect:frame styleMask:style backing:NSBackingStoreBuffered defer:NO])) {
+        self.title = @"Image Viewer";
+        self.titleVisibility = NSWindowTitleHidden;
+        self.titlebarAppearsTransparent = YES;
+        NSToolbar *tb = [[NSToolbar alloc] initWithIdentifier:@"OTImageLightboxToolbar"];
+        self.toolbar = tb;
+        self.toolbarStyle = NSWindowToolbarStyleUnified;
+        self.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
+        self.releasedWhenClosed = NO;
+        self.minSize = NSMakeSize(520, 380);
+        self.delegate = self;
+        _root = [[OTLightboxRootView alloc] initWithFrame:frame];
+        __weak OTImageLightbox *weakSelf = self;
+        _root.onLayout = ^{ [weakSelf layoutContents]; };
+        self.contentView = _root;
+        _header = [[OTLightboxHeader alloc] initWithFrame:NSMakeRect(0, 0, NSWidth(frame), 52)];
+        [_root addSubview:_header];
+        _titleLabel = [NSTextField labelWithString:@""];
+        _titleLabel.font = [NSFont systemFontOfSize:13.5 weight:NSFontWeightSemibold];
+        _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        _metaLabel = [NSTextField labelWithString:@""];
+        _metaLabel.font = OTTabularFont(11.5, NSFontWeightRegular);
+        _metaLabel.textColor = OTSecondary();
+        _metaLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        [_header addSubview:_titleLabel];
+        [_header addSubview:_metaLabel];
+        _prevBtn = [self barButton:@"Previous image" icon:@"chevron.left" iconOnly:YES action:@selector(goPrev:)];
+        _nextBtn = [self barButton:@"Next image" icon:@"chevron.right" iconOnly:YES action:@selector(goNext:)];
+        _zoomBtn = [self barButton:@"200%" icon:@"plus.magnifyingglass" iconOnly:NO action:@selector(toggleZoom:)];
+        _copyBtn = [self barButton:@"Copy Image" icon:nil iconOnly:NO action:@selector(copyCurrent:)];
+        _saveBtn = [self barButton:@"Save As…" icon:nil iconOnly:NO action:@selector(saveCurrent:)];
+        _openBtn = [self barButton:@"Open in Browser" icon:nil iconOnly:NO action:@selector(openCurrent:)];
+        for (NSButton *b in @[_prevBtn, _nextBtn, _zoomBtn, _copyBtn, _saveBtn, _openBtn]) [_header addSubview:b];
+        _scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 52, NSWidth(frame), NSHeight(frame) - 52)];
+        _scroll.automaticallyAdjustsContentInsets = NO;
+        _scroll.hasVerticalScroller = YES;
+        _scroll.hasHorizontalScroller = YES;
+        _scroll.autohidesScrollers = YES;
+        _scroll.drawsBackground = NO;
+        _scroll.allowsMagnification = YES;
+        _scroll.minMagnification = 0.5;
+        _scroll.maxMagnification = 4.0;
+        _doc = [[OTLightboxDocView alloc] initWithFrame:_scroll.bounds];
+        _imageView = [NSImageView new];
+        _imageView.imageScaling = NSImageScaleProportionallyUpOrDown;
+        _imageView.animates = OTMotionEnabled();
+        _imageView.wantsLayer = YES;
+        _imageView.layer.cornerRadius = 6;
+        _imageView.layer.masksToBounds = YES;
+        [_doc addSubview:_imageView];
+        _imageBorder = [OTLightboxFrameBorder new];
+        [_doc addSubview:_imageBorder];
+        _placeholder = [NSTextField labelWithString:@""];
+        _placeholder.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+        _placeholder.textColor = OTSecondary();
+        _placeholder.alignment = NSTextAlignmentCenter;
+        [_doc addSubview:_placeholder];
+        _scroll.documentView = _doc;
+        [_root addSubview:_scroll];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(mediaUpdated:)
+            name:OTMediaDidUpdateNotification object:OTMediaStore.shared];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (OTLightboxButton *)barButton:(NSString *)title icon:(NSString *)symbol iconOnly:(BOOL)iconOnly action:(SEL)action {
+    OTLightboxButton *b = [[OTLightboxButton alloc] initWithFrame:NSMakeRect(0, 0, iconOnly ? 28 : 64, 26)];
+    b.title = iconOnly ? @"" : title;
+    b.iconOnly = iconOnly;
+    b.symbolName = symbol;
+    b.target = self;
+    b.action = action;
+    b.accessibilityLabel = title;
+    b.toolTip = title;
+    return b;
+}
+
+- (void)updateZoomButtonTitle:(NSString *)title symbol:(NSString *)symbol {
+    if (![_zoomBtn.title isEqualToString:title] || ![_zoomBtn.symbolName isEqualToString:symbol]) {
+        _zoomBtn.title = title;
+        _zoomBtn.symbolName = symbol;
+        _zoomBtn.accessibilityLabel = title;
+        _zoomBtn.toolTip = title;
+        _zoomBtn.needsDisplay = YES;
+    }
+}
+
+- (void)mediaUpdated:(NSNotification *)note {
+    if (!self.visible || _currentIndex >= _urls.count) return;
+    NSString *updated = note.userInfo[@"url"];
+    if (!updated.length || [updated isEqualToString:_urls[_currentIndex]]) {
+        [self refreshCurrent];
+    }
+}
+
+- (void)openWithURLs:(NSArray<NSString *> *)urls index:(NSUInteger)index caption:(NSString *)caption emit:(OTEmit)emit appearance:(NSAppearance *)appearance {
+    if (!urls.count) return;
+    self.urls = urls;
+    self.currentIndex = MIN(index, urls.count - 1);
+    self.captionText = caption ?: @"Shared Image";
+    self.emit = emit;
+    self.zoomedIn = NO;
+    self.appearance = appearance;
+    BOOL first = !self.visible;
+    [self refreshCurrent];
+    [self layoutContents];
+    if (first) [self center];
+    if (NSApp.activationPolicy == NSApplicationActivationPolicyProhibited) {
+        [self orderFront:nil];
+    } else {
+        [self makeKeyAndOrderFront:nil];
+    }
+}
+
+- (NSString *)currentURL {
+    return _currentIndex < _urls.count ? _urls[_currentIndex] : nil;
+}
+
+- (void)refreshCurrent {
+    NSString *url = self.currentURL;
+    if (!url.length) return;
+    _titleLabel.stringValue = _captionText.length ? _captionText : @"Shared Image";
+    NSImage *img = [OTMediaStore.shared cachedImageForURL:url];
+    NSData *data = [OTMediaStore.shared cachedDataForURL:url];
+    self.currentImage = img;
+    self.currentData = data;
+    _imageView.image = img;
+    _imageView.hidden = (img == nil);
+    _imageBorder.hidden = (img == nil);
+    BOOL multi = _urls.count > 1;
+    _prevBtn.hidden = !multi;
+    _nextBtn.hidden = !multi;
+    _prevBtn.enabled = multi && _currentIndex > 0;
+    _nextBtn.enabled = multi && _currentIndex + 1 < _urls.count;
+    _zoomBtn.enabled = (img != nil);
+    _copyBtn.enabled = (img != nil);
+    _saveBtn.enabled = (img != nil || data.length > 0);
+    _openBtn.hidden = !OTPublicMediaURL(url);
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    if (multi) [parts addObject:[NSString stringWithFormat:@"%lu of %lu", (unsigned long)(_currentIndex + 1), (unsigned long)_urls.count]];
+    if (img && img.isValid && img.size.width > 0 && img.size.height > 0) {
+        [parts addObject:[NSString stringWithFormat:@"%ld × %ld", (long)llround(img.size.width), (long)llround(img.size.height)]];
+    }
+    if (data.length) {
+        [parts addObject:[NSByteCountFormatter stringFromByteCount:(long long)data.length countStyle:NSByteCountFormatterCountStyleFile]];
+    }
+    _metaLabel.stringValue = [parts componentsJoinedByString:@"  ·  "];
+    if (!img) {
+        NSString *graphURL = OTSharePointGraphImageURL(_captionText, url);
+        [OTMediaStore.shared loadURL:url graphURL:graphURL forceRetry:NO];
+        _placeholder.hidden = NO;
+        _placeholder.stringValue = [OTMediaStore.shared isLoadingURL:url] ? @"Loading image…" : @"Image unavailable";
+    } else {
+        _placeholder.hidden = YES;
+    }
+    [self layoutContents];
+}
+
+- (void)layoutContents {
+    CGFloat w = NSWidth(_root.bounds), h = NSHeight(_root.bounds);
+    CGFloat headerH = 52;
+    _header.frame = NSMakeRect(0, 0, w, headerH);
+    CGFloat controlsInset = 76;
+    CGFloat centerY = headerH / 2.0;
+    if (!(self.styleMask & NSWindowStyleMaskFullScreen)) {
+        NSButton *zoom = [self standardWindowButton:NSWindowZoomButton];
+        if (zoom && zoom.window == self && !zoom.hiddenOrHasHiddenAncestor) {
+            NSRect zr = [_header convertRect:zoom.bounds fromView:zoom];
+            if (NSIntersectsRect(zr, _header.bounds)) {
+                controlsInset = NSMaxX(zr) + 12;
+                centerY = NSMidY(zr);
+            }
+        }
+    } else {
+        controlsInset = 14;
+    }
+    CGFloat bodyH = MAX(1, h - headerH);
+    _scroll.frame = NSMakeRect(0, headerH, w, bodyH);
+    CGSize area = _scroll.contentSize;
+    BOOL validImg = _currentImage && _currentImage.isValid && _currentImage.size.width > 0 && _currentImage.size.height > 0;
+    if (validImg) {
+        CGFloat iw = _currentImage.size.width, ih = _currentImage.size.height;
+        CGFloat availW = MAX(1, area.width - 48), availH = MAX(1, area.height - 48);
+        BOOL fitsNatively = (iw <= availW && ih <= availH);
+        CGFloat drawW = iw, drawH = ih;
+        if (fitsNatively) {
+            CGFloat factor = _zoomedIn ? 2.0 : 1.0;
+            drawW = MAX(1, round(iw * factor));
+            drawH = MAX(1, round(ih * factor));
+            [self updateZoomButtonTitle:_zoomedIn ? @"100%" : @"200%" symbol:_zoomedIn ? @"minus.magnifyingglass" : @"plus.magnifyingglass"];
+        } else {
+            if (!_zoomedIn) {
+                CGFloat scale = MIN(availW / iw, availH / ih);
+                drawW = MAX(1, round(iw * scale));
+                drawH = MAX(1, round(ih * scale));
+            }
+            [self updateZoomButtonTitle:_zoomedIn ? @"Fit" : @"Actual Size" symbol:_zoomedIn ? @"minus.magnifyingglass" : @"plus.magnifyingglass"];
+        }
+        CGFloat docW = MAX(area.width, drawW + 48);
+        CGFloat docH = MAX(area.height, drawH + 48);
+        _doc.frame = NSMakeRect(0, 0, docW, docH);
+        NSRect imgRect = NSMakeRect(round((docW - drawW) / 2), round((docH - drawH) / 2), drawW, drawH);
+        _imageView.frame = imgRect;
+        _imageBorder.frame = imgRect;
+        _doc.imageFrame = imgRect;
+        _doc.hasImage = YES;
+    } else {
+        _doc.frame = NSMakeRect(0, 0, area.width, area.height);
+        _doc.hasImage = NO;
+        _placeholder.frame = NSMakeRect(20, round((area.height - 22) / 2), MAX(1, area.width - 40), 22);
+    }
+    _doc.needsDisplay = YES;
+    CGFloat right = w - 12;
+    NSArray<OTLightboxButton *> *buttons = @[_openBtn, _saveBtn, _copyBtn, _zoomBtn, _nextBtn, _prevBtn];
+    for (OTLightboxButton *b in buttons) {
+        if (b.hidden) continue;
+        CGFloat bw = [b preferredWidth];
+        right -= bw;
+        b.frame = NSMakeRect(right, round(centerY - 13), bw, 26);
+        right -= 6;
+    }
+    CGFloat textW = MAX(40, right - controlsInset - 8);
+    _titleLabel.frame = NSMakeRect(controlsInset, round(centerY - 16), textW, 18);
+    _metaLabel.frame = NSMakeRect(controlsInset, round(centerY + 1), textW, 15);
+}
+
+- (void)goPrev:(id)sender {
+    if (_currentIndex == 0) return;
+    _currentIndex -= 1;
+    _zoomedIn = NO;
+    [self refreshCurrent];
+}
+
+- (void)goNext:(id)sender {
+    if (_currentIndex + 1 >= _urls.count) return;
+    _currentIndex += 1;
+    _zoomedIn = NO;
+    [self refreshCurrent];
+}
+
+- (void)toggleZoom:(id)sender {
+    _zoomedIn = !_zoomedIn;
+    [self layoutContents];
+}
+
+- (void)copyCurrent:(id)sender {
+    OTCopyImageToPasteboard(_currentImage);
+}
+
+- (void)saveCurrent:(id)sender {
+    NSString *name = _captionText.length ? _captionText : @"image.png";
+    if (!name.pathExtension.length) name = [name stringByAppendingPathExtension:@"png"];
+    OTSaveImageWithPanel(self, _currentImage, _currentData, name);
+}
+
+- (void)openCurrent:(id)sender {
+    NSString *url = self.currentURL;
+    if (url.length && OTPublicMediaURL(url) && _emit) {
+        _emit(@"OpenMsgUrl", 0, url, @"");
+    }
+}
+
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if ((event.modifierFlags & NSEventModifierFlagCommand) && [event.charactersIgnoringModifiers.lowercaseString isEqual:@"c"]) {
+        [self copyCurrent:nil];
+        return YES;
+    }
+    if ((event.modifierFlags & NSEventModifierFlagCommand) && [event.charactersIgnoringModifiers.lowercaseString isEqual:@"s"]) {
+        [self saveCurrent:nil];
+        return YES;
+    }
+    return [super performKeyEquivalent:event];
+}
+
+- (void)keyDown:(NSEvent *)event {
+    if (event.keyCode == 53 || [event.characters isEqual:@" "]) {
+        [self orderOut:nil];
+        return;
+    }
+    if (event.keyCode == 123) {
+        [self goPrev:nil];
+        return;
+    }
+    if (event.keyCode == 124) {
+        [self goNext:nil];
+        return;
+    }
+    [super keyDown:event];
+}
+@end
+
 @interface OTConversation () <NSTextViewDelegate, NSTableViewDelegate, NSTableViewDataSource, NSMenuDelegate, NSSearchFieldDelegate, NSDraggingDestination>
 @end
 
@@ -802,6 +2130,7 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
     NSDictionary *_model, *_parent, *_room;
     OTChatSurface *_chrome;
     NSScrollView *_mainScroll, *_threadScroll;
+    OTScrollFadeOverlay *_topFade;
     OTChatInput *_composer, *_reply, *_edit;
     NSDateFormatter *_dayFormat;
     OTChatInput *_focusOnLayout;
@@ -815,6 +2144,8 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
     NSScrollView *_jumpScroll;
     NSInteger _match;
     BOOL _draggingFile;
+    NSUInteger _mediaEpoch;
+    OTImageLightbox *_lightbox;
 }
 
 - (BOOL)isFlipped { return YES; }
@@ -856,6 +2187,9 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
         _dayFormat.dateStyle = NSDateFormatterMediumStyle;
         _dayFormat.doesRelativeDateFormatting = YES;
         _mainScroll = scrollView(self,[self newTimeline],@"Messages");
+        _topFade = [OTScrollFadeOverlay new];
+        _topFade.hidden = YES;
+        [self addSubview:_topFade];
         _threadScroll = scrollView(self,[self newTimeline],@"Thread replies");
         _offsets = [NSMutableDictionary dictionary];
         _latest = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"chevron.down" accessibilityDescription:@"Latest message"]
@@ -876,10 +2210,29 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
         _reply = [self input:@"Reply in thread" change:@"ThreadComposerChange" submit:@"SendThreadReply"];
         _edit = [self input:@"Edit message" change:@"EditFieldChange" submit:@"CommitEdit"];
         [self registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(mediaUpdated:)
+            name:OTMediaDidUpdateNotification object:OTMediaStore.shared];
         [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(displayOptionsChanged:)
             name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
     }
     return self;
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
+    [_lightbox orderOut:nil];
+    _lightbox = nil;
+}
+
+- (void)mediaUpdated:(NSNotification *)note {
+    BOOL authChanged = [note.userInfo[@"authChanged"] boolValue];
+    NSString *url = note.userInfo[@"url"];
+    if (!authChanged && !url.length) return;
+    if (!OTModelReferencesMediaURL(_model, url, authChanged)) return;
+    _mediaEpoch += 1;
+    _refresh = YES;
+    self.needsLayout = YES;
 }
 
 - (void)attachFileFromUser:(NSString *)path {
@@ -997,7 +2350,10 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
         _mainScroll.documentView = [self newTimeline];
     if (!_parent && ((OTTimeline *)_threadScroll.documentView).contentKey)
         _threadScroll.documentView = [self newTimeline];
-    if ([model[@"signed_out"] boolValue]) [_offsets removeAllObjects];
+    if ([model[@"signed_out"] boolValue]) {
+        [_offsets removeAllObjects];
+        [_lightbox orderOut:nil];
+    }
     [self sync:_composer text:model[@"composer"] reset:roomChanged];
     [self sync:_reply text:model[@"thread_composer"] reset:threadChanged];
     [self sync:_edit text:model[@"edit_field"] reset:editChanged];
@@ -1189,35 +2545,219 @@ static CGFloat fileWidth(NSString *name) {
     return MAX(196, textSpan(name,12.5,NSFontWeightMedium)+76);
 }
 
+- (void)openInlineMedia:(OTInlineMediaButton *)sender {
+    NSArray<NSString *> *urls = sender.mediaURLs;
+    if (!urls.count) return;
+    NSUInteger index = MIN(sender.mediaIndex, urls.count - 1);
+    NSString *url = urls[index];
+    if (sender.loaded && [OTMediaStore.shared cachedImageForURL:url]) {
+        if (!_lightbox) _lightbox = [OTImageLightbox new];
+        [_lightbox openWithURLs:urls index:index caption:sender.mediaCaption emit:_emit appearance:self.effectiveAppearance];
+        return;
+    }
+    if (OTSkypeMediaURL(url)) {
+        [OTMediaStore.shared loadURL:url graphURL:nil forceRetry:YES];
+        _mediaEpoch += 1;
+        _refresh = YES;
+        self.needsLayout = YES;
+        return;
+    }
+    _emit(@"OpenMsgUrl", 0, url, @"");
+}
+
+- (void)retryMedia:(NSButton *)sender {
+    NSString *url = sender.cell.representedObject;
+    if (![url isKindOfClass:NSString.class] || !url.length) return;
+    [OTMediaStore.shared loadURL:url graphURL:nil forceRetry:YES];
+    _mediaEpoch += 1;
+    _refresh = YES;
+    self.needsLayout = YES;
+}
+
+- (void)mediaMenuAction:(NSMenuItem *)item {
+    NSDictionary *info = item.representedObject;
+    NSString *kind = info[@"kind"];
+    NSArray<NSString *> *urls = info[@"urls"];
+    NSUInteger idx = [info[@"index"] unsignedIntegerValue];
+    NSString *url = idx < urls.count ? urls[idx] : nil;
+    NSString *caption = info[@"caption"] ?: @"Image";
+    if (!url.length) return;
+    if ([kind isEqual:@"view"]) {
+        if (!_lightbox) _lightbox = [OTImageLightbox new];
+        [_lightbox openWithURLs:urls index:idx caption:caption emit:_emit appearance:self.effectiveAppearance];
+    } else if ([kind isEqual:@"copy"]) {
+        OTCopyImageToPasteboard([OTMediaStore.shared cachedImageForURL:url]);
+    } else if ([kind isEqual:@"save"]) {
+        NSString *name = caption.length ? caption : @"image.png";
+        if (!name.pathExtension.length) name = [name stringByAppendingPathExtension:@"png"];
+        OTSaveImageWithPanel(self.window, [OTMediaStore.shared cachedImageForURL:url], [OTMediaStore.shared cachedDataForURL:url], name);
+    } else if ([kind isEqual:@"open"] && OTPublicMediaURL(url)) {
+        _emit(@"OpenMsgUrl", 0, url, @"");
+    }
+}
+
+- (NSMenu *)contextMenuForMediaURLs:(NSArray<NSString *> *)urls index:(NSUInteger)index caption:(NSString *)caption {
+    NSString *url = index < urls.count ? urls[index] : nil;
+    if (!url.length) return nil;
+    NSMenu *menu = [NSMenu new];
+    NSDictionary *base = @{@"urls": urls, @"index": @(index), @"caption": caption ?: @"Image"};
+    NSArray *entries = OTPublicMediaURL(url)
+        ? @[@[@"View Full Size", @"arrow.up.left.and.arrow.down.right", @"view"],
+            @[@"Copy Image", @"doc.on.doc", @"copy"],
+            @[@"Save Image As…", @"square.and.arrow.down", @"save"],
+            @[@"Open in Browser", @"safari", @"open"]]
+        : @[@[@"View Full Size", @"arrow.up.left.and.arrow.down.right", @"view"],
+            @[@"Copy Image", @"doc.on.doc", @"copy"],
+            @[@"Save Image As…", @"square.and.arrow.down", @"save"]];
+    for (NSArray *entry in entries) {
+        NSMutableDictionary *payload = [base mutableCopy];
+        payload[@"kind"] = entry[2];
+        NSMenuItem *item = [menu addItemWithTitle:entry[0] action:@selector(mediaMenuAction:) keyEquivalent:@""];
+        item.target = self;
+        item.representedObject = payload;
+        item.image = [NSImage imageWithSystemSymbolName:entry[1] accessibilityDescription:nil];
+    }
+    return menu;
+}
+
+- (CGFloat)renderMediaCardIn:(OTChatSurface *)parent frame:(NSRect)frame url:(NSString *)url graphURL:(NSString *)graphURL
+                        urls:(NSArray<NSString *> *)urls index:(NSUInteger)index caption:(NSString *)caption {
+    if (!parent) return NSMaxY(frame);
+    BOOL isGraph = graphURL.length > 0;
+    BOOL hasAuth = [OTMediaStore.shared hasAuthForURL:url graphImage:isGraph];
+    [OTMediaStore.shared loadURL:url graphURL:graphURL forceRetry:NO];
+    NSImage *cached = [OTMediaStore.shared cachedImageForURL:url];
+    BOOL loading = !cached && [OTMediaStore.shared isLoadingURL:url];
+    BOOL failed = !cached && !loading && [OTMediaStore.shared didFailURL:url];
+    BOOL dark = OTIsDarkAppearance(self.effectiveAppearance);
+    BOOL highContrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
+    OTChatSurface *mediaCard = surface(parent, frame, cached ? OTColor(0xE8ECF5, 0x1D2333) : OTColor(0xE8ECF5, 0x1C2130), 10);
+    if (!cached && (!dark || highContrast)) {
+        mediaCard.stroke = OTControlStroke();
+        mediaCard.strokeWidth = highContrast ? 1.0 : 0.5;
+    }
+    if (cached) {
+        NSImageView *img = [mediaCard reuse:NSImageView.class];
+        if (!img) {
+            img = [NSImageView new];
+            img.imageScaling = NSImageScaleProportionallyUpOrDown;
+            img.wantsLayer = YES;
+            img.layer.masksToBounds = YES;
+            [mediaCard addSubview:img];
+        }
+        img.frame = NSInsetRect(mediaCard.bounds, 0.5, 0.5);
+        img.layer.cornerRadius = 9.5;
+        img.animates = OTMotionEnabled();
+        img.accessibilityLabel = caption.length ? caption : @"Media";
+        img.image = cached;
+        OTInlineMediaButton *open = [mediaCard reuse:OTInlineMediaButton.class];
+        if (!open) {
+            open = [[OTInlineMediaButton alloc] initWithFrame:mediaCard.bounds];
+            [mediaCard addSubview:open];
+        }
+        open.frame = mediaCard.bounds;
+        open.loaded = YES;
+        open.suppressBorder = NO;
+        open.mediaURLs = urls;
+        open.mediaIndex = index;
+        open.mediaCaption = caption;
+        open.target = self;
+        open.action = @selector(openInlineMedia:);
+        open.accessibilityLabel = @"Open media";
+        open.toolTip = @"View full size";
+        open.menu = [self contextMenuForMediaURLs:urls index:index caption:caption];
+    } else {
+        NSString *sym = failed ? @"photo.badge.exclamationmark" : @"photo";
+        NSString *status = loading ? @"Loading image…"
+            : (OTSkypeMediaURL(url) && !hasAuth) ? @"Sign in to load image"
+            : failed ? @"Image unavailable"
+            : OTSkypeMediaURL(url) ? @"Image unavailable" : @"Loading image…";
+        BOOL showRetry = !loading && (failed || OTSkypeMediaURL(url));
+        CGFloat stackH = showRetry ? 80 : 44;
+        CGFloat iconY = MAX(8, floor((NSHeight(mediaCard.bounds) - stackH) / 2));
+        NSImageView *icon = [mediaCard reuse:NSImageView.class];
+        if (!icon) {
+            icon = [NSImageView new];
+            icon.imageScaling = NSImageScaleProportionallyDown;
+            [mediaCard addSubview:icon];
+        }
+        icon.image = OTMonoSymbol(sym, 22, NSFontWeightRegular, status);
+        icon.contentTintColor = OTSecondary();
+        icon.frame = NSMakeRect(round((NSWidth(mediaCard.bounds) - 28) / 2), iconY, 28, 22);
+        NSTextField *cap = label(mediaCard, status, NSMakeRect(8, iconY + 28, MAX(1, NSWidth(mediaCard.bounds) - 16), 16),
+                                 11.5, NSFontWeightMedium, OTSecondary());
+        cap.alignment = NSTextAlignmentCenter;
+        OTInlineMediaButton *open = [mediaCard reuse:OTInlineMediaButton.class];
+        if (!open) {
+            open = [[OTInlineMediaButton alloc] initWithFrame:mediaCard.bounds];
+            [mediaCard addSubview:open];
+        }
+        open.frame = mediaCard.bounds;
+        open.loaded = NO;
+        open.suppressBorder = NO;
+        open.mediaURLs = urls;
+        open.mediaIndex = index;
+        open.mediaCaption = caption;
+        open.target = self;
+        open.action = @selector(openInlineMedia:);
+        open.accessibilityLabel = @"Open media";
+        open.toolTip = status;
+        open.menu = nil;
+        if (showRetry) {
+            CGFloat rw = 68, rh = 26;
+            NSRect rf = NSMakeRect(round((NSWidth(mediaCard.bounds) - rw) / 2), MIN(NSHeight(mediaCard.bounds) - rh - 8, iconY + 54), rw, rh);
+            OTChatButton *retryBtn = (OTChatButton *)[self button:mediaCard frame:rf title:@"Retry" icon:nil event:nil];
+            retryBtn.pillTint = OTAccent();
+            retryBtn.contentTintColor = OTAccent();
+            retryBtn.target = self;
+            retryBtn.action = @selector(retryMedia:);
+            retryBtn.cell.representedObject = url;
+            retryBtn.accessibilityLabel = @"Retry loading image";
+        }
+    }
+    return NSMaxY(frame);
+}
+
 - (CGFloat)attachments:(NSDictionary *)msg in:(OTChatSurface *)card x:(CGFloat)x y:(CGFloat)y width:(CGFloat)width {
     NSDictionary *preview = msg[@"link_preview"];
     BOOL loaded = [preview[@"url"] length] > 0;
     NSString *url = loaded ? preview[@"url"] : msg[@"url"];
-    BOOL inlineMedia = !loaded && OTPublicMediaURL(url);
-    if (inlineMedia) {
-        CGFloat mediaW = MIN(width, 240);
-        CGFloat mediaH = 140;
-        OTChatSurface *mediaCard = surface(card, NSMakeRect(x, y + 6, mediaW, mediaH), [OTAccent() colorWithAlphaComponent:.06], 10);
-        if (mediaCard) {
-            NSImageView *img = [mediaCard reuse:NSImageView.class];
-            if (!img) {
-                img = [NSImageView new];
-                img.imageScaling = NSImageScaleProportionallyUpOrDown;
-                img.wantsLayer = YES;
-                img.layer.cornerRadius = 10;
-                img.layer.masksToBounds = YES;
-                [mediaCard addSubview:img];
+    NSArray<NSString *> *inlineImages = OTMessageInlineImages(msg);
+    if (inlineImages.count) {
+        BOOL grid = inlineImages.count > 1 && width >= 220;
+        if (!grid) {
+            for (NSUInteger i = 0; i < inlineImages.count; i++) {
+                NSString *imgUrl = inlineImages[i];
+                NSString *caption = OTMediaCaptionForMessage(msg, imgUrl);
+                NSSize sz = OTInlineImageBoxSize(imgUrl, width, NO);
+                NSRect rf = NSMakeRect(x, y + 8, sz.width, sz.height);
+                [self renderMediaCardIn:card frame:rf url:imgUrl graphURL:nil urls:inlineImages index:i caption:caption];
+                y += sz.height + 8;
             }
-            img.frame = mediaCard.bounds;
-            img.animates = OTMotionEnabled();
-            img.accessibilityLabel = msg[@"body"] ?: @"Media";
-            OTLoadPublicImage(url, img);
-            NSButton *open = [self button:mediaCard frame:mediaCard.bounds title:@"" icon:nil event:action(@"OpenMsgUrl", nil, url)];
-            open.accessibilityLabel = @"Open media";
-            open.toolTip = url;
+        } else {
+            CGFloat gutter = 6;
+            CGFloat cellW = MAX(80, floor((width - gutter) / 2));
+            for (NSUInteger i = 0; i < inlineImages.count; i += 2) {
+                BOOL hasPair = i + 1 < inlineImages.count;
+                NSSize s1 = OTInlineImageBoxSize(inlineImages[i], width, YES);
+                CGFloat rowH = s1.height;
+                if (hasPair) {
+                    NSSize s2 = OTInlineImageBoxSize(inlineImages[i + 1], width, YES);
+                    rowH = MAX(rowH, s2.height);
+                }
+                CGFloat w1 = hasPair ? cellW : MIN(width, 300);
+                NSRect r1 = NSMakeRect(x, y + 8, w1, hasPair ? rowH : OTInlineImageBoxSize(inlineImages[i], width, NO).height);
+                [self renderMediaCardIn:card frame:r1 url:inlineImages[i] graphURL:nil urls:inlineImages index:i caption:OTMediaCaptionForMessage(msg, inlineImages[i])];
+                if (hasPair) {
+                    NSRect r2 = NSMakeRect(x + cellW + gutter, y + 8, cellW, rowH);
+                    [self renderMediaCardIn:card frame:r2 url:inlineImages[i + 1] graphURL:nil urls:inlineImages index:i + 1 caption:OTMediaCaptionForMessage(msg, inlineImages[i + 1])];
+                }
+                y += NSHeight(r1) + 8;
+            }
         }
-        y += mediaH + 6;
-    } else if (url.length) {
+    }
+    BOOL showLinkCard = url.length && ![inlineImages containsObject:url] && !OTSkypeMediaURL(url);
+    if (showLinkCard) {
         OTChatSurface *link = surface(card,NSMakeRect(x,y+6,width,30),OTColor(0xF5F7FC,0x202636),9);
         if (link) {
             link.stroke = OTControlStroke();
@@ -1248,24 +2788,90 @@ static CGFloat fileWidth(NSString *name) {
             open.alignment = NSTextAlignmentLeft;
         }
         if (canPreview) {
-            OTChatButton *prevBtn = (OTChatButton *)[self button:link frame:NSMakeRect(width-74,top+2,66,22) title:@"Preview" icon:nil event:action(@"FetchMsgPreview",msg[@"id"],url)];
+            OTChatButton *prevBtn = (OTChatButton *)[self button:link frame:NSMakeRect(width-74,top+1,66,24) title:@"Preview" icon:nil event:action(@"FetchMsgPreview",msg[@"id"],url)];
             prevBtn.pillTint = OTAccent();
         }
-        CGFloat linkHeight = top + 29;
+        CGFloat linkHeight = top + 30;
         [link setFrameSize:NSMakeSize(width,linkHeight)];
         y += linkHeight+6;
     }
     for (NSDictionary *file in msg[@"file_attachments"]) {
         NSString *name = file[@"name"];
-        CGFloat span = MIN(width,fileWidth(name));
+        NSString *fileURL = file[@"url"];
+        NSString *graphURL = OTSharePointGraphImageURL(name, fileURL);
+        if (graphURL.length && card) {
+            [OTMediaStore.shared loadURL:fileURL graphURL:graphURL forceRetry:NO];
+        }
+        NSImage *cached = graphURL.length ? [OTMediaStore.shared cachedImageForURL:fileURL] : nil;
+        BOOL hasCachedThumb = cached && cached.isValid && cached.size.width > 0 && cached.size.height > 0;
+        NSString *lower = name.lowercaseString;
+        NSString *sym = ([lower hasSuffix:@".png"] || [lower hasSuffix:@".jpg"] || [lower hasSuffix:@".jpeg"] || [lower hasSuffix:@".webp"] || [lower hasSuffix:@".gif"]) ? @"photo" :
+                        ([lower hasSuffix:@".zip"] || [lower hasSuffix:@".tar"] || [lower hasSuffix:@".gz"]) ? @"doc.zipper" : @"doc.text.fill";
+        if (hasCachedThumb) {
+            CGFloat cardW = showLinkCard ? width : MIN(width, MAX(260, fileWidth(name)));
+            CGFloat thumbH = MAX(100, MIN(240, round(cardW * cached.size.height / cached.size.width)));
+            CGFloat totalH = thumbH + 44.5;
+            OTChatSurface *tile = surface(card, NSMakeRect(x, y + 6, cardW, totalH), OTColor(0xF4F6FB, 0x202636), 10);
+            if (tile) {
+                tile.stroke = OTControlStroke();
+                tile.strokeWidth = 0.5;
+                tile.wantsLayer = YES;
+                tile.layer.cornerRadius = 10;
+                tile.layer.masksToBounds = YES;
+                NSImageView *img = [tile reuse:NSImageView.class];
+                if (!img) {
+                    img = [NSImageView new];
+                    img.imageScaling = NSImageScaleProportionallyUpOrDown;
+                    [tile addSubview:img];
+                }
+                img.frame = NSMakeRect(0.5, 0.5, MAX(1, cardW - 1), MAX(1, thumbH - 0.5));
+                img.animates = OTMotionEnabled();
+                img.accessibilityLabel = name.length ? name : @"Image";
+                img.image = cached;
+                OTInlineMediaButton *open = [tile reuse:OTInlineMediaButton.class];
+                if (!open) {
+                    open = [[OTInlineMediaButton alloc] initWithFrame:NSMakeRect(0, 0, cardW, thumbH)];
+                    [tile addSubview:open];
+                }
+                open.frame = NSMakeRect(0, 0, cardW, thumbH);
+                open.loaded = YES;
+                open.suppressBorder = YES;
+                open.mediaURLs = @[fileURL];
+                open.mediaIndex = 0;
+                open.mediaCaption = name;
+                open.target = self;
+                open.action = @selector(openInlineMedia:);
+                open.accessibilityLabel = @"Open media";
+                open.toolTip = @"View full size";
+                open.menu = [self contextMenuForMediaURLs:@[fileURL] index:0 caption:name];
+                surface(tile, NSMakeRect(0, thumbH, cardW, 0.5), OTControlStroke(), 0);
+                OTFileButton *button = [tile reuse:OTFileButton.class];
+                if (!button) {
+                    button = [[OTFileButton alloc] initWithFrame:NSMakeRect(0, thumbH + 0.5, cardW, 44)];
+                    button.bordered = NO;
+                    button.target = self;
+                    button.action = @selector(performAction:);
+                    [tile addSubview:button];
+                }
+                button.frame = NSMakeRect(0, thumbH + 0.5, cardW, 44);
+                button.title = name;
+                button.symbol = sym;
+                button.cell.representedObject = @[@"OpenFilePreview", @0, name, fileURL ?: @""];
+                button.iconTileColor = [OTAccent() colorWithAlphaComponent:OTIsDarkAppearance(self.effectiveAppearance) ? 0.18 : 0.11];
+                button.image = OTMonoSymbol(sym, 14, NSFontWeightMedium, nil);
+                button.accessibilityLabel = [@"Preview " stringByAppendingString:name];
+                button.toolTip = button.accessibilityLabel;
+                button.needsDisplay = YES;
+            }
+            y += thumbH + 50.5;
+            continue;
+        }
+        CGFloat span = showLinkCard ? width : MIN(width, fileWidth(name));
         OTChatSurface *tile = surface(card,NSMakeRect(x,y+6,span,44),OTColor(0xF4F6FB,0x202636),10);
         if (tile) {
             tile.stroke = OTControlStroke();
             tile.strokeWidth = 0.5;
         }
-        NSString *lower = name.lowercaseString;
-        NSString *sym = ([lower hasSuffix:@".png"] || [lower hasSuffix:@".jpg"] || [lower hasSuffix:@".jpeg"] || [lower hasSuffix:@".webp"] || [lower hasSuffix:@".gif"]) ? @"photo" :
-                        ([lower hasSuffix:@".zip"] || [lower hasSuffix:@".tar"] || [lower hasSuffix:@".gz"]) ? @"doc.zipper" : @"doc.text.fill";
         OTFileButton *button = tile ? [tile reuse:OTFileButton.class] : nil;
         if (tile && !button) {
             button = [[OTFileButton alloc] initWithFrame:tile.bounds];
@@ -1278,7 +2884,7 @@ static CGFloat fileWidth(NSString *name) {
             button.frame = tile.bounds;
             button.title = name;
             button.symbol = sym;
-            button.cell.representedObject = @[@"OpenFilePreview",@0,name,file[@"url"]];
+            button.cell.representedObject = @[@"OpenFilePreview",@0,name,fileURL ?: @""];
             button.iconTileColor = [OTAccent() colorWithAlphaComponent:OTIsDarkAppearance(self.effectiveAppearance) ? 0.18 : 0.11];
             button.image = OTMonoSymbol(sym,14,NSFontWeightMedium,nil);
             button.accessibilityLabel = [@"Preview " stringByAppendingString:name];
@@ -1289,7 +2895,7 @@ static CGFloat fileWidth(NSString *name) {
     }
     for (NSString *text in msg[@"attachments"]) {
         if ([msg[@"file_attachments"] count] && [text hasPrefix:@"File: "]) continue;
-        if (inlineMedia && ([text isEqual:@"GIF"] || [text isEqual:@"Image"] || [text hasPrefix:@"GIF: "] || [text hasPrefix:@"Image: "])) continue;
+        if (inlineImages.count && ([text isEqual:@"GIF"] || [text isEqual:@"Image"] || [text hasPrefix:@"GIF: "] || [text hasPrefix:@"Image: "])) continue;
         y = paragraph(card,text,x,y+4,width,12,NSColor.secondaryLabelColor);
     }
     return y;
@@ -1371,8 +2977,12 @@ static NSString *messageStatus(NSDictionary *msg) {
     BOOL read = sent && [msg[@"read"] boolValue];
     if (sent) stamp = [stamp stringByAppendingString:read ? @"  ✓✓" : @"  ✓"];
     CGFloat timeWidth = MIN(156,ceil([stamp sizeWithAttributes:@{NSFontAttributeName:OTTabularFont(11,NSFontWeightRegular)}].width)+(read ? 2 : 6));
+    NSArray<NSString *> *inlineImages = deleted ? @[] : OTMessageInlineImages(msg);
     BOOL files = [msg[@"file_attachments"] count] > 0;
-    BOOL preview = [msg[@"url"] length] || [msg[@"link_preview"][@"url"] length] || [msg[@"translated_body"] length]
+    BOOL hasLinkCard = [msg[@"link_preview"][@"url"] length] > 0
+        || ([msg[@"url"] length] > 0 && ![inlineImages containsObject:msg[@"url"]] && !OTSkypeMediaURL(msg[@"url"]));
+    BOOL hasTranslation = !deleted && !thread && [msg[@"translated_body"] length] > 0;
+    BOOL preview = hasLinkCard || hasTranslation || inlineImages.count > 0
                    || (!files && [msg[@"attachments"] count]);
     BOOL hasFooter = [msg[@"replies"] count] || [msg[@"likes"] integerValue] || [msg[@"reactions"] count];
     BOOL quickReply = channel && !thread && !deleted;
@@ -1395,7 +3005,13 @@ static NSString *messageStatus(NSDictionary *msg) {
         inlineTime = !files && !preview && !hasFooter && padded+timeWidth+8 <= width && ![msg[@"body"] containsString:@"\n"];
         if (inlineTime) padded += timeWidth+8;
         CGFloat senderWidth = mine || continued ? 0 : textSpan(msg[@"sender"],13,NSFontWeightSemibold);
-        CGFloat minimum = preview ? 390 : MAX(78,MIN(360,senderWidth+30));
+        CGFloat minimum = (hasLinkCard || hasTranslation) ? 390 : MAX(78,MIN(360,senderWidth+30));
+        if (inlineImages.count == 1) {
+            NSSize box = OTInlineImageBoxSize(inlineImages.firstObject, MIN(width-28,300), NO);
+            minimum = MAX(minimum, MIN(width, box.width + 28));
+        } else if (inlineImages.count > 1) {
+            minimum = MAX(minimum, MIN(width, 320));
+        }
         if (!inlineTime) minimum = MAX(minimum,timeWidth+28);
         if (status.length) {
             CGFloat tagWidth = textSpan(status,11,NSFontWeightRegular) + (statusIcon ? 16 : 0);
@@ -1531,7 +3147,8 @@ static NSString *messageStatus(NSDictionary *msg) {
     }
     CGFloat bodyWidth = inner - (inlineTime ? timeWidth+6 : 0);
     NSString *findQuery = !deleted && _find && _find.stringValue.length ? _find.stringValue : nil;
-    if ([msg[@"body"] length] || deleted || !(files || preview)) {
+    BOOL hideBody = !deleted && inlineImages.count > 0 && [msg[@"body"] isEqual:@"[Attachment]"];
+    if (!hideBody && ([msg[@"body"] length] || deleted || !(files || preview || inlineImages.count))) {
         NSMutableArray<NSString *> *mentions = [NSMutableArray array];
         if ([_model[@"mention_names"] isKindOfClass:NSArray.class]) [mentions addObjectsFromArray:_model[@"mention_names"]];
         if ([_model[@"room_members"] isKindOfClass:NSArray.class]) [mentions addObjectsFromArray:_model[@"room_members"]];
@@ -1780,8 +3397,9 @@ static NSString *messageStatus(NSDictionary *msg) {
                      _model[@"reaction_keys"] ?: @[], _model[@"custom_emojis"] ?: @[],
                      _model[@"custom_emoji_notice"] ?: @"", _model[@"recovering"] ?: @NO,
                      @(NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast), _model[@"account_label"] ?: @"",
-                     _model[@"mention_names"] ?: @[], _model[@"room_members"] ?: @[]];
+                     _model[@"mention_names"] ?: @[], _model[@"room_members"] ?: @[], @(_mediaEpoch)];
     BOOL changed = ![old.firstObject isEqual:key[0]] || ![old[1] isEqual:key[1]];
+    BOOL sameMedia = old.count > 17 && [old[17] isEqual:key[17]];
     NSArray *place = @[key[0],key[1]];
     if (changed && old) {
         NSArray *previous = @[old[0],old[1]];
@@ -1817,7 +3435,7 @@ static NSString *messageStatus(NSDictionary *msg) {
         for (NSUInteger i=0; i<rows.count; i++) {
             if (sameGeometry && [previousRows[i] isKindOfClass:NSDictionary.class] != [rows[i] isKindOfClass:NSDictionary.class])
                 sameGeometry = NO;
-            BOOL unchanged = sameGeometry && sameReactions && [previousRows[i] isEqual:rows[i]];
+            BOOL unchanged = sameGeometry && sameReactions && sameMedia && [previousRows[i] isEqual:rows[i]];
             [heights addObject:unchanged ? table.heights[i] : @([self layoutRow:i table:table view:nil])];
         }
         if (sameGeometry && [table.heights isEqual:heights]) {
@@ -1856,6 +3474,7 @@ static NSString *messageStatus(NSDictionary *msg) {
 - (void)scrolled:(NSNotification *)notification {
     if (notification) [self updateEdges:[notification.object enclosingScrollView]];
     NSScrollView *scroll = self.activeScroll;
+    _topFade.hidden = !_room || _mainScroll.hidden || NSMinY(_mainScroll.documentVisibleRect) <= 1;
     _latest.hidden = !_room || scroll.hidden || NSMaxY(scroll.documentVisibleRect) >= NSHeight([scroll.documentView frame])-42;
 }
 - (void)scrollToLatest {
@@ -2091,7 +3710,7 @@ static NSString *messageStatus(NSDictionary *msg) {
     NSButton *info = [self button:title frame:NSMakeRect(0,0,titleWidth,44) title:@"" icon:nil event:action(@"ToggleInfoPanel",nil,nil)];
     info.accessibilityLabel = @"Conversation info";
     info.toolTip = [NSString stringWithFormat:@"%@\n%@",_model[@"room_title"],[details componentsJoinedByString:@"  ·  "]];
-    CGFloat y = 59;
+    CGFloat y = 52;
     NSString *rawStatusNote = _model[@"room_status_note"];
     if (isDirect && [rawStatusNote isKindOfClass:NSString.class] && rawStatusNote.length) {
         NSString *lowNote = rawStatusNote.lowercaseString;
@@ -2217,16 +3836,16 @@ static NSString *messageStatus(NSDictionary *msg) {
         NSString *name = [quote[@"from_me"] boolValue] ? @"yourself" : quote[@"sender"];
         NSString *title = quote ? [NSString stringWithFormat:@"Replying to %@",name] : @"Reply unavailable";
         NSString *excerpt = quote ? messageExcerpt(quote) : @"Clear the selection or choose another reply.";
-        OTChatSurface *strip = surface(_chrome,NSMakeRect(x,y-48,w,44),OTColor(0xE8EDF7,0x22283A),11);
+        OTChatSurface *strip = surface(_chrome,NSMakeRect(x,y-50,w,46),OTColor(0xE8EDF7,0x22283A),11);
         if (strip) { strip.stroke = OTControlStroke(); strip.strokeWidth = 0.5; strip.accentStripeColor = OTAccent(); }
         CGFloat textWidth = MAX(1,w-(picked ? 48 : 20));
-        label(strip,title,NSMakeRect(12,5,textWidth,16),11.5,NSFontWeightSemibold,OTAccent());
-        label(strip,excerpt,NSMakeRect(12,22,textWidth,16),12,NSFontWeightRegular,OTSecondary()).toolTip = excerpt;
+        label(strip,title,NSMakeRect(12,6,textWidth,16),11.5,NSFontWeightSemibold,OTAccent());
+        label(strip,excerpt,NSMakeRect(12,23,textWidth,16),12,NSFontWeightRegular,OTSecondary()).toolTip = excerpt;
         if (picked) {
-            OTChatButton *clear = (OTChatButton *)[self button:strip frame:NSMakeRect(w-32,10,24,24) title:@"Clear reply target" icon:@"xmark.circle.fill" event:action(@"SetThreadReplyTarget",@0,nil)];
+            OTChatButton *clear = (OTChatButton *)[self button:strip frame:NSMakeRect(w-32,11,24,24) title:@"Clear reply target" icon:@"xmark.circle.fill" event:action(@"SetThreadReplyTarget",@0,nil)];
             clear.hoverCircle = YES;
         }
-        return y-54;
+        return y-56;
     }
     if (input == _edit) {
         OTChatSurface *strip = surface(_chrome,NSMakeRect(x,y-36,w,32),OTColor(0xE8EDF7,0x22283A),10);
@@ -2428,6 +4047,7 @@ static NSString *messageStatus(NSDictionary *msg) {
     }
     if (!_room) {
         _latest.hidden = YES;
+        _topFade.hidden = YES;
         NSImageView *icon = [_chrome reuse:NSImageView.class];
         if (!icon) {
             icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"bubble.left.and.bubble.right.fill" accessibilityDescription:@"Conversations"]];
@@ -2452,6 +4072,7 @@ static NSString *messageStatus(NSDictionary *msg) {
         }
         CGFloat bottom = [self compose:editing ? _edit : _composer x:0 width:mainWidth];
         [self timeline:_mainScroll frame:NSMakeRect(0,top,mainWidth,MAX(1,bottom-top)) thread:NO];
+        _topFade.frame = NSMakeRect(0,NSMinY(_mainScroll.frame),NSWidth(_mainScroll.frame),16);
     }
     if (_parent) {
         CGFloat x = NSMinX(frames.thread), threadWidth = NSWidth(frames.thread);

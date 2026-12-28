@@ -138,7 +138,9 @@ static inline NSString *OTPresenceDisplayName(NSString *availability) {
     return availability;
 }
 
-static inline BOOL OTPublicMediaURL(NSString *raw) {
+extern NSNotificationName const OTMediaDidUpdateNotification;
+
+static inline BOOL OTSafeHTTPSURLBase(NSString *raw, NSURLComponents **outComponents) {
     if (![raw isKindOfClass:NSString.class] || ![raw hasPrefix:@"https://"] || raw.length > 8192) return NO;
     if (raw.length > 8 && [raw characterAtIndex:8] == '@') return NO;
     NSMutableCharacterSet *invalid = [NSCharacterSet.whitespaceAndNewlineCharacterSet mutableCopy];
@@ -154,6 +156,14 @@ static inline BOOL OTPublicMediaURL(NSString *raw) {
         BOOL ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.';
         if (!ok) return NO;
     }
+    if (outComponents) *outComponents = components;
+    return YES;
+}
+
+static inline BOOL OTPublicMediaURL(NSString *raw) {
+    NSURLComponents *components = nil;
+    if (!OTSafeHTTPSURLBase(raw, &components)) return NO;
+    NSString *host = components.host.lowercaseString;
     if ([host hasSuffix:@".teams.cdn.office.net"] && host.length > @".teams.cdn.office.net".length) return YES;
     if ([host hasPrefix:@"media"] && [host hasSuffix:@".giphy.com"]) {
         NSUInteger midLen = host.length - @"media".length - @".giphy.com".length;
@@ -171,45 +181,115 @@ static inline BOOL OTPublicMediaURL(NSString *raw) {
     return NO;
 }
 
-static inline void OTLoadPublicImage(NSString *raw, NSImageView *target) {
-    if (!target || !OTPublicMediaURL(raw) || NSApp.activationPolicy == NSApplicationActivationPolicyProhibited) return;
-    static NSCache<NSString *, NSImage *> *cache;
-    static NSURLSession *session;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        cache = [NSCache new];
-        cache.countLimit = 64;
-        NSURLSessionConfiguration *cfg = NSURLSessionConfiguration.ephemeralSessionConfiguration;
-        cfg.HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicyNever;
-        cfg.URLCredentialStorage = nil;
-        cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
-        cfg.timeoutIntervalForRequest = 15;
-        session = [NSURLSession sessionWithConfiguration:cfg];
-    });
-    if ([target.identifier isEqualToString:raw] && target.image) return;
-    target.identifier = raw;
-    NSImage *cached = [cache objectForKey:raw];
-    if (cached) {
-        target.image = cached;
-        return;
+static inline BOOL OTSkypeMediaURL(NSString *raw) {
+    NSURLComponents *components = nil;
+    if (!OTSafeHTTPSURLBase(raw, &components)) return NO;
+    NSString *host = components.host.lowercaseString;
+    BOOL validHost = [host isEqualToString:@"asyncgw.teams.microsoft.com"]
+        || ([host hasSuffix:@".asyncgw.teams.microsoft.com"] && host.length > @".asyncgw.teams.microsoft.com".length)
+        || ([host hasSuffix:@".asm.skype.com"] && host.length > @".asm.skype.com".length);
+    if (!validHost) return NO;
+    NSString *path = components.path ?: @"";
+    return [path hasPrefix:@"/v1/objects/"] || [path containsString:@"/views/"];
+}
+
+static inline BOOL OTInlineMediaURL(NSString *raw) {
+    return OTPublicMediaURL(raw) || OTSkypeMediaURL(raw);
+}
+
+static inline NSString *OTFullsizeImageURL(NSString *raw) {
+    if (![raw isKindOfClass:NSString.class] || !raw.length) return @"";
+    NSUInteger end = raw.length;
+    NSUInteger start = 0;
+    for (NSUInteger i = 0; i < raw.length; i++) {
+        unichar ch = [raw characterAtIndex:i];
+        if (ch == '?' || ch == '#') {
+            end = i;
+            break;
+        }
+        if (ch == '/' && i + 7 <= raw.length && [[raw substringWithRange:NSMakeRange(i, 7)] isEqualToString:@"/views/"]) {
+            start = i + 7;
+        }
     }
-    target.image = nil;
-    NSURL *url = [NSURL URLWithString:raw];
-    if (!url) return;
-    __weak NSImageView *weakTarget = target;
-    [[session dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        if (error || !data || data.length == 0 || data.length > 4 * 1024 * 1024) return;
-        if (![response isKindOfClass:NSHTTPURLResponse.class]) return;
-        NSInteger status = ((NSHTTPURLResponse *)response).statusCode;
-        if (status < 200 || status >= 300) return;
-        NSImage *image = [[NSImage alloc] initWithData:data];
-        if (!image || !image.isValid) return;
-        [cache setObject:image forKey:raw];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            NSImageView *view = weakTarget;
-            if (view && [view.identifier isEqualToString:raw]) view.image = image;
-        });
-    }] resume];
+    if (start == 0) return raw;
+    NSString *prefix = [raw substringToIndex:end];
+    NSString *view = [prefix hasSuffix:@"_anim"] ? @"imgpsh_fullsize_anim" : @"imgpsh_fullsize";
+    return [NSString stringWithFormat:@"%@%@%@", [raw substringToIndex:start], view, [raw substringFromIndex:end]];
+}
+
+static inline BOOL OTIsImageFileName(NSString *name) {
+    if (![name isKindOfClass:NSString.class] || !name.length) return NO;
+    NSString *ext = name.pathExtension.lowercaseString;
+    return [@[@"png", @"jpg", @"jpeg", @"gif", @"webp"] containsObject:ext];
+}
+
+static inline NSString *OTSharePointGraphImageURL(NSString *name, NSString *raw) {
+    if (!OTIsImageFileName(name)) return nil;
+    NSURLComponents *components = nil;
+    if (!OTSafeHTTPSURLBase(raw, &components)) return nil;
+    if ([raw hasPrefix:@"https://graph.microsoft.com/"]) return raw;
+    NSString *host = components.host.lowercaseString;
+    NSString *suffix = @".sharepoint.com";
+    if (![host hasSuffix:suffix] || host.length <= suffix.length || components.path.length <= 1) return nil;
+    NSString *tenant = [host substringToIndex:host.length - suffix.length];
+    for (NSUInteger i = 0; i < tenant.length; i++) {
+        unichar c = [tenant characterAtIndex:i];
+        BOOL ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+        if (!ok) return nil;
+    }
+    NSData *rawData = [raw dataUsingEncoding:NSUTF8StringEncoding];
+    if (!rawData.length) return nil;
+    NSString *encoded = [rawData base64EncodedStringWithOptions:0];
+    encoded = [encoded stringByReplacingOccurrencesOfString:@"=" withString:@""];
+    encoded = [encoded stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
+    encoded = [encoded stringByReplacingOccurrencesOfString:@"+" withString:@"-"];
+    return [NSString stringWithFormat:@"https://graph.microsoft.com/v1.0/shares/u!%@/driveItem/content", encoded];
+}
+
+static inline NSArray<NSString *> *OTMessageInlineImages(NSDictionary *msg) {
+    if (![msg isKindOfClass:NSDictionary.class]) return @[];
+    NSMutableArray<NSString *> *urls = [NSMutableArray array];
+    NSArray *explicitURLs = msg[@"image_urls"];
+    if ([explicitURLs isKindOfClass:NSArray.class]) {
+        for (NSString *candidate in explicitURLs) {
+            if (OTInlineMediaURL(candidate) && ![urls containsObject:candidate] && urls.count < 8) {
+                [urls addObject:candidate];
+            }
+        }
+    }
+    if (!urls.count) {
+        NSDictionary *preview = msg[@"link_preview"];
+        BOOL hasCard = [preview isKindOfClass:NSDictionary.class] && [preview[@"url"] length] > 0;
+        NSString *fallback = msg[@"url"];
+        if (!hasCard && OTInlineMediaURL(fallback)) {
+            [urls addObject:fallback];
+        }
+    }
+    return urls;
+}
+
+@interface OTMediaStore : NSObject
++ (instancetype)shared;
+- (void)setAccount:(NSString *)account
+    directoryToken:(NSString *)dirToken
+    messagingToken:(NSString *)msgToken
+        graphToken:(NSString *)graphToken;
+- (BOOL)hasAuthForURL:(NSString *)url graphImage:(BOOL)graphImage;
+- (NSImage *)cachedImageForURL:(NSString *)url;
+- (NSData *)cachedDataForURL:(NSString *)url;
+- (BOOL)isLoadingURL:(NSString *)url;
+- (BOOL)didFailURL:(NSString *)url;
+- (void)loadURL:(NSString *)url graphURL:(NSString *)graphURL forceRetry:(BOOL)forceRetry;
+- (void)loadPublicImage:(NSString *)raw into:(NSImageView *)target;
+- (void)seedImage:(NSImage *)image data:(NSData *)data forURL:(NSString *)url;
+- (void)setTestEndpointBase:(NSString *)base;
+- (void)resetForTesting;
+@end
+
+void ot_app_set_media_auth(const char *account, const char *dir_token, const char *msg_token, const char *graph_token);
+
+static inline void OTLoadPublicImage(NSString *raw, NSImageView *target) {
+    [OTMediaStore.shared loadPublicImage:raw into:target];
 }
 
 static inline BOOL OTUseGlass(void) {

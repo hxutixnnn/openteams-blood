@@ -2646,6 +2646,8 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                                 let label = "[Image] ${name}"
                                 let atts = Vec.with_capacity<str>(1)
                                 atts.push(label.clone())
+                                let img_urls = Vec.with_capacity<str>(1)
+                                img_urls.push(s.media_sync.image_url.clone())
                                 s.rooms[rix].messages.push(teams.Message {
                                     id: id
                                     client_message_id: cmid.clone()
@@ -2657,6 +2659,8 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                                     body: label.clone()
                                     from_me: true
                                     delivery_state: 1u8
+                                    href: s.media_sync.image_url.clone()
+                                    image_urls: move img_urls
                                     attachments: move atts
                                     likes: 0
                                     liked_by_me: false
@@ -3140,6 +3144,8 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
             let label = "[GIF] ${item.title}"
             let atts = Vec.with_capacity<str>(1)
             atts.push("GIF")
+            let gif_urls = Vec.with_capacity<str>(1)
+            gif_urls.push(item.src.clone())
             s.rooms[s.selected_room].messages.push(teams.Message {
                 id: id
                 client_message_id: cmid.clone()
@@ -3151,6 +3157,8 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                 body: label.clone()
                 from_me: true
                 delivery_state: 1u8
+                href: item.src.clone()
+                image_urls: move gif_urls
                 attachments: move atts
                 likes: 0
                 liked_by_me: false

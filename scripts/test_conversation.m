@@ -1,5 +1,10 @@
 #import "OTUI.h"
 #include <assert.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 @interface OTConversation (ConversationTest)
 - (BOOL)useGlass;
@@ -207,6 +212,291 @@ static void checkBubbles(OTConversation *view) {
     }
     [view.window setContentSize:original];
     puts("PASS message controls stay inside their rows at 360–930 points and expose read state");
+}
+
+static NSData *makeTestPNG(NSInteger w, NSInteger h) {
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc]
+        initWithBitmapDataPlanes:NULL pixelsWide:w pixelsHigh:h bitsPerSample:8 samplesPerPixel:4
+        hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+    NSGraphicsContext *ctx = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext.currentContext = ctx;
+    [NSColor.systemBlueColor setFill];
+    NSRectFill(NSMakeRect(0, 0, w, h));
+    [NSGraphicsContext restoreGraphicsState];
+    return [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+}
+
+typedef struct {
+    int listen_fd;
+    volatile int stop;
+    int authz_calls;
+    int obj1_calls;
+    int obj401_calls;
+    int objfb_full_calls;
+    int objfb_orig_calls;
+    int objbad_calls;
+    int objredir_calls;
+    const void *png_bytes;
+    size_t png_len;
+} OTMediaMockServer;
+
+static void sendHTTP(int conn, int status, const char *ct, const char *extra_hdr, const void *body, size_t len) {
+    char header[512];
+    int hlen = snprintf(header, sizeof(header),
+        "HTTP/1.1 %d OK\r\nContent-Type: %s\r\nContent-Length: %zu\r\n%sConnection: close\r\n\r\n",
+        status, ct, len, extra_hdr ? extra_hdr : "");
+    (void)write(conn, header, (size_t)hlen);
+    if (body && len > 0) (void)write(conn, body, len);
+}
+
+static void *mediaMockLoop(void *arg) {
+    OTMediaMockServer *srv = arg;
+    while (!srv->stop) {
+        fd_set fds;
+        FD_ZERO(&fds);
+        FD_SET(srv->listen_fd, &fds);
+        struct timeval tv = {0, 40000};
+        if (select(srv->listen_fd + 1, &fds, NULL, NULL, &tv) <= 0) continue;
+        int conn = accept(srv->listen_fd, NULL, NULL);
+        if (conn < 0) continue;
+        char buf[4096];
+        ssize_t n = read(conn, buf, sizeof(buf) - 1);
+        if (n <= 0) { close(conn); continue; }
+        buf[n] = '\0';
+        if (strstr(buf, "POST /api/authsvc/v1.0/authz ")) {
+            srv->authz_calls += 1;
+            assert(strstr(buf, "Bearer dir-tok-1") != NULL || strstr(buf, "bearer dir-tok-1") != NULL);
+            const char *resp = srv->authz_calls == 1
+                ? "{\"tokens\":{\"skypeToken\":\"sk-1\",\"expiresIn\":3600}}"
+                : "{\"tokens\":{\"skypeToken\":\"sk-2\",\"expiresIn\":3600}}";
+            sendHTTP(conn, 200, "application/json", NULL, resp, strlen(resp));
+        } else if (strstr(buf, "GET /v1/objects/obj1/views/imgpsh_fullsize ")) {
+            srv->obj1_calls += 1;
+            assert(strstr(buf, "skype_token sk-1") != NULL);
+            sendHTTP(conn, 200, "image/png", NULL, srv->png_bytes, srv->png_len);
+        } else if (strstr(buf, "GET /v1/objects/obj401/views/imgpsh_fullsize ")) {
+            srv->obj401_calls += 1;
+            if (strstr(buf, "skype_token sk-2") != NULL) {
+                sendHTTP(conn, 200, "image/png", NULL, srv->png_bytes, srv->png_len);
+            } else {
+                sendHTTP(conn, 401, "text/plain", NULL, "", 0);
+            }
+        } else if (strstr(buf, "GET /v1/objects/objfb/views/imgpsh_fullsize ")) {
+            srv->objfb_full_calls += 1;
+            sendHTTP(conn, 400, "text/plain", NULL, "", 0);
+        } else if (strstr(buf, "GET /v1/objects/objfb/views/imgo ")) {
+            srv->objfb_orig_calls += 1;
+            sendHTTP(conn, 200, "image/png", NULL, srv->png_bytes, srv->png_len);
+        } else if (strstr(buf, "GET /v1/objects/objbad/views/imgpsh_fullsize ")) {
+            srv->objbad_calls += 1;
+            const char *bad = "not-an-image-bytes";
+            sendHTTP(conn, 200, "application/octet-stream", NULL, bad, strlen(bad));
+        } else if (strstr(buf, "GET /v1/objects/objredir/views/imgpsh_fullsize ")) {
+            srv->objredir_calls += 1;
+            sendHTTP(conn, 302, "text/plain", "Location: https://evil.example/a.png\r\n", "", 0);
+        } else {
+            sendHTTP(conn, 404, "text/plain", NULL, "", 0);
+        }
+        close(conn);
+    }
+    return NULL;
+}
+
+static BOOL waitForMediaCondition(BOOL (^check)(void)) {
+    NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:5.0];
+    while (limit.timeIntervalSinceNow > 0) {
+        if (check()) return YES;
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    }
+    return check();
+}
+
+static void checkMediaURLHelpersAndStore(void) {
+    assert(OTSkypeMediaURL(@"https://as-prod.asyncgw.teams.microsoft.com/v1/objects/a/views/imgo"));
+    assert(OTSkypeMediaURL(@"https://asyncgw.teams.microsoft.com/v1/objects/a/views/imgo"));
+    assert(OTSkypeMediaURL(@"https://eu.asm.skype.com/v1/objects/im-1_2/views/imgo"));
+    assert(!OTSkypeMediaURL(@"http://eu.asm.skype.com/v1/objects/a/views/imgo"));
+    assert(!OTSkypeMediaURL(@"https://asyncgw.teams.microsoft.com.evil.example/v1/objects/a/views/imgo"));
+    assert(!OTSkypeMediaURL(@"https://evil.example@eu.asm.skype.com/v1/objects/a/views/imgo"));
+    assert(!OTSkypeMediaURL(@"https://eu.asm.skype.com/other/path"));
+    assert(!OTSkypeMediaURL(@"https://eu.asm.skype.com:8443/v1/objects/a/views/imgo"));
+    assert(OTPublicMediaURL(@"https://media2.giphy.com/media/abc/giphy.gif"));
+    assert(OTPublicMediaURL(@"https://statics.teams.cdn.office.net/evergreen-assets/x.png"));
+    assert(OTInlineMediaURL(@"https://eu.asm.skype.com/v1/objects/a/views/imgo"));
+    assert(!OTInlineMediaURL(@"https://example.org/a.png"));
+    assert([OTFullsizeImageURL(@"https://eu.asm.skype.com/v1/objects/x/views/imgo?q=1")
+            isEqual:@"https://eu.asm.skype.com/v1/objects/x/views/imgpsh_fullsize?q=1"]);
+    assert([OTFullsizeImageURL(@"https://eu.asm.skype.com/v1/objects/x/views/imgo_anim")
+            isEqual:@"https://eu.asm.skype.com/v1/objects/x/views/imgpsh_fullsize_anim"]);
+    NSString *sp = OTSharePointGraphImageURL(@"shot.PNG", @"https://contoso.sharepoint.com/sites/a/shot.PNG");
+    assert(sp && [sp hasPrefix:@"https://graph.microsoft.com/v1.0/shares/u!"] && [sp hasSuffix:@"/driveItem/content"]);
+    assert(!OTSharePointGraphImageURL(@"notes.txt", @"https://contoso.sharepoint.com/sites/a/notes.txt"));
+    assert(!OTSharePointGraphImageURL(@"shot.png", @"https://evil.example/shot.png"));
+    assert(!OTSharePointGraphImageURL(@"shot.png", @"https://contoso.sharepoint.com.evil.example/shot.png"));
+
+    NSData *png = makeTestPNG(16, 12);
+    OTMediaMockServer srv = {0};
+    srv.listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+    assert(srv.listen_fd >= 0);
+    struct sockaddr_in addr = {0};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    assert(bind(srv.listen_fd, (struct sockaddr *)&addr, sizeof(addr)) == 0);
+    assert(listen(srv.listen_fd, 16) == 0);
+    socklen_t alen = sizeof(addr);
+    assert(getsockname(srv.listen_fd, (struct sockaddr *)&addr, &alen) == 0);
+    int port = ntohs(addr.sin_port);
+    srv.png_bytes = png.bytes;
+    srv.png_len = png.length;
+    pthread_t tid;
+    pthread_create(&tid, NULL, mediaMockLoop, &srv);
+
+    [OTMediaStore.shared resetForTesting];
+    [OTMediaStore.shared setTestEndpointBase:[NSString stringWithFormat:@"http://127.0.0.1:%d", port]];
+    ot_app_set_media_auth("acct-1", "dir-tok-1", "", "");
+
+    NSString *u1 = @"https://as-prod.asyncgw.teams.microsoft.com/v1/objects/obj1/views/imgo";
+    NSString *u401 = @"https://as-prod.asyncgw.teams.microsoft.com/v1/objects/obj401/views/imgo";
+    NSString *ufb = @"https://as-prod.asyncgw.teams.microsoft.com/v1/objects/objfb/views/imgo";
+    NSString *ubad = @"https://as-prod.asyncgw.teams.microsoft.com/v1/objects/objbad/views/imgo";
+    NSString *uredir = @"https://as-prod.asyncgw.teams.microsoft.com/v1/objects/objredir/views/imgo";
+
+    [OTMediaStore.shared loadURL:u1 graphURL:nil forceRetry:NO];
+    assert(waitForMediaCondition(^BOOL { return [OTMediaStore.shared cachedImageForURL:u1] != nil; }));
+    assert([[OTMediaStore.shared cachedDataForURL:u1] isEqual:png]);
+
+    [OTMediaStore.shared loadURL:u401 graphURL:nil forceRetry:NO];
+    assert(waitForMediaCondition(^BOOL { return [OTMediaStore.shared cachedImageForURL:u401] != nil; }));
+    assert(srv.authz_calls == 2 && srv.obj401_calls == 2);
+
+    [OTMediaStore.shared loadURL:ufb graphURL:nil forceRetry:NO];
+    assert(waitForMediaCondition(^BOOL { return [OTMediaStore.shared cachedImageForURL:ufb] != nil; }));
+    assert(srv.objfb_full_calls == 1 && srv.objfb_orig_calls == 1);
+
+    [OTMediaStore.shared loadURL:ubad graphURL:nil forceRetry:NO];
+    assert(waitForMediaCondition(^BOOL { return [OTMediaStore.shared didFailURL:ubad]; }));
+    assert(![OTMediaStore.shared cachedImageForURL:ubad]);
+
+    [OTMediaStore.shared loadURL:uredir graphURL:nil forceRetry:NO];
+    assert(waitForMediaCondition(^BOOL { return [OTMediaStore.shared didFailURL:uredir]; }));
+    assert(![OTMediaStore.shared cachedImageForURL:uredir]);
+
+    ot_app_set_media_auth("acct-2", "dir-tok-2", "", "");
+    assert(![OTMediaStore.shared cachedImageForURL:u1]);
+    [OTMediaStore.shared seedImage:[[NSImage alloc] initWithData:png] data:png forURL:u1];
+    assert([OTMediaStore.shared cachedImageForURL:u1] != nil);
+    ot_app_set_media_auth("", "", "", "");
+    assert(![OTMediaStore.shared cachedImageForURL:u1]);
+
+    [OTMediaStore.shared resetForTesting];
+    srv.stop = 1;
+    pthread_join(tid, NULL);
+    close(srv.listen_fd);
+    puts("PASS media URL validators, authz/refresh/fallback/bad/redirect loopback, and account isolation");
+}
+
+static NSUInteger countImageViews(NSView *root) {
+    NSUInteger total = 0;
+    if ([root isKindOfClass:NSImageView.class]) total += 1;
+    for (NSView *child in root.subviews) total += countImageViews(child);
+    return total;
+}
+
+static NSWindow *findLightboxWindow(void) {
+    for (NSWindow *w in NSApp.windows) {
+        if ([w.title isEqual:@"Image Viewer"] && w.visible) return w;
+    }
+    return nil;
+}
+
+static void checkInlineMediaUI(OTConversation *view) {
+    [OTMediaStore.shared resetForTesting];
+    NSData *png = makeTestPNG(220, 140);
+    NSImage *sample = [[NSImage alloc] initWithData:png];
+    NSString *ams1 = @"https://as-prod.asyncgw.teams.microsoft.com/v1/objects/demo1/views/imgo";
+    NSString *ams2 = @"https://eu.asm.skype.com/v1/objects/demo2/views/imgo";
+    NSString *amsFail = @"https://eu.asm.skype.com/v1/objects/demofail/views/imgo";
+    NSString *gifUrl = @"https://media2.giphy.com/media/abc/giphy.gif";
+    [OTMediaStore.shared seedImage:sample data:png forURL:ams1];
+    [OTMediaStore.shared seedImage:sample data:png forURL:ams2];
+    [OTMediaStore.shared seedImage:sample data:png forURL:gifUrl];
+
+    NSMutableDictionary *single = [message(901, @"[Attachment]") mutableCopy];
+    single[@"url"] = ams1;
+    single[@"image_urls"] = @[ams1];
+    single[@"attachments"] = @[@"Image"];
+    render(view, model(21, @[single]));
+    NSTableView *list = find(view, NSTableView.class, nil);
+    NSView *singleRow = [list viewAtColumn:0 row:1 makeIfNecessary:YES];
+    assert(countImageViews(singleRow) == 1);
+    assert(!find(singleRow, NSTextField.class, @"[Attachment]"));
+    assert(!find(singleRow, NSTextField.class, @"Image"));
+    assert(!find(singleRow, NSTextField.class, ams1));
+    assert(!find(singleRow, NSButton.class, @"Preview"));
+    NSButton *openAms = find(singleRow, NSButton.class, @"");
+    assert(openAms && [openAms.accessibilityLabel isEqual:@"Open media"]);
+    [openAms performClick:nil];
+    NSWindow *lb = findLightboxWindow();
+    assert(lb);
+    assert(find(lb.contentView, NSButton.class, @"Copy Image"));
+    assert(find(lb.contentView, NSButton.class, @"Save As…"));
+    assert(!find(lb.contentView, NSButton.class, @"Open in Browser"));
+    NSButton *zoomBtn = find(lb.contentView, NSButton.class, @"200%");
+    NSImageView *lbImg = find(lb.contentView, NSImageView.class, nil);
+    assert(zoomBtn && lbImg);
+    NSSize beforeZoom = lbImg.frame.size;
+    [zoomBtn performClick:nil];
+    NSSize afterZoom = lbImg.frame.size;
+    assert(afterZoom.width > beforeZoom.width && afterZoom.height > beforeZoom.height);
+
+    NSMutableDictionary *pub = [message(902, @"GIF time") mutableCopy];
+    pub[@"url"] = gifUrl;
+    pub[@"image_urls"] = @[gifUrl];
+    pub[@"attachments"] = @[@"GIF"];
+    render(view, model(22, @[pub]));
+    NSView *pubRow = [find(view, NSTableView.class, nil) viewAtColumn:0 row:1 makeIfNecessary:YES];
+    NSButton *openGif = find(pubRow, NSButton.class, @"");
+    assert(openGif && [openGif.accessibilityLabel isEqual:@"Open media"]);
+    [openGif performClick:nil];
+    lb = findLightboxWindow();
+    assert(lb && find(lb.contentView, NSButton.class, @"Open in Browser"));
+    render(view, @{@"rooms": @[], @"signed_out": @YES, @"composer": @"", @"thread_composer": @"", @"edit_field": @""});
+    assert(!findLightboxWindow());
+
+    NSMutableDictionary *multi = [message(903, @"Two shots") mutableCopy];
+    multi[@"image_urls"] = @[ams1, ams2];
+    multi[@"url"] = ams1;
+    NSMutableDictionary *unloaded = [message(904, @"Missing shot") mutableCopy];
+    unloaded[@"image_urls"] = @[amsFail];
+    unloaded[@"url"] = amsFail;
+    NSSize original = view.bounds.size;
+    for (NSNumber *w in @[@360, @680, @930]) {
+        [view.window setContentSize:NSMakeSize(w.doubleValue, 700)];
+        render(view, model(23, @[multi, unloaded]));
+        NSTableView *mlist = find(view, NSTableView.class, nil);
+        NSView *multiCard = [find([mlist viewAtColumn:0 row:1 makeIfNecessary:YES], NSTextField.class, @"Two shots") superview];
+        assert(countImageViews(multiCard) == 2);
+        for (NSView *child in multiCard.subviews) assert(NSContainsRect(multiCard.bounds, child.frame));
+        NSView *failCard = [find([mlist viewAtColumn:0 row:2 makeIfNecessary:YES], NSTextField.class, @"Missing shot") superview];
+        assert(find(failCard, NSButton.class, @"Retry"));
+        for (NSView *child in failCard.subviews) assert(NSContainsRect(failCard.bounds, child.frame));
+    }
+    [view.window setContentSize:original];
+
+    NSMutableDictionary *reply = [message(906, @"Shot in reply") mutableCopy];
+    reply[@"image_urls"] = @[ams1];
+    reply[@"url"] = ams1;
+    NSMutableDictionary *root = [message(905, @"Check replies") mutableCopy];
+    root[@"replies"] = @[reply];
+    NSMutableDictionary *thState = [model(24, @[root]) mutableCopy];
+    thState[@"open_thread_msg_id"] = @905;
+    render(view, thState);
+    assert(find(view, NSTextField.class, @"Shot in reply"));
+    NSView *replyCard = [find(view, NSTextField.class, @"Shot in reply") superview];
+    assert(countImageViews(replyCard) == 1);
+    [OTMediaStore.shared resetForTesting];
+    puts("PASS inline AMS images, multi-image grid, thread reply media, Retry placeholder, and lightbox");
 }
 
 int main(void) {
@@ -574,6 +864,8 @@ int main(void) {
         window.contentView = view;
         puts("PASS clipboard PNG paste emits AttachFile and plain text paste inserts text");
 
+        checkMediaURLHelpersAndStore();
+        checkInlineMediaUI(view);
         render(view,@{@"rooms":@[],@"composer":@"",@"thread_composer":@"",@"edit_field":@""});
         assert(!find(view,NSTableView.class,nil));
         puts("PASS conversation scrolling, reuse, menu actions, thread, resize and empty states");
