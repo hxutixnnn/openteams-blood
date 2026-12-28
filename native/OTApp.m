@@ -714,7 +714,11 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     [_inspector apply:left ? @{} : model];
     [self arrangePanes];
     // Keep background refreshes coalesced when the same controls occupy the header.
-    if (panelChanged || moved || welcome != wasWelcome || hadSidebar != (_sidebar.superview != nil) ||
+    BOOL sidebarChanged = _sidebar.listOnly &&
+        (reconnect != [previous[@"reconnect"] boolValue] ||
+         ![model[@"status_banner"] isEqual:previous[@"status_banner"]] ||
+         ![(model[@"lookup_notice"] ?: @"") isEqual:(previous[@"lookup_notice"] ?: @"")]);
+    if (sidebarChanged || panelChanged || moved || welcome != wasWelcome || hadSidebar != (_sidebar.superview != nil) ||
         previousHeight != _detail.statusHeight || previousScroll != _conversation.activeScroll)
         [_split layoutSubtreeIfNeeded];
     if (previous) {

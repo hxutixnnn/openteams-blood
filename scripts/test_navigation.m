@@ -313,8 +313,15 @@ static void checkImmediateBackTarget(OTApp *app) {
     present(app,state);
     [app enqueue:@"ToggleSidebar" number:0 value:nil extra:nil];
     assert(!app.detail.superview);
+    state[@"reconnect"] = @YES;
+    [app apply:[state copy]];
+    buttonRect(control(app.sidebar,NSButton.class,@"Reconnect"));
+    assert(control(app.sidebar,NSTextField.class,@"Status"));
     state[@"status_banner"] = @"";
-    present(app,state);
+    state[@"reconnect"] = @NO;
+    [app apply:[state copy]];
+    buttonRect(control(app.sidebar,NSButton.class,@"New Chat"));
+    assert(!control(app.sidebar,NSTextField.class,@"Status"));
     [app enqueue:@"SelectRoom" number:1 value:nil extra:nil];
     assert(NSEqualRects(buttonRect(control(app.conversation,NSButton.class,@"Show chats")),original));
     puts("PASS Back receives the next click in a thread, in Info and after clearing a warning");
@@ -415,6 +422,9 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
         NSScroller *bar = scroll.verticalScroller;
         NSRect track = [bar convertRect:bar.bounds toView:app.sidebar];
         assert(bar && !NSIsEmptyRect(track) && NSMaxX(track) <= NSWidth(app.sidebar.bounds)-6);
+        NSRect clip = [scroll.contentView convertRect:scroll.contentView.bounds toView:app.sidebar];
+        assert(NSMinX(clip)>=6 && NSMaxX(clip)<=NSWidth(app.sidebar.bounds)-6);
+        if (scroll.scrollerStyle == NSScrollerStyleLegacy) assert(!NSIntersectsRect(clip,track));
         if (i==0) checkConversationTitle(app);
         if ([panels[i] isEqual:@"people"]) {
             NSButton *contact = control(app.sidebar.page,NSButton.class,@"View profile");
@@ -1205,7 +1215,20 @@ static void checkRoutes(OTApp *app, NSMutableDictionary *state) {
     NSRect face = [avatar convertRect:avatar.bounds toView:app.sidebar];
     NSRect searchBox = [query convertRect:query.bounds toView:app.sidebar];
     assert(avatar && query && NSMinX(face)>=NSMinX(searchBox) && NSMinX(face)<=NSMinX(searchBox)+4);
+    NSRect selected = [matches convertRect:[matches rectOfRow:0] toView:app.sidebar];
+    NSRect strip = NSMakeRect(0,floor(NSMidY(selected)),NSWidth(app.sidebar.bounds),1);
+    NSBitmapImageRep *before = [app.sidebar bitmapImageRepForCachingDisplayInRect:strip];
+    NSBitmapImageRep *after = [app.sidebar bitmapImageRepForCachingDisplayInRect:strip];
+    [app.sidebar cacheDisplayInRect:strip toBitmapImageRep:before];
     [matches selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+    [app.sidebar cacheDisplayInRect:strip toBitmapImageRep:after];
+    NSInteger margin = before.pixelsWide * 6 / NSWidth(strip);
+    for (NSInteger x=0; x<margin; x++) {
+        NSInteger right = before.pixelsWide-1-x;
+        assert([[before colorAtX:x y:0] isEqual:[after colorAtX:x y:0]]);
+        assert([[before colorAtX:right y:0] isEqual:[after colorAtX:right y:0]]);
+    }
+    assert(NSMinX(selected)>=6 && NSMaxX(selected)<=NSWidth(app.sidebar.bounds)-6);
     assert([takeEvent(app,@"SelectRoom")[@"number"] isEqual:@4]);
     state[@"panel"] = @"";
     state[@"room_id"] = @4;
