@@ -1647,6 +1647,25 @@ int main(void) {
         NSSearchField *sideField = control(app.sidebar, NSSearchField.class, @"Filter conversations");
         assert(sideField && [sideField isKindOfClass:cleanCls]);
         puts("PASS Search, GIFs, and Sidebar filter all use OTCleanSearchField");
+
+        Class cleanTextCls = NSClassFromString(@"OTCleanTextField");
+        assert(cleanTextCls);
+        NSMutableDictionary *formState = sample();
+        formState[@"panel"] = @"status";
+        present(app, formState);
+        NSTextField *statusField = control(app.sidebar.page, NSTextField.class, @"Set a status message");
+        assert(statusField && [statusField isKindOfClass:cleanTextCls]);
+        formState[@"panel"] = @"people";
+        present(app, formState);
+        NSTextField *guestField = control(app.sidebar.page, NSTextField.class, @"Guest email");
+        assert(guestField && [guestField isKindOfClass:cleanTextCls]);
+        formState[@"panel"] = @"forward";
+        present(app, formState);
+        NSTextField *noteField = control(app.inspector, NSTextField.class, @"Optional note");
+        NSSearchField *fwdSearch = control(app.inspector, NSSearchField.class, @"Filter conversations");
+        assert(noteField && [noteField isKindOfClass:cleanTextCls]);
+        assert(fwdSearch && [fwdSearch isKindOfClass:cleanCls]);
+        puts("PASS Account, People, and Forward forms use OTCleanTextField");
         return 0;
     }
 }

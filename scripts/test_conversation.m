@@ -10,6 +10,7 @@
 - (BOOL)useGlass;
 - (NSMenu *)emojiMenuForMessage:(NSNumber *)mid;
 - (NSViewController *)emojiPopoverControllerForMessage:(NSNumber *)mid;
+- (NSViewController *)emojiPopoverControllerForMessage:(NSNumber *)mid threadComposer:(BOOL)threadComposer;
 - (BOOL)textView:(NSTextView *)textView doCommandBySelector:(SEL)commandSelector;
 @end
 
@@ -905,6 +906,170 @@ static void checkPass7ConversationCraft(NSWindow *window, NSView *restoreView) {
     puts("PASS syntax-highlighted code cards, Copied feedback, More reactions popover, footer +, OTCleanSearchField find, and unread jump pill");
 }
 
+static id findViewA11y(NSView *root, Class cls, NSString *label) {
+    if (root.hidden) return nil;
+    if ([root isKindOfClass:cls] && [root.accessibilityLabel isEqual:label]) return root;
+    for (NSView *child in root.subviews) {
+        id result = findViewA11y(child, cls, label);
+        if (result) return result;
+    }
+    return nil;
+}
+
+static NSButton *findByA11y(NSView *root, NSString *label) {
+    return findViewA11y(root, NSButton.class, label);
+}
+
+static void checkPass8CraftAndParity(NSWindow *window, NSView *restoreView) {
+    __block NSString *emittedName = nil;
+    __block NSString *emittedValue = nil;
+    TestConversation *view = [[TestConversation alloc] initWithEmit:^(NSString *name, unsigned long long mid, NSString *value, NSString *extra) {
+        emittedName = name;
+        emittedValue = value;
+    }];
+    window.contentView = view;
+    [window setContentSize:NSMakeSize(1020, 720)];
+
+    NSMutableDictionary *mFooter = [message(950, @"Footer alignment check") mutableCopy];
+    mFooter[@"reactions"] = @[@{@"key": @"like", @"count": @2, @"by_me": @YES}, @{@"key": @"heart", @"count": @1, @"by_me": @NO}];
+    mFooter[@"replies"] = @[@{@"id": @951, @"sender": @"Jordan", @"initials": @"JL", @"body": @"Agreed"}];
+    mFooter[@"time"] = @"11:40";
+
+    NSString *longLine = @"const timelineResult = await fetchConversationTimelineWithCursor(roomId, cursorToken, maxPageSizeLimit, includeReactionsAndReplies);";
+    NSString *longCodeBody = [NSString stringWithFormat:@"```ts\n%@\nconst ok = true;\n```", longLine];
+    NSMutableDictionary *mCode = [message(952, longCodeBody) mutableCopy];
+
+    NSMutableDictionary *mMultiFind = [message(953, @"First parse check and second parse check") mutableCopy];
+    NSMutableDictionary *mSingleFind = [message(954, @"Third parse check") mutableCopy];
+
+    NSMutableDictionary *st = [model(42, @[mFooter, mCode, mMultiFind, mSingleFind]) mutableCopy];
+    st[@"room_members"] = @[@"Casey Park", @"Jordan Lee"];
+    st[@"emoji_catalog"] = @[@{@"code": @"rocket", @"glyph": @"🚀", @"label": @"Rocket"}];
+    st[@"reaction_keys"] = @[
+        @{@"key": @"like", @"glyph": @"👍", @"label": @"Like"},
+        @{@"key": @"heart", @"glyph": @"❤️", @"label": @"Heart"}
+    ];
+    render(view, [st copy]);
+
+    NSTableView *list = find(view, NSTableView.class, nil);
+    NSView *footerRow = [list viewAtColumn:0 row:1 makeIfNecessary:YES];
+    NSButton *likeChip = find(footerRow, NSButton.class, @"👍  2");
+    NSButton *replyBtn = find(footerRow, NSButton.class, @"1 reply");
+    NSTextField *timeLbl = find(footerRow, NSTextField.class, @"11:40");
+    assert(likeChip && replyBtn && timeLbl);
+    NSRect likeInRow = [likeChip convertRect:likeChip.bounds toView:footerRow];
+    NSRect replyInRow = [replyBtn convertRect:replyBtn.bounds toView:footerRow];
+    NSRect timeInRow = [timeLbl convertRect:timeLbl.bounds toView:footerRow];
+    assert(NSMinY(replyInRow) >= NSMaxY(likeInRow) - 2);
+    assert(fabs(NSMidY(timeInRow) - NSMidY(replyInRow)) <= 4.0);
+    assert(NSMaxX(replyInRow) < NSMinX(timeInRow));
+
+    [window setContentSize:NSMakeSize(390, 720)];
+    render(view, [st copy]);
+    NSTableView *narrowList = find(view, NSTableView.class, nil);
+    NSMutableDictionary *narrowMsg = [message(955, @"Many reactions") mutableCopy];
+    narrowMsg[@"reactions"] = @[
+        @{@"key": @"like", @"count": @12, @"by_me": @YES},
+        @{@"key": @"heart", @"count": @8, @"by_me": @NO}
+    ];
+    narrowMsg[@"time"] = @"11:41";
+    NSMutableDictionary *narrowSt = [st mutableCopy];
+    narrowSt[@"messages"] = @[narrowMsg];
+    render(view, [narrowSt copy]);
+    NSView *narrowRow = [narrowList viewAtColumn:0 row:1 makeIfNecessary:YES];
+    NSButton *narrowLike = find(narrowRow, NSButton.class, @"👍  12");
+    NSTextField *narrowTime = find(narrowRow, NSTextField.class, @"11:41");
+    assert(narrowLike && narrowTime);
+    NSRect nlR = [narrowLike convertRect:narrowLike.bounds toView:narrowRow];
+    NSRect ntR = [narrowTime convertRect:narrowTime.bounds toView:narrowRow];
+    assert(!NSIntersectsRect(nlR, ntR));
+
+    [window setContentSize:NSMakeSize(1020, 720)];
+    render(view, [st copy]);
+    list = find(view, NSTableView.class, nil);
+    NSView *codeRow = [list viewAtColumn:0 row:2 makeIfNecessary:YES];
+    Class codeScrollCls = NSClassFromString(@"OTCodeScrollView");
+    assert(codeScrollCls);
+    NSScrollView *codeScroll = nil;
+    NSMutableArray<NSView *> *q = [NSMutableArray arrayWithObject:codeRow];
+    while (q.count) {
+        NSView *v = q.firstObject;
+        [q removeObjectAtIndex:0];
+        if ([v isKindOfClass:codeScrollCls]) { codeScroll = (NSScrollView *)v; break; }
+        [q addObjectsFromArray:v.subviews];
+    }
+    assert(codeScroll && NSWidth(codeScroll.documentView.frame) > NSWidth(codeScroll.contentView.bounds));
+    assert(find(codeScroll.documentView, NSTextField.class, nil) && [((NSTextField *)find(codeScroll.documentView, NSTextField.class, nil)).stringValue containsString:longLine]);
+    NSButton *copyCodeBtn = find(codeRow, NSButton.class, @"Copy");
+    assert(copyCodeBtn);
+    emittedName = emittedValue = nil;
+    [copyCodeBtn performClick:nil];
+    assert([emittedName isEqual:@"CopyText"] && [emittedValue containsString:longLine]);
+
+    [view showFind];
+    NSSearchField *findField = find(view, NSSearchField.class, nil);
+    findField.stringValue = @"parse";
+    [NSNotificationCenter.defaultCenter postNotificationName:NSControlTextDidChangeNotification object:findField];
+    [view layoutSubtreeIfNeeded];
+    assert(find(view, NSTextField.class, @"3 of 3"));
+    NSButton *prevBtn = findByA11y(view, @"Previous match");
+    assert(prevBtn);
+    [prevBtn performClick:nil];
+    assert(find(view, NSTextField.class, @"2 of 3"));
+    NSView *multiRow = [list viewAtColumn:0 row:3 makeIfNecessary:YES];
+    NSTextField *multiField = find(multiRow, NSTextField.class, @"First parse check and second parse check");
+    assert(multiField);
+    NSAttributedString *ma = multiField.attributedStringValue;
+    NSRange firstHit = [ma.string rangeOfString:@"parse"];
+    NSRange secondHit = [ma.string rangeOfString:@"parse" options:0 range:NSMakeRange(NSMaxRange(firstHit), ma.length - NSMaxRange(firstHit))];
+    NSColor *secBg = [ma attribute:NSBackgroundColorAttributeName atIndex:firstHit.location effectiveRange:NULL];
+    NSColor *actBg = [ma attribute:NSBackgroundColorAttributeName atIndex:secondHit.location effectiveRange:NULL];
+    assert(secBg && actBg && ![secBg isEqual:actBg]);
+    [prevBtn performClick:nil];
+    assert(find(view, NSTextField.class, @"1 of 3"));
+    [view closeFind];
+
+    st[@"open_thread_msg_id"] = @950;
+    st[@"thread_composer"] = @"";
+    render(view, [st copy]);
+    NSView *threadPane = findViewA11y(view, NSScrollView.class, @"Thread replies");
+    assert(threadPane);
+    assert(find(threadPane, NSButton.class, @"👍  2") && find(threadPane, NSButton.class, @"Add reaction"));
+    assert(!find(threadPane, NSButton.class, @"1 reply"));
+    assert(findByA11y(view, @"Reply emoji"));
+
+    NSViewController *replyPop = [view emojiPopoverControllerForMessage:nil threadComposer:YES];
+    (void)replyPop.view;
+    NSButton *rocketBtn = nil;
+    q = [NSMutableArray arrayWithObject:replyPop.view];
+    while (q.count) {
+        NSView *v = q.firstObject;
+        [q removeObjectAtIndex:0];
+        if ([v isKindOfClass:NSButton.class] && [v.accessibilityLabel containsString:@"Rocket"]) {
+            rocketBtn = (NSButton *)v;
+            break;
+        }
+        [q addObjectsFromArray:v.subviews];
+    }
+    assert(rocketBtn);
+    emittedName = emittedValue = nil;
+    [rocketBtn performClick:nil];
+    assert([emittedName isEqual:@"ThreadComposerChange"] && [emittedValue isEqual:@"🚀"]);
+
+    st[@"thread_composer"] = @"@Ca";
+    render(view, [st copy]);
+    [view focusComposer];
+    OTChatInput *replyEditor = (OTChatInput *)window.firstResponder;
+    NSButton *caseyChip = find(view, NSButton.class, @"@Casey Park");
+    assert(caseyChip && caseyChip.isAccessibilitySelected);
+    emittedName = emittedValue = nil;
+    assert([view textView:replyEditor doCommandBySelector:@selector(insertTab:)]);
+    assert([emittedName isEqual:@"ThreadComposerChange"] && [emittedValue isEqual:@"@Casey Park "]);
+
+    window.contentView = restoreView;
+    puts("PASS footer alignment, horizontal code scroll, occurrence find highlights, thread parent reactions, and thread composer parity");
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -1275,6 +1440,7 @@ int main(void) {
         checkRichFormattingAndLinks(window, view);
         checkPass6ConversationUX(window, view);
         checkPass7ConversationCraft(window, view);
+        checkPass8CraftAndParity(window, view);
         render(view,@{@"rooms":@[],@"composer":@"",@"thread_composer":@"",@"edit_field":@""});
         assert(!find(view,NSTableView.class,nil));
         puts("PASS conversation scrolling, reuse, menu actions, thread, resize and empty states");

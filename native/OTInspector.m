@@ -1,28 +1,5 @@
 #import "OTUI.h"
 
-@interface OTRoundedTextFieldCell : NSTextFieldCell
-@end
-@implementation OTRoundedTextFieldCell
-- (NSRect)paddedRect:(NSRect)bounds {
-    NSRect r = NSInsetRect(bounds,10,0);
-    CGFloat h = ceil([super cellSizeForBounds:NSMakeRect(0,0,MAX(1,NSWidth(r)),CGFLOAT_MAX)].height);
-    if (h < NSHeight(r)) {
-        r.origin.y = round((NSHeight(bounds)-h)/2);
-        r.size.height = h;
-    }
-    return r;
-}
-- (NSRect)drawingRectForBounds:(NSRect)bounds { return [self paddedRect:bounds]; }
-- (NSRect)titleRectForBounds:(NSRect)bounds { return [self paddedRect:bounds]; }
-- (NSRect)editingRectForBounds:(NSRect)bounds { return [self paddedRect:bounds]; }
-- (void)selectWithFrame:(NSRect)rect inView:(NSView *)controlView editor:(NSText *)textObj delegate:(id)delegate start:(NSInteger)selStart length:(NSInteger)selLength {
-    [super selectWithFrame:[self paddedRect:rect] inView:controlView editor:textObj delegate:delegate start:selStart length:selLength];
-}
-- (void)editWithFrame:(NSRect)rect inView:(NSView *)controlView editor:(NSText *)textObj delegate:(id)delegate event:(NSEvent *)event {
-    [super editWithFrame:[self paddedRect:rect] inView:controlView editor:textObj delegate:delegate event:event];
-}
-@end
-
 @interface OTInspectorDocument : NSView
 @end
 
@@ -524,18 +501,6 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
 - (void)drawRect:(NSRect)dirty {
     if (!_inSidebar) OTDrawPane(self,OTSidebarColor(),.94);
 }
-- (void)updateFieldColors {
-    [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
-        if (self->_field && ![self->_field isKindOfClass:NSSearchField.class]) {
-            self->_field.layer.backgroundColor = OTColor(0xFFFFFF,0x181D2B).CGColor;
-            self->_field.layer.borderColor = OTColor(0xD3DAE8,0x353E54).CGColor;
-        }
-    }];
-}
-- (void)viewDidChangeEffectiveAppearance {
-    [super viewDidChangeEffectiveAppearance];
-    [self updateFieldColors];
-}
 
 - (instancetype)initWithEmit:(OTEmit)emit {
     self = [super initWithFrame:NSMakeRect(0, 0, 340, 500)];
@@ -921,38 +886,23 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
         if (search) {
             OTCleanSearchField *sf = [[OTCleanSearchField alloc] initWithFrame:NSZeroRect];
             sf.cornerRadius = 8;
-            sf.surfaceFill = OTColor(0xFFFFFF, 0x181D2B);
+            sf.surfaceFill = OTColor(0xFFFFFF, 0x1A2030);
             _field = sf;
         } else {
-            NSTextField *tf = [NSTextField textFieldWithString:@""];
-            tf.cell = [[OTRoundedTextFieldCell alloc] initTextCell:@""];
-            tf.cell.editable = YES;
-            tf.cell.selectable = YES;
-            tf.cell.scrollable = YES;
-            tf.cell.font = [NSFont systemFontOfSize:13];
-            tf.bordered = NO;
-            tf.bezeled = NO;
-            tf.drawsBackground = NO;
-            tf.focusRingType = NSFocusRingTypeExterior;
-            tf.wantsLayer = YES;
-            tf.layer.cornerRadius = 8;
-            tf.layer.borderWidth = 0.5;
+            OTCleanTextField *tf = [[OTCleanTextField alloc] initWithFrame:NSZeroRect];
+            tf.cornerRadius = 8;
+            tf.surfaceFill = OTColor(0xFFFFFF, 0x1A2030);
             _field = tf;
         }
-        [self updateFieldColors];
         _field.delegate = self;
         _field.usesSingleLineMode = YES;
         _field.lineBreakMode = NSLineBreakByTruncatingTail;
         [([key isEqual:@"server_search"] ? _searchHeader : _body) addSubview:_field];
     }
-    _field.placeholderString = placeholder;
     if ([_field isKindOfClass:NSSearchField.class]) {
         OTStyleSearchPlaceholder((NSSearchField *)_field, placeholder);
     } else {
-        _field.placeholderAttributedString = [[NSAttributedString alloc]
-            initWithString:placeholder ?: @""
-                attributes:@{NSFontAttributeName:[NSFont systemFontOfSize:13],
-                             NSForegroundColorAttributeName:OTColor(0x6E778D,0x8F98AE)}];
+        OTStyleTextPlaceholder(_field, placeholder);
     }
     [_field setAccessibilityLabel:placeholder];
     CGFloat width = _bodyWidth;
@@ -1493,6 +1443,7 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
     if (!_forwardFilterField) {
         OTCleanSearchField *sf = [[OTCleanSearchField alloc] initWithFrame:NSZeroRect];
         sf.cornerRadius = 8;
+        sf.surfaceFill = OTColor(0xFFFFFF, 0x1A2030);
         OTStyleSearchPlaceholder(sf, @"Filter conversations");
         sf.accessibilityLabel = @"Filter conversations";
         sf.delegate = self;

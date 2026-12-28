@@ -556,5 +556,20 @@ static inline void OTStyleSearchPlaceholder(NSSearchField *sf, NSString *text) {
     sf.placeholderAttributedString = [[NSAttributedString alloc]
         initWithString:text ?: @""
             attributes:@{NSFontAttributeName: [NSFont systemFontOfSize:13],
-                         NSForegroundColorAttributeName: OTColor(0x6E778D, 0x8F98AE)}];
+                         NSForegroundColorAttributeName: OTColor(0x6E778D, 0x9CA7BE)}];
+}
+
+@interface OTCleanTextFieldCell : NSTextFieldCell
+@end
+@interface OTCleanTextField : NSTextField
+@property CGFloat cornerRadius;
+@property(nonatomic, strong) NSColor *surfaceFill;
+@end
+
+static inline void OTStyleTextPlaceholder(NSTextField *tf, NSString *text) {
+    tf.placeholderString = text;
+    tf.placeholderAttributedString = [[NSAttributedString alloc]
+        initWithString:text ?: @""
+            attributes:@{NSFontAttributeName: [NSFont systemFontOfSize:13],
+                         NSForegroundColorAttributeName: OTColor(0x6E778D, 0x9CA7BE)}];
 }
