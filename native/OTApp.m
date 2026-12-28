@@ -5,13 +5,81 @@ static const CGFloat OTMinimumSidebar = 270;
 static const CGFloat OTInspectorWidth = 340;
 static const CGFloat OTMinimumConversation = 360;
 
+@interface OTSegmentCell : NSSegmentedCell
+@end
+
+@implementation OTSegmentCell
+- (void)drawWithFrame:(NSRect)cellFrame inView:(NSView *)controlView {
+    BOOL dark = OTIsDarkAppearance(controlView.effectiveAppearance);
+    BOOL contrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
+    NSColor *track = OTColor(0xECEFF6,0x252B3B);
+    CGFloat radius = NSHeight(cellFrame)/2;
+    NSBezierPath *outer = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(cellFrame,0.5,0.5) xRadius:radius yRadius:radius];
+    [track setFill];
+    [outer fill];
+    [OTControlStroke() setStroke];
+    outer.lineWidth = contrast ? 1 : 0.5;
+    [outer stroke];
+    BOOL equal = [controlView isKindOfClass:NSSegmentedControl.class] && ((NSSegmentedControl *)controlView).segmentDistribution == NSSegmentDistributionFillEqually;
+    NSInteger count = self.segmentCount;
+    NSMutableArray<NSNumber *> *widths = [NSMutableArray arrayWithCapacity:count];
+    CGFloat total = 0;
+    for (NSInteger i = 0; i < count; i++) {
+        NSString *label = [self labelForSegment:i] ?: @"";
+        CGFloat w = equal ? 1 : ceil([label sizeWithAttributes:@{NSFontAttributeName:self.font}].width) + 12;
+        [widths addObject:@(w)];
+        total += w;
+    }
+    CGFloat x = NSMinX(cellFrame) + 2;
+    CGFloat usable = MAX(1,NSWidth(cellFrame) - 4);
+    for (NSInteger i = 0; i < count; i++) {
+        CGFloat w = (i == count - 1) ? (NSMaxX(cellFrame) - 2 - x) : round(usable * widths[i].doubleValue / MAX(1,total));
+        NSRect seg = NSMakeRect(x, NSMinY(cellFrame) + 2, MAX(1,w), MAX(1,NSHeight(cellFrame) - 4));
+        BOOL selected = i == self.selectedSegment;
+        if (selected) {
+            CGFloat sr = NSHeight(seg)/2;
+            NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:seg xRadius:sr yRadius:sr];
+            [NSGraphicsContext saveGraphicsState];
+            NSShadow *shadow = [NSShadow new];
+            shadow.shadowOffset = NSMakeSize(0,-1);
+            shadow.shadowBlurRadius = dark ? 3.0 : 2.5;
+            shadow.shadowColor = [NSColor.blackColor colorWithAlphaComponent:dark ? 0.26 : 0.11];
+            [shadow set];
+            [OTColor(0xFFFFFF,0x3D4761) setFill];
+            [pill fill];
+            [NSGraphicsContext restoreGraphicsState];
+            if (dark || contrast) {
+                [(contrast ? NSColor.labelColor : [OTRGB(0xDCE6FF) colorWithAlphaComponent:0.18]) setStroke];
+                pill.lineWidth = contrast ? 1 : 0.5;
+                [pill stroke];
+            }
+        }
+        NSString *title = [self labelForSegment:i] ?: @"";
+        NSColor *ink = selected ? NSColor.labelColor : OTSecondary();
+        NSDictionary *attrs = @{
+            NSFontAttributeName:[NSFont systemFontOfSize:12 weight:selected ? NSFontWeightSemibold : NSFontWeightMedium],
+            NSForegroundColorAttributeName:ink
+        };
+        NSSize sz = [title sizeWithAttributes:attrs];
+        [title drawAtPoint:NSMakePoint(round(NSMidX(seg) - sz.width/2), round(NSMidY(seg) - sz.height/2)) withAttributes:attrs];
+        x += w;
+    }
+}
+@end
+
 @implementation OTSegmentBar {
     NSView *_glass;
 }
 - (instancetype)initWithLabels:(NSArray<NSString *> *)labels target:(id)target action:(SEL)action {
-    if ((self = [super initWithFrame:NSMakeRect(0,0,260,32)])) {
-        _control = [NSSegmentedControl segmentedControlWithLabels:labels trackingMode:NSSegmentSwitchTrackingSelectOne
-                                                         target:target action:action];
+    if ((self = [super initWithFrame:NSMakeRect(0,0,260,OTFilterHeight)])) {
+        _control = [NSSegmentedControl new];
+        OTSegmentCell *cell = [OTSegmentCell new];
+        cell.trackingMode = NSSegmentSwitchTrackingSelectOne;
+        cell.segmentCount = labels.count;
+        for (NSInteger i = 0; i < (NSInteger)labels.count; i++) [cell setLabel:labels[i] forSegment:i];
+        _control.cell = cell;
+        _control.target = target;
+        _control.action = action;
         _control.segmentDistribution = NSSegmentDistributionFill;
         _control.controlSize = NSControlSizeRegular;
         _control.selectedSegmentBezelColor = OTSelection();
@@ -31,7 +99,6 @@ static const CGFloat OTMinimumConversation = 360;
         if (enabled && !_glass) {
             NSGlassEffectView *glass = [[NSGlassEffectView alloc] initWithFrame:self.bounds];
             glass.cornerRadius = NSHeight(self.bounds)/2;
-            glass.contentView = [[OTGlassBackground alloc] initWithFrame:self.bounds];
             [self addSubview:glass positioned:NSWindowBelow relativeTo:_control];
             _glass = glass;
         }
@@ -47,14 +114,38 @@ static const CGFloat OTMinimumConversation = 360;
         [_glass removeFromSuperview];
         _glass = nil;
     }
+    _control.needsDisplay = YES;
+}
+- (void)viewDidChangeEffectiveAppearance {
+    [super viewDidChangeEffectiveAppearance];
+    _control.needsDisplay = YES;
 }
 - (void)layout {
     [super layout];
-    _glass.frame = self.bounds;
+    _glass.frame = NSInsetRect(self.bounds,1,1);
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
-    if (@available(macOS 26.0, *)) ((NSGlassEffectView *)_glass).cornerRadius = NSHeight(self.bounds)/2;
+    if (@available(macOS 26.0, *)) ((NSGlassEffectView *)_glass).cornerRadius = NSHeight(_glass.frame)/2;
 #endif
-    _control.frame = NSInsetRect(self.bounds,2,1);
+    _control.frame = self.bounds;
+    NSInteger count = _control.segmentCount;
+    if (count > 0) {
+        BOOL equal = _control.segmentDistribution == NSSegmentDistributionFillEqually;
+        NSMutableArray<NSNumber *> *widths = [NSMutableArray arrayWithCapacity:count];
+        CGFloat total = 0;
+        for (NSInteger i = 0; i < count; i++) {
+            NSString *label = [_control labelForSegment:i] ?: @"";
+            CGFloat w = equal ? 1 : ceil([label sizeWithAttributes:@{NSFontAttributeName:_control.font}].width) + 12;
+            [widths addObject:@(w)];
+            total += w;
+        }
+        CGFloat usable = MAX(1, NSWidth(self.bounds) - 4);
+        CGFloat used = 0;
+        for (NSInteger i = 0; i < count; i++) {
+            CGFloat w = (i == count - 1) ? MAX(1, usable - used) : round(usable * widths[i].doubleValue / MAX(1, total));
+            [_control setWidth:w forSegment:i];
+            used += w;
+        }
+    }
 }
 @end
 
@@ -71,7 +162,7 @@ static const CGFloat OTMinimumConversation = 360;
 
 @implementation OTDetail
 - (void)drawRect:(NSRect)rect {
-    OTDrawPane(self,NSColor.textBackgroundColor,0.13);
+    OTDrawPane(self,OTCanvas(),0.95);
     if (!_statusHeight) return;
     [NSGraphicsContext saveGraphicsState];
     NSRectClip(NSMakeRect(0,NSHeight(self.bounds)-_statusHeight,NSWidth(self.bounds),_statusHeight));
@@ -110,6 +201,29 @@ static const CGFloat OTMinimumConversation = 360;
 @end
 
 static OTApp *client;
+
+static NSImage *OTResolveAppIcon(void) {
+    NSString *bundled = [NSBundle.mainBundle pathForResource:@"AppIcon" ofType:@"icns"];
+    if (bundled.length) {
+        NSImage *img = [[NSImage alloc] initWithContentsOfFile:bundled];
+        if (img && img.isValid) return img;
+    }
+    NSString *cwd = NSFileManager.defaultManager.currentDirectoryPath;
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+    if (cwd.length) [candidates addObject:[cwd stringByAppendingPathComponent:@"native/Resources/AppIcon.icns"]];
+    NSString *dir = [NSBundle.mainBundle.executablePath stringByDeletingLastPathComponent];
+    for (int i = 0; i < 4 && dir.length > 1; i++) {
+        [candidates addObject:[dir stringByAppendingPathComponent:@"native/Resources/AppIcon.icns"]];
+        dir = [dir stringByDeletingLastPathComponent];
+    }
+    for (NSString *path in candidates) {
+        if ([NSFileManager.defaultManager fileExistsAtPath:path]) {
+            NSImage *img = [[NSImage alloc] initWithContentsOfFile:path];
+            if (img && img.isValid) return img;
+        }
+    }
+    return NSApp.applicationIconImage;
+}
 
 static NSTextField *caption(NSString *text, CGFloat size, NSFontWeight weight) {
     NSTextField *field = [NSTextField labelWithString:text];
@@ -469,31 +583,65 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     _window.contentView = root;
     _split.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [root addSubview:_split];
-    NSImage *icon = NSApp.applicationIconImage;
+    NSImage *icon = OTResolveAppIcon();
     NSImageView *image = [NSImageView imageViewWithImage:icon];
     image.imageScaling = NSImageScaleProportionallyUpOrDown;
-    [image.widthAnchor constraintEqualToConstant:88].active = YES;
-    [image.heightAnchor constraintEqualToConstant:88].active = YES;
-    _authDetail = caption(@"",13,NSFontWeightRegular);
-    _authDetail.textColor = NSColor.secondaryLabelColor;
+    image.wantsLayer = YES;
+    image.layer.shadowColor = NSColor.blackColor.CGColor;
+    image.layer.shadowOpacity = 0.22;
+    image.layer.shadowRadius = 12;
+    image.layer.shadowOffset = NSMakeSize(0,-5);
+    [image.widthAnchor constraintEqualToConstant:96].active = YES;
+    [image.heightAnchor constraintEqualToConstant:96].active = YES;
+    NSTextField *welcomeTitle = caption(@"OpenTeams Blood",26,NSFontWeightBold);
+    _authDetail = caption(@"",13.5,NSFontWeightRegular);
+    _authDetail.textColor = OTSecondary();
     _signIn = [NSButton buttonWithTitle:@"Sign in with Microsoft" target:self action:@selector(login:)];
     _signIn.controlSize = NSControlSizeLarge;
-    [_signIn.widthAnchor constraintGreaterThanOrEqualToConstant:214].active = YES;
+    _signIn.bezelColor = OTSelection();
+    _signIn.contentTintColor = NSColor.whiteColor;
+    _signIn.wantsLayer = YES;
+    [_signIn.widthAnchor constraintGreaterThanOrEqualToConstant:232].active = YES;
+    [_signIn.heightAnchor constraintEqualToConstant:38].active = YES;
     _signIn.keyEquivalent = @"\r";
+    NSTextField *keychainHint = caption(@"Your credentials stay in macOS Keychain",11.5,NSFontWeightRegular);
+    keychainHint.textColor = NSColor.tertiaryLabelColor;
     [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(updateMaterials:)
         name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
     [self updateMaterials:nil];
-    _welcome = [NSStackView stackViewWithViews:@[image,caption(@"OpenTeams Blood",24,NSFontWeightSemibold),_authDetail,_signIn]];
+    _welcome = [NSStackView stackViewWithViews:@[image,welcomeTitle,_authDetail,_signIn,keychainHint]];
     _welcome.orientation = NSUserInterfaceLayoutOrientationVertical;
     _welcome.alignment = NSLayoutAttributeCenterX;
-    _welcome.spacing = 14;
+    _welcome.spacing = 12;
+    [_welcome setCustomSpacing:18 afterView:image];
+    [_welcome setCustomSpacing:22 afterView:_authDetail];
+    [_welcome setCustomSpacing:14 afterView:_signIn];
     _welcome.translatesAutoresizingMaskIntoConstraints = NO;
     [_detail addSubview:_welcome];
     [NSLayoutConstraint activateConstraints:@[[_welcome.centerXAnchor constraintEqualToAnchor:_detail.centerXAnchor],
-        [_welcome.centerYAnchor constraintEqualToAnchor:_detail.centerYAnchor],[_authDetail.widthAnchor constraintLessThanOrEqualToConstant:560]]];
+        [_welcome.centerYAnchor constraintEqualToAnchor:_detail.centerYAnchor],[_authDetail.widthAnchor constraintLessThanOrEqualToConstant:520]]];
 }
 - (void)updateMaterials:(NSNotification *)notification {
     [self useWindowGlass:OTUseGlass()];
+}
+- (void)styleSignInButton:(NSString *)title {
+    _signIn.title = title;
+    _signIn.attributedTitle = [[NSAttributedString alloc] initWithString:title attributes:@{
+        NSFontAttributeName:[NSFont systemFontOfSize:14 weight:NSFontWeightSemibold],
+        NSForegroundColorAttributeName:NSColor.whiteColor
+    }];
+    _signIn.bezelColor = OTSelection();
+    _signIn.contentTintColor = NSColor.whiteColor;
+    BOOL offline = NSApp.activationPolicy == NSApplicationActivationPolicyProhibited || !OTUseGlass();
+    _signIn.bordered = !offline;
+    _signIn.wantsLayer = YES;
+    _signIn.layer.cornerRadius = 19;
+    _signIn.layer.masksToBounds = YES;
+    [_window.effectiveAppearance performAsCurrentDrawingAppearance:^{
+        self->_signIn.layer.backgroundColor = offline ? OTSelection().CGColor : nil;
+        self->_signIn.layer.borderWidth = offline ? 0.5 : 0;
+        self->_signIn.layer.borderColor = offline ? [NSColor.whiteColor colorWithAlphaComponent:0.18].CGColor : nil;
+    }];
 }
 - (void)useWindowGlass:(BOOL)glass {
     [_backdrop removeFromSuperview];
@@ -517,6 +665,7 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
         }
     }
 #endif
+    [self styleSignInButton:_signIn.title.length ? _signIn.title : @"Sign in with Microsoft"];
     _window.opaque = !_backdrop;
     _sidebar.needsLayout = YES;
     _sidebar.page.needsLayout = YES;
@@ -694,10 +843,10 @@ static NSMenu *submenu(NSMenu *parent, NSString *name) {
     _welcome.hidden = !welcome;
     BOOL reconnect = [model[@"reconnect"] boolValue];
     _reconnect.hidden = !reconnect || welcome;
-    _signIn.title = reconnect ? @"Reconnect" : @"Sign in with Microsoft";
+    [self styleSignInButton:reconnect ? @"Reconnect" : @"Sign in with Microsoft"];
     _signIn.enabled = signedOut || reconnect;
     _signIn.hidden = !_signIn.enabled;
-    _authDetail.stringValue = [model[@"status_detail"] length] ? model[@"status_detail"] : @"Connect your Microsoft Teams account.";
+    _authDetail.stringValue = [model[@"status_detail"] length] ? model[@"status_detail"] : @"Connect your Microsoft Teams account";
     _authDetail.toolTip = _authDetail.stringValue;
     _banner.stringValue = model[@"status_banner"];
     _banner.toolTip = _banner.stringValue;

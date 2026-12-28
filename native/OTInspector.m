@@ -1,5 +1,28 @@
 #import "OTUI.h"
 
+@interface OTRoundedTextFieldCell : NSTextFieldCell
+@end
+@implementation OTRoundedTextFieldCell
+- (NSRect)paddedRect:(NSRect)bounds {
+    NSRect r = NSInsetRect(bounds,10,0);
+    CGFloat h = ceil([super cellSizeForBounds:NSMakeRect(0,0,MAX(1,NSWidth(r)),CGFLOAT_MAX)].height);
+    if (h < NSHeight(r)) {
+        r.origin.y = round((NSHeight(bounds)-h)/2);
+        r.size.height = h;
+    }
+    return r;
+}
+- (NSRect)drawingRectForBounds:(NSRect)bounds { return [self paddedRect:bounds]; }
+- (NSRect)titleRectForBounds:(NSRect)bounds { return [self paddedRect:bounds]; }
+- (NSRect)editingRectForBounds:(NSRect)bounds { return [self paddedRect:bounds]; }
+- (void)selectWithFrame:(NSRect)rect inView:(NSView *)controlView editor:(NSText *)textObj delegate:(id)delegate start:(NSInteger)selStart length:(NSInteger)selLength {
+    [super selectWithFrame:[self paddedRect:rect] inView:controlView editor:textObj delegate:delegate start:selStart length:selLength];
+}
+- (void)editWithFrame:(NSRect)rect inView:(NSView *)controlView editor:(NSText *)textObj delegate:(id)delegate event:(NSEvent *)event {
+    [super editWithFrame:[self paddedRect:rect] inView:controlView editor:textObj delegate:delegate event:event];
+}
+@end
+
 @interface OTInspectorDocument : NSView
 @end
 
@@ -29,10 +52,71 @@
 @property(copy) NSString *extra;
 @property(copy) NSString *confirmation;
 @property unsigned long long number;
+@property BOOL hovered;
+@property BOOL hoverPill;
+@property BOOL hoverCircle;
+@property BOOL primaryAction;
 @end
 
 @implementation OTInspectorButton
 + (Class)cellClass { return OTInspectorCell.class; }
+- (instancetype)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        NSTrackingAreaOptions options = NSTrackingMouseEnteredAndExited | NSTrackingInVisibleRect | NSTrackingActiveInKeyWindow;
+        [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:options owner:self userInfo:nil]];
+    }
+    return self;
+}
+- (void)mouseEntered:(NSEvent *)event { _hovered = YES; self.needsDisplay = YES; }
+- (void)mouseExited:(NSEvent *)event { _hovered = NO; self.needsDisplay = YES; }
+- (void)drawRect:(NSRect)dirty {
+    if (self.bordered && !self.image) {
+        NSRect rect = NSInsetRect(self.bounds,0.5,0.5);
+        NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:rect xRadius:8 yRadius:8];
+        BOOL active = self.enabled;
+        if (_primaryAction && active) {
+            NSColor *fill = OTSelection();
+            if (self.highlighted) fill = [fill blendedColorWithFraction:0.18 ofColor:NSColor.blackColor];
+            else if (_hovered) fill = [fill blendedColorWithFraction:0.10 ofColor:NSColor.whiteColor];
+            [fill setFill];
+            [pill fill];
+        } else {
+            NSColor *fill = _hovered && active ? OTColor(0xE1E6F0,0x353E54)
+                : self.highlighted && active ? [OTAccent() colorWithAlphaComponent:0.16]
+                : OTColor(0xECEFF6,0x2C3447);
+            [fill setFill];
+            [pill fill];
+            [OTControlStroke() setStroke];
+            pill.lineWidth = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast ? 1 : 0.5;
+            [pill stroke];
+        }
+        NSColor *ink = !active ? OTSecondary()
+            : _primaryAction ? NSColor.whiteColor
+            : self.hasDestructiveAction ? NSColor.systemRedColor
+            : NSColor.labelColor;
+        NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
+        style.alignment = NSTextAlignmentCenter;
+        style.lineBreakMode = NSLineBreakByTruncatingTail;
+        NSDictionary *attrs = @{
+            NSFontAttributeName:[NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium],
+            NSForegroundColorAttributeName:ink,
+            NSParagraphStyleAttributeName:style
+        };
+        NSSize tsz = [self.title sizeWithAttributes:attrs];
+        [self.title drawInRect:NSMakeRect(6,round((NSHeight(self.bounds)-tsz.height)/2),MAX(1,NSWidth(self.bounds)-12),ceil(tsz.height)+1) withAttributes:attrs];
+        return;
+    }
+    if (_hovered && !self.bordered) {
+        if (_hoverCircle) {
+            [OTHoverFill() setFill];
+            [[NSBezierPath bezierPathWithOvalInRect:self.bounds] fill];
+        } else if (_hoverPill) {
+            [OTHoverFill() setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:8 yRadius:8] fill];
+        }
+    }
+    [super drawRect:dirty];
+}
 @end
 
 @interface OTMessageResult : OTInspectorButton
@@ -43,6 +127,11 @@
 
 @implementation OTMessageResult
 - (void)drawRect:(NSRect)dirty {
+    if (self.hovered) {
+        [OTHoverFill() setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,-4,2) xRadius:10 yRadius:10] fill];
+    }
+    self.contentTintColor = self.hovered ? OTAccent() : OTSecondary();
     [self.cell drawWithFrame:NSMakeRect(_textInset,0,NSWidth(self.bounds)-_textInset,NSHeight(self.bounds)) inView:self];
 }
 - (BOOL)acceptsFirstResponder { return YES; }
@@ -141,6 +230,47 @@ static BOOL OTFileLink(NSString *link) {
 
 static const CGFloat OTInset = 16;
 
+@interface OTInspectorHeaderLine : NSView
+@end
+@implementation OTInspectorHeaderLine
+- (void)drawRect:(NSRect)dirty {
+    [OTControlStroke() setFill];
+    NSRectFillUsingOperation(self.bounds,NSCompositingOperationSourceOver);
+}
+@end
+
+@interface OTInspectorCloseButton : NSButton
+@property BOOL hovered;
+@property BOOL compactCircle;
+@end
+@implementation OTInspectorCloseButton
+- (instancetype)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        NSTrackingAreaOptions options = NSTrackingMouseEnteredAndExited | NSTrackingInVisibleRect | NSTrackingActiveInKeyWindow;
+        [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:options owner:self userInfo:nil]];
+    }
+    return self;
+}
+- (void)mouseEntered:(NSEvent *)event {
+    _hovered = YES;
+    if (!_compactCircle) self.contentTintColor = NSColor.labelColor;
+    self.needsDisplay = YES;
+}
+- (void)mouseExited:(NSEvent *)event {
+    _hovered = NO;
+    if (!_compactCircle) self.contentTintColor = OTSecondary();
+    self.needsDisplay = YES;
+}
+- (void)drawRect:(NSRect)dirty {
+    if (!_compactCircle && (_hovered || self.highlighted)) {
+        NSColor *fill = self.highlighted ? [OTAccent() colorWithAlphaComponent:0.14] : OTHoverFill();
+        [fill setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:self.bounds] fill];
+    }
+    [super drawRect:dirty];
+}
+@end
+
 @interface OTInspector () <NSSearchFieldDelegate, NSTableViewDelegate, NSTableViewDataSource>
 @end
 
@@ -160,9 +290,9 @@ static const CGFloat OTInset = 16;
     NSDictionary *_state;
     CGFloat _y, _bodyWidth;
     OTInspectorDocument *_searchHeader;
-    NSBox *_line;
+    OTInspectorHeaderLine *_line;
     NSBox *_edge;
-    NSButton *_close;
+    OTInspectorCloseButton *_close;
     NSMutableDictionary *_positions;
     NSArray *_matches;
     NSImage *_previewImage;
@@ -172,6 +302,22 @@ static const CGFloat OTInset = 16;
 - (BOOL)isFlipped { return YES; }
 - (void)drawRect:(NSRect)dirty {
     if (!_inSidebar) OTDrawPane(self,OTSidebarColor(),.94);
+}
+- (void)updateFieldColors {
+    [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
+        if (!self->_field) return;
+        if ([self->_field isKindOfClass:NSSearchField.class]) {
+            self->_field.layer.backgroundColor = OTColor(0xFFFFFF,0x262C3D).CGColor;
+            self->_field.layer.borderColor = OTControlStroke().CGColor;
+        } else {
+            self->_field.layer.backgroundColor = OTColor(0xF3F5FA,0x262C3D).CGColor;
+            self->_field.layer.borderColor = OTControlStroke().CGColor;
+        }
+    }];
+}
+- (void)viewDidChangeEffectiveAppearance {
+    [super viewDidChangeEffectiveAppearance];
+    [self updateFieldColors];
 }
 
 - (instancetype)initWithEmit:(OTEmit)emit {
@@ -188,17 +334,18 @@ static const CGFloat OTInset = 16;
     _heading.alignment = NSTextAlignmentCenter;
     [self addSubview:_heading];
 
-    NSButton *close = _close = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"chevron.left"
-                                                     accessibilityDescription:@"Close inspector"]
-                                        target:self action:@selector(closePanel:)];
+    OTInspectorCloseButton *close = _close = [[OTInspectorCloseButton alloc] initWithFrame:NSZeroRect];
+    close.target = self;
+    close.action = @selector(closePanel:);
     close.bordered = NO;
-    close.contentTintColor = OTAccent();
+    close.imagePosition = NSImageOnly;
+    close.contentTintColor = OTSecondary();
     close.accessibilityLabel = @"Close inspector";
-    close.toolTip = @"Back (Esc)";
+    close.toolTip = @"Close (Esc)";
     [self addSubview:close];
+    [self updateCloseGlyph];
 
-    NSBox *line = _line = [[NSBox alloc] initWithFrame:NSZeroRect];
-    line.boxType = NSBoxSeparator;
+    OTInspectorHeaderLine *line = _line = [[OTInspectorHeaderLine alloc] initWithFrame:NSZeroRect];
     line.autoresizingMask = NSViewWidthSizable;
     [self addSubview:line];
 
@@ -215,27 +362,45 @@ static const CGFloat OTInset = 16;
     return self;
 }
 
+- (void)updateCloseGlyph {
+    if (_compact && !_inSidebar) {
+        _close.compactCircle = YES;
+        OTStyleBackButton(_close,YES);
+        return;
+    }
+    _close.compactCircle = NO;
+    _close.bordered = NO;
+    _close.layer.backgroundColor = nil;
+    _close.layer.borderWidth = 0;
+    _close.layer.borderColor = nil;
+    _close.layer.cornerRadius = 0;
+    NSString *sym = _showsChild ? @"chevron.left" : @"xmark";
+    _close.image = [[NSImage imageWithSystemSymbolName:sym accessibilityDescription:nil]
+        imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:13 weight:NSFontWeightMedium]];
+    _close.contentTintColor = _close.hovered ? NSColor.labelColor : OTSecondary();
+}
 - (NSView *)transitionView { return _compact ? _scroll : self; }
 - (void)setCompact:(BOOL)compact {
     if (_compact == compact) return;
     [self.transitionView.layer removeAnimationForKey:@"ot.navigation"];
     _compact = compact;
     _edge.hidden = compact || _inSidebar;
-    if (!_inSidebar) OTStyleBackButton(_close,compact);
+    [self updateCloseGlyph];
     self.needsLayout = YES;
 }
 - (void)setInSidebar:(BOOL)inSidebar {
     _inSidebar = inSidebar;
     _edge.hidden = inSidebar || _compact;
-    _close.image = [NSImage imageWithSystemSymbolName:inSidebar ? @"xmark" : @"chevron.left" accessibilityDescription:nil];
     _close.accessibilityLabel = inSidebar ? @"Close sidebar page" : @"Close inspector";
+    [self updateCloseGlyph];
     self.needsLayout = YES;
 }
 - (void)setShowsChild:(BOOL)showsChild {
     if (_showsChild == showsChild) return;
     _showsChild = showsChild;
-    _close.image = [NSImage imageWithSystemSymbolName:showsChild ? @"chevron.left" : @"xmark" accessibilityDescription:nil];
-    _close.accessibilityLabel = showsChild ? @"Back" : @"Close sidebar page";
+    _close.accessibilityLabel = showsChild ? @"Back" : (_inSidebar ? @"Close sidebar page" : @"Close inspector");
+    [self updateCloseGlyph];
+    self.needsLayout = YES;
 }
 - (CGFloat)bodyInset {
     return _inSidebar ? OTInset - (OTSidebarInset+1) : OTInset;
@@ -244,20 +409,31 @@ static const CGFloat OTInset = 16;
     [super layout];
     CGFloat width = NSWidth(self.bounds);
     CGFloat top = OTTitlebarHeight;
-    if (_compact && !_inSidebar) OTStyleCircle(_close,OTUseGlass());
-    _close.frame = _inSidebar ? NSMakeRect(width-44,(top-32)/2,32,32)
-        : _compact ? OTBackButtonFrame(self) : NSMakeRect(14,(top-32)/2,32,32);
-    CGFloat leading = _inSidebar ? MAX(14,OTWindowControlsInset(self)) : NSMaxX(_close.frame)+8;
-    CGFloat trailing = _inSidebar ? 50 : 14;
+    _close.frame = (_compact && !_inSidebar) ? OTBackButtonFrame(self)
+        : _showsChild ? NSMakeRect(14,(top-28)/2,28,28)
+        : NSMakeRect(width-42,(top-28)/2,28,28);
+    if (_compact && !_inSidebar) {
+        _close.compactCircle = YES;
+        OTStyleCircle(_close,OTUseGlass());
+    } else {
+        _close.compactCircle = NO;
+        _close.bordered = NO;
+        _close.layer.backgroundColor = nil;
+        _close.layer.borderWidth = 0;
+        _close.layer.borderColor = nil;
+        _close.layer.cornerRadius = 0;
+    }
+    CGFloat leading = _showsChild ? NSMaxX(_close.frame)+8 : (_compact && !_inSidebar ? NSMaxX(_close.frame)+8 : MAX(14,OTWindowControlsInset(self)));
+    CGFloat trailing = _showsChild ? 14 : 50;
     CGFloat titleWidth = MIN(MAX(1,width-leading-trailing),ceil(_heading.intrinsicContentSize.width)+6);
     _heading.frame = NSMakeRect(MAX(leading,floor((width-titleWidth)/2)),(top-22)/2+2,titleWidth,22);
-    _line.frame = NSMakeRect(OTInset,top-1,MAX(1,width-2*OTInset),1);
     BOOL search = [_state[@"panel"] isEqual:@"search"];
-    _line.hidden = search;
     _searchHeader.hidden = !search;
     CGFloat edge = _inSidebar ? OTSidebarInset+1 : 0;
-    _searchHeader.frame = NSMakeRect(edge,top,MAX(1,width-2*edge),OTFilterHeight+42);
+    _searchHeader.frame = NSMakeRect(edge,top,MAX(1,width-2*edge),OTFilterHeight+44);
     if (search) top += NSHeight(_searchHeader.frame);
+    _line.hidden = NO;
+    _line.frame = NSMakeRect(edge,top-0.5,MAX(1,width-2*edge),0.5);
     CGFloat inset = _inSidebar ? 0 : 8;
     _scroll.frame = NSMakeRect(inset+edge,top,MAX(1,width-inset-2*edge),MAX(1,NSHeight(self.bounds)-top-2*inset));
     if (_inSidebar) OTScrollEdges(_scroll,0,_compact ? 8 : 0,0);
@@ -306,6 +482,7 @@ static const CGFloat OTInset = 16;
 
 - (OTInspectorButton *)button:(NSString *)title event:(NSString *)event value:(NSString *)value {
     OTInspectorButton *b = [[OTInspectorButton alloc] initWithFrame:NSZeroRect];
+    b.hoverPill = YES;
     b.title = title;
     b.cell.lineBreakMode = NSLineBreakByTruncatingTail;
     b.toolTip = title;
@@ -347,17 +524,34 @@ static const CGFloat OTInset = 16;
     _y += 39;
 }
 
-- (void)actionRow:(OTInspectorButton *)button symbol:(NSString *)symbol {
+- (void)actionRow:(OTInspectorButton *)button symbol:(NSString *)symbol disclosure:(BOOL)disclosure {
     button.frame = NSMakeRect(self.bodyInset,_y,_bodyWidth,34);
     button.bordered = NO;
     button.alignment = NSTextAlignmentLeft;
     button.imagePosition = NSImageLeading;
     NSImage *icon = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
-    button.image = [icon imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:15 weight:NSFontWeightMedium]];
+    button.image = [icon imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:14.5 weight:NSFontWeightMedium]];
     button.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
-    if (!button.hasDestructiveAction) button.contentTintColor = OTAccent();
+    NSColor *labelInk = button.hasDestructiveAction ? NSColor.systemRedColor : NSColor.labelColor;
+    button.contentTintColor = button.hasDestructiveAction ? NSColor.systemRedColor : OTAccent();
+    NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
+    style.lineBreakMode = NSLineBreakByTruncatingTail;
+    button.attributedTitle = [[NSAttributedString alloc] initWithString:button.title attributes:@{
+        NSFontAttributeName:button.font, NSForegroundColorAttributeName:labelInk, NSParagraphStyleAttributeName:style
+    }];
     [_body addSubview:button];
+    if (disclosure) {
+        NSImageView *chev = [[NSImageView alloc] initWithFrame:NSMakeRect(self.bodyInset+_bodyWidth-16,_y+10,12,14)];
+        chev.image = [[NSImage imageWithSystemSymbolName:@"chevron.right" accessibilityDescription:nil]
+            imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:10.5 weight:NSFontWeightSemibold]];
+        chev.contentTintColor = OTChevronTint();
+        [_body addSubview:chev];
+    }
     _y += 35;
+}
+
+- (void)actionRow:(OTInspectorButton *)button symbol:(NSString *)symbol {
+    [self actionRow:button symbol:symbol disclosure:NO];
 }
 
 - (void)placeActions:(NSArray<OTInspectorButton *> *)actions at:(CGFloat)y context:(NSString *)name {
@@ -366,8 +560,12 @@ static const CGFloat OTInset = 16;
         right -= 32;
         button.frame = NSMakeRect(right,y,32,32);
         button.bordered = NO;
-        button.contentTintColor = OTAccent();
+        button.hoverCircle = YES;
+        button.contentTintColor = OTSecondary();
         button.imagePosition = NSImageOnly;
+        if (button.image) {
+            button.image = [button.image imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:14.5 weight:NSFontWeightMedium]];
+        }
         button.accessibilityValue = name;
         button.toolTip = OTJoined(@[button.title,name ?: @""]);
         [_body addSubview:button];
@@ -447,8 +645,32 @@ static const CGFloat OTInset = 16;
     _fieldKey = key;
     if (!_field) {
         BOOL search = [key isEqual:@"server_search"] || [key isEqual:@"gif_query_field"];
-        _field = search ? [NSSearchField new] : [NSTextField textFieldWithString:@""];
-        if (!search) _field.bezelStyle = NSTextFieldRoundedBezel;
+        if (search) {
+            NSSearchField *sf = [NSSearchField new];
+            sf.focusRingType = NSFocusRingTypeNone;
+            sf.wantsLayer = YES;
+            sf.layer.cornerRadius = 15;
+            sf.layer.masksToBounds = YES;
+            sf.layer.borderWidth = 0.5;
+            sf.drawsBackground = NO;
+            _field = sf;
+        } else {
+            NSTextField *tf = [NSTextField textFieldWithString:@""];
+            tf.cell = [[OTRoundedTextFieldCell alloc] initTextCell:@""];
+            tf.cell.editable = YES;
+            tf.cell.selectable = YES;
+            tf.cell.scrollable = YES;
+            tf.cell.font = [NSFont systemFontOfSize:13];
+            tf.bordered = NO;
+            tf.bezeled = NO;
+            tf.drawsBackground = NO;
+            tf.focusRingType = NSFocusRingTypeExterior;
+            tf.wantsLayer = YES;
+            tf.layer.cornerRadius = 8;
+            tf.layer.borderWidth = 0.5;
+            _field = tf;
+        }
+        [self updateFieldColors];
         _field.delegate = self;
         _field.usesSingleLineMode = YES;
         _field.lineBreakMode = NSLineBreakByTruncatingTail;
@@ -457,18 +679,21 @@ static const CGFloat OTInset = 16;
     _field.placeholderString = placeholder;
     [_field setAccessibilityLabel:placeholder];
     CGFloat width = _bodyWidth;
+    CGFloat fieldHeight = ([key isEqual:@"server_search"] || [key isEqual:@"gif_query_field"]) ? 30 : 30;
     if (title.length && !_fieldButton) {
         _fieldButton = [self button:title event:submit];
+        _fieldButton.primaryAction = [key isEqual:@"server_search"] || [key isEqual:@"gif_query_field"];
         [_field.superview addSubview:_fieldButton];
     }
     _fieldButton.hidden = !title.length;
     if (title.length) {
-        CGFloat w = ceil(_fieldButton.intrinsicContentSize.width) + 4;
-        width -= w + 6;
-        _fieldButton.frame = NSMakeRect(self.bodyInset + width + 6, _y - 2, w, 32);
+        _fieldButton.controlSize = NSControlSizeRegular;
+        CGFloat w = MAX(58, ceil(_fieldButton.intrinsicContentSize.width) + 12);
+        width -= w + 8;
+        _fieldButton.frame = NSMakeRect(self.bodyInset + width + 8, _y, w, fieldHeight);
     }
-    _field.frame = NSMakeRect(self.bodyInset, _y, width, 28);
-    _y += 40;
+    _field.frame = NSMakeRect(self.bodyInset, _y, width, fieldHeight);
+    _y += 42;
 }
 
 - (void)controlTextDidChange:(NSNotification *)note {
@@ -522,7 +747,9 @@ static const CGFloat OTInset = 16;
     NSString *query = saved ? @"" : [_state[@"server_search"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     OTMessageResult *previous = nil;
     for (NSDictionary *item in items) {
-        NSString *heading = OTJoined(@[item[@"title"] ?: @"", item[@"sender"] ?: @""]);
+        NSString *roomName = item[@"title"] ?: @"";
+        NSString *senderName = item[@"sender"] ?: @"";
+        NSString *heading = OTJoined(@[roomName, senderName]);
         NSString *preview = [item[@"preview"] stringByReplacingOccurrencesOfString:@"\n" withString:@" "] ?: @"";
         NSString *identifier = item[saved ? @"message_id" : @"id"];
         NSString *action = identifier.length ? @"Go to message" : @"Open conversation";
@@ -531,7 +758,7 @@ static const CGFloat OTInset = 16;
         jump.textInset = offset;
         if (offset) {
             OTAvatar *avatar = [[OTAvatar alloc] initWithFrame:NSMakeRect(0,14,36,36)];
-            [avatar configure:[item[@"sender"] length] ? item[@"sender"] : item[@"title"] initials:nil channel:NO];
+            [avatar configure:senderName.length ? senderName : roomName initials:nil channel:NO];
             [jump addSubview:avatar];
         }
         jump.previousResult = previous ?: (saved ? nil : _field);
@@ -545,16 +772,27 @@ static const CGFloat OTInset = 16;
         jump.bordered = NO;
         jump.alignment = NSTextAlignmentLeft;
         jump.imagePosition = NSImageTrailing;
-        jump.image = [NSImage imageWithSystemSymbolName:identifier.length ? @"arrow.turn.down.right" : @"chevron.right" accessibilityDescription:nil];
-        jump.contentTintColor = OTAccent();
+        jump.image = [[NSImage imageWithSystemSymbolName:@"chevron.right" accessibilityDescription:nil]
+            imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:11.5 weight:NSFontWeightSemibold]];
+        jump.contentTintColor = OTChevronTint();
         jump.accessibilityLabel = action;
         jump.accessibilityValue = OTJoined(@[heading,preview]);
         jump.toolTip = OTJoined(@[action,heading,preview]);
         NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
         style.lineBreakMode = NSLineBreakByTruncatingTail;
         style.paragraphSpacing = 4;
-        NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:heading.length ? heading : action
-            attributes:@{NSFontAttributeName:[NSFont systemFontOfSize:13 weight:NSFontWeightSemibold],NSForegroundColorAttributeName:NSColor.labelColor}];
+        NSMutableAttributedString *text = [NSMutableAttributedString new];
+        if (roomName.length) {
+            [text appendAttributedString:[[NSAttributedString alloc] initWithString:roomName
+                attributes:@{NSFontAttributeName:[NSFont systemFontOfSize:13 weight:NSFontWeightSemibold],NSForegroundColorAttributeName:NSColor.labelColor}]];
+            if (senderName.length) {
+                [text appendAttributedString:[[NSAttributedString alloc] initWithString:[@" · " stringByAppendingString:senderName]
+                    attributes:@{NSFontAttributeName:[NSFont systemFontOfSize:12.5 weight:NSFontWeightRegular],NSForegroundColorAttributeName:OTSecondary()}]];
+            }
+        } else {
+            [text appendAttributedString:[[NSAttributedString alloc] initWithString:heading.length ? heading : action
+                attributes:@{NSFontAttributeName:[NSFont systemFontOfSize:13 weight:NSFontWeightSemibold],NSForegroundColorAttributeName:NSColor.labelColor}]];
+        }
         [text appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n"]];
         [text appendAttributedString:OTResultPreview(preview,query,_bodyWidth-offset)];
         [text addAttribute:NSParagraphStyleAttributeName value:style range:NSMakeRange(0,text.length)];
@@ -602,7 +840,7 @@ static const CGFloat OTInset = 16;
     [self field:mode == 2 ? @"Search chats" : directory ? @"Search people" : @"Search messages"
             key:@"server_search" event:@"ServerSearchChange"
          submit:mode == 2 ? @"SelectRoom" : @"RunServerSearch" title:mode == 2 ? nil : @"Search"];
-    _tabs.frame = NSMakeRect(self.bodyInset,34,_bodyWidth,OTFilterHeight);
+    _tabs.frame = NSMakeRect(self.bodyInset,36,_bodyWidth,OTFilterHeight);
     _y = 0;
     BOOL showHint = mode != 2 && ![_state[@"search_complete"] boolValue];
     _searchHint.hidden = !showHint;
@@ -686,7 +924,16 @@ static const CGFloat OTInset = 16;
 }
 
 - (void)status {
+    CGFloat badgeStartY = _y;
     [self identity:_state[@"account_label"] details:@[_state[@"status_detail"] ?: @""] channel:NO actions:nil];
+    NSString *avail = _state[@"own_availability"];
+    if (avail.length && ![@[@"Offline",@""] containsObject:avail]) {
+        OTPresenceBadge *badge = [[OTPresenceBadge alloc] initWithFrame:NSMakeRect(self.bodyInset+32,badgeStartY+32,15,15)];
+        badge.availability = avail;
+        badge.ringColor = OTSidebarColor();
+        badge.accessibilityLabel = avail;
+        [_body addSubview:badge];
+    }
     OTInspectorButton *sync = [self button:[_state[@"reconnect"] boolValue] ? @"Reconnect" : @"Sync" event:@"RefreshSession"];
     sync.enabled = ![_state[@"recovering"] boolValue] || [_state[@"reconnect"] boolValue];
     if ([_state[@"signed_out"] boolValue]) {
@@ -701,8 +948,8 @@ static const CGFloat OTInset = 16;
     [self options:@"Work location" titles:@[@"No location", @"Office", @"Remote", @"Time off"]
            values:@[@"", @"Office", @"Remote", @"TimeOff"] active:_state[@"work_location"] event:@"SetWorkLocation"];
     [self separator];
-    [self actionRow:[self button:@"Meetings" event:@"ToggleMeetingsPanel"] symbol:@"calendar"];
-    [self actionRow:[self button:@"Saved Messages" event:@"ToggleSavedPanel"] symbol:@"bookmark"];
+    [self actionRow:[self button:@"Meetings" event:@"ToggleMeetingsPanel"] symbol:@"calendar" disclosure:YES];
+    [self actionRow:[self button:@"Saved Messages" event:@"ToggleSavedPanel"] symbol:@"bookmark" disclosure:YES];
     BOOL dark = [_state[@"dark_mode"] boolValue];
     [self actionRow:[self button:dark ? @"Use light theme" : @"Use dark theme" event:@"ToggleTheme"] symbol:dark ? @"sun.max" : @"moon"];
     if (![_state[@"signed_out"] boolValue]) {
@@ -712,7 +959,7 @@ static const CGFloat OTInset = 16;
 }
 
 - (void)people {
-    [self actionRow:[self button:@"Find people" event:@"OpenNewChat"] symbol:@"person.crop.circle.badge.magnifyingglass"];
+    [self actionRow:[self button:@"Find people" event:@"OpenNewChat"] symbol:@"magnifyingglass" disclosure:YES];
     _y += 6;
     [self field:@"Guest email" key:@"invite_email_field" event:@"InviteEmailChange" submit:@"InviteGuest" title:@"Invite"];
     NSDictionary *invite = _state[@"last_invitation"];
@@ -951,7 +1198,8 @@ static const CGFloat OTInset = 16;
     open.cell.lineBreakMode = NSLineBreakByTruncatingMiddle;
     OTInspectorButton *jump = [self button:@"Go to message" event:@"RevealMessage"];
     jump.number = mid.unsignedLongLongValue;
-    jump.image = [NSImage imageWithSystemSymbolName:@"arrow.turn.down.right" accessibilityDescription:nil];
+    jump.image = [[NSImage imageWithSystemSymbolName:@"chevron.right" accessibilityDescription:nil]
+        imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:11.5 weight:NSFontWeightSemibold]];
     NSMutableArray *actions = [NSMutableArray array];
     if (!file) {
         OTInspectorButton *copy = [self button:@"Copy link" event:@"CopyText" value:url];
@@ -968,10 +1216,10 @@ static const CGFloat OTInset = 16;
     BOOL channel = [_state[@"room_channel"] boolValue];
     [self identity:_state[@"room_title"] details:@[_state[@"room_topic"] ?: @""] channel:channel actions:nil];
     [self actionRow:[self button:@"Find in chat" event:@"Find"] symbol:@"magnifyingglass"];
-    [self actionRow:[self button:@"Manage" event:@"ToggleManagePanel"] symbol:@"slider.horizontal.3"];
+    [self actionRow:[self button:@"Manage" event:@"ToggleManagePanel"] symbol:@"slider.horizontal.3" disclosure:YES];
     if (!channel) {
-        [self actionRow:[self button:@"Chat tabs" event:@"ToggleTabsPanel"] symbol:@"rectangle.split.3x1"];
-        [self actionRow:[self button:@"Scheduled" event:@"ToggleSchedulePanel"] symbol:@"clock"];
+        [self actionRow:[self button:@"Chat tabs" event:@"ToggleTabsPanel"] symbol:@"rectangle.split.3x1" disclosure:YES];
+        [self actionRow:[self button:@"Scheduled" event:@"ToggleSchedulePanel"] symbol:@"clock" disclosure:YES];
     }
     NSArray *members = _state[@"room_members"];
     if (members.count) {
@@ -1012,7 +1260,7 @@ static const CGFloat OTInset = 16;
                 found = YES;
             }
         }
-        if (!found) [self detail:@"None in loaded messages."];
+        if (!found) [self detail:[section isEqual:@"Files"] ? @"No files shared yet" : @"No links shared yet"];
     }
 }
 

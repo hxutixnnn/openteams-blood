@@ -1,22 +1,141 @@
 #import "OTUI.h"
 
+@implementation OTPresenceBadge
+- (BOOL)isOpaque { return NO; }
+- (void)drawRect:(NSRect)dirty {
+    if (!_availability.length) return;
+    NSColor *ring = _ringColor ?: (_selectedRow ? OTSelection() : OTSidebarColor());
+    [ring setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:self.bounds] fill];
+    NSRect dot = NSInsetRect(self.bounds,2,2);
+    if ([_availability isEqual:@"Available"] || [_availability isEqual:@"AvailableIdle"]) {
+        [OTColor(0x1E9E56,0x2DC76D) setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:dot] fill];
+        NSBezierPath *check = [NSBezierPath bezierPath];
+        [check moveToPoint:NSMakePoint(NSMinX(dot)+2.5,NSMidY(dot)-0.2)];
+        [check lineToPoint:NSMakePoint(NSMinX(dot)+4.4,NSMidY(dot)-2.0)];
+        [check lineToPoint:NSMakePoint(NSMaxX(dot)-2.3,NSMidY(dot)+2.1)];
+        check.lineWidth = 1.5;
+        check.lineCapStyle = NSLineCapStyleRound;
+        check.lineJoinStyle = NSLineJoinStyleRound;
+        [NSColor.whiteColor setStroke];
+        [check stroke];
+    } else if ([_availability isEqual:@"Busy"] || [_availability isEqual:@"BusyIdle"] || [_availability isEqual:@"DoNotDisturb"]) {
+        [OTColor(0xD93845,0xF0525E) setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:dot] fill];
+        if ([_availability isEqual:@"DoNotDisturb"]) {
+            [NSColor.whiteColor setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(NSMinX(dot)+2.2,NSMidY(dot)-0.85,NSWidth(dot)-4.4,1.7) xRadius:0.85 yRadius:0.85] fill];
+        }
+    } else if ([_availability isEqual:@"Away"] || [_availability isEqual:@"BeRightBack"]) {
+        [OTColor(0xE08B1A,0xF2A93B) setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:dot] fill];
+        NSBezierPath *hands = [NSBezierPath bezierPath];
+        [hands moveToPoint:NSMakePoint(NSMidX(dot),NSMidY(dot)+2.6)];
+        [hands lineToPoint:NSMakePoint(NSMidX(dot),NSMidY(dot))];
+        [hands lineToPoint:NSMakePoint(NSMidX(dot)+2.1,NSMidY(dot)-1.2)];
+        hands.lineWidth = 1.35;
+        hands.lineCapStyle = NSLineCapStyleRound;
+        hands.lineJoinStyle = NSLineJoinStyleRound;
+        [NSColor.whiteColor setStroke];
+        [hands stroke];
+    }
+}
+@end
+
+@interface OTUnreadBadge : NSView
+@property(nonatomic,copy) NSString *countText;
+@property(nonatomic) BOOL selectedRow;
+@end
+
+@implementation OTUnreadBadge
+- (BOOL)isOpaque { return NO; }
+- (CGSize)fittingSize {
+    if (!_countText.length) return NSZeroSize;
+    NSDictionary *attrs = @{NSFontAttributeName:OTTabularFont(11,NSFontWeightBold)};
+    CGFloat textW = ceil([_countText sizeWithAttributes:attrs].width);
+    return NSMakeSize(MAX(18,textW+10),18);
+}
+- (void)drawRect:(NSRect)dirty {
+    if (!_countText.length) return;
+    CGFloat r = NSHeight(self.bounds)/2;
+    NSColor *fill = _selectedRow ? NSColor.whiteColor : OTSelection();
+    NSColor *ink = _selectedRow ? OTRGB(0x304291) : NSColor.whiteColor;
+    [fill setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:r yRadius:r] fill];
+    NSDictionary *attrs = @{NSFontAttributeName:OTTabularFont(11,NSFontWeightBold), NSForegroundColorAttributeName:ink};
+    NSSize sz = [_countText sizeWithAttributes:attrs];
+    [_countText drawAtPoint:NSMakePoint(round((NSWidth(self.bounds)-sz.width)/2),round((NSHeight(self.bounds)-sz.height)/2)-0.5) withAttributes:attrs];
+}
+@end
+
+@interface OTSidebarHoverButton : NSButton
+@property BOOL hovered;
+@property BOOL circular;
+@property CGFloat cornerRadius;
+@end
+
+@implementation OTSidebarHoverButton
+- (instancetype)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        NSTrackingAreaOptions options = NSTrackingMouseEnteredAndExited | NSTrackingInVisibleRect | NSTrackingActiveInKeyWindow;
+        [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:options owner:self userInfo:nil]];
+    }
+    return self;
+}
+- (void)mouseEntered:(NSEvent *)event { _hovered = YES; self.needsDisplay = YES; }
+- (void)mouseExited:(NSEvent *)event { _hovered = NO; self.needsDisplay = YES; }
+- (void)drawRect:(NSRect)dirty {
+    if (_hovered || self.highlighted) {
+        CGFloat r = _circular ? MIN(NSWidth(self.bounds),NSHeight(self.bounds))/2 : (_cornerRadius ?: 8);
+        NSColor *fill = self.highlighted ? [OTAccent() colorWithAlphaComponent:0.14] : OTHoverFill();
+        [fill setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:r yRadius:r] fill];
+    }
+    [super drawRect:dirty];
+}
+@end
+
 @interface OTRoomRow : NSTableRowView
+@property BOOL hovered;
 @end
 @implementation OTRoomRow
+- (instancetype)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        NSTrackingAreaOptions options = NSTrackingMouseEnteredAndExited | NSTrackingInVisibleRect | NSTrackingActiveInKeyWindow;
+        [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:options owner:self userInfo:nil]];
+    }
+    return self;
+}
+- (void)mouseEntered:(NSEvent *)event { _hovered = YES; self.needsDisplay = YES; }
+- (void)mouseExited:(NSEvent *)event { _hovered = NO; self.needsDisplay = YES; }
+- (void)prepareForReuse {
+    [super prepareForReuse];
+    _hovered = NO;
+}
 - (NSBackgroundStyle)interiorBackgroundStyle {
     return self.selected ? NSBackgroundStyleEmphasized : NSBackgroundStyleNormal;
 }
+- (void)drawBackgroundInRect:(NSRect)dirtyRect {
+    [super drawBackgroundInRect:dirtyRect];
+    if (_hovered && !self.selected) {
+        [OTHoverFill() setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,8,1) xRadius:12 yRadius:12] fill];
+    }
+}
 - (void)drawSelectionInRect:(NSRect)dirtyRect {
     [OTSelection() setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,10,1) xRadius:13 yRadius:13] fill];
+    [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,8,1) xRadius:12 yRadius:12] fill];
 }
 @end
 
 @interface OTRoomCell ()
 @property OTAvatar *avatar;
-@property NSImageView *presence, *mute;
-@property NSTextField *name, *detail, *badge, *time;
-@property BOOL unread, draft;
+@property OTPresenceBadge *presence;
+@property NSImageView *mute;
+@property NSTextField *name, *detail, *time;
+@property OTUnreadBadge *badge;
+@property BOOL unread, draft, muted, hideSeparator;
 @end
 
 static NSTextField *line(CGFloat size, NSFontWeight weight) {
@@ -32,19 +151,14 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     if ((self = [super initWithFrame:frame])) {
         _avatar = [OTAvatar new];
         _mute = [NSImageView new];
-        _mute.image = [NSImage imageWithSystemSymbolName:@"bell.slash.fill" accessibilityDescription:@"Muted"];
-        _presence = [NSImageView new];
-        _presence.wantsLayer = YES;
-        _presence.layer.cornerRadius = 7;
-        _presence.imageScaling = NSImageScaleProportionallyUpOrDown;
-        _name = line(14, NSFontWeightSemibold);
-        _detail = line(13, NSFontWeightRegular);
-        _badge = line(11, NSFontWeightSemibold);
-        _badge.alignment = NSTextAlignmentCenter;
-        _badge.wantsLayer = YES;
-        _badge.layer.cornerRadius = 9;
-        _badge.layer.masksToBounds = YES;
-        _time = line(11,NSFontWeightRegular);
+        NSImage *muteIcon = [NSImage imageWithSystemSymbolName:@"bell.slash" accessibilityDescription:@"Muted"];
+        _mute.image = [muteIcon imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:11.5 weight:NSFontWeightMedium]];
+        _presence = [OTPresenceBadge new];
+        _name = line(13.5, NSFontWeightSemibold);
+        _detail = line(12.5, NSFontWeightRegular);
+        _badge = [OTUnreadBadge new];
+        _time = line(11, NSFontWeightRegular);
+        _time.font = OTTabularFont(11, NSFontWeightRegular);
         _time.alignment = NSTextAlignmentRight;
         for (NSView *field in @[_avatar,_presence,_name,_mute,_detail,_badge,_time]) [self addSubview:field];
     }
@@ -54,10 +168,17 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     [super setBackgroundStyle:style];
     BOOL selected = style == NSBackgroundStyleEmphasized;
     [self updateLayerColors:selected];
+    BOOL strongUnread = _unread && !selected;
+    _name.font = [NSFont systemFontOfSize:13.5 weight:strongUnread ? NSFontWeightBold : NSFontWeightSemibold];
+    _detail.font = [NSFont systemFontOfSize:12.5 weight:strongUnread ? NSFontWeightMedium : NSFontWeightRegular];
+    _time.font = OTTabularFont(11, strongUnread ? NSFontWeightSemibold : NSFontWeightRegular);
     _name.textColor = selected ? NSColor.whiteColor : NSColor.labelColor;
-    _mute.contentTintColor = _time.textColor = selected ? NSColor.whiteColor : OTSecondary();
-    _detail.textColor = selected ? [NSColor.whiteColor colorWithAlphaComponent:.91] : _draft ? NSColor.systemRedColor : OTSecondary();
-    _badge.textColor = selected ? OTRGB(0x304291) : OTColor(0xFFFFFF,0x232C51);
+    _mute.contentTintColor = selected ? [NSColor.whiteColor colorWithAlphaComponent:.88] : OTSecondary();
+    _time.textColor = selected ? [NSColor.whiteColor colorWithAlphaComponent:.88] : strongUnread ? OTAccent() : OTSecondary();
+    _detail.textColor = selected ? [NSColor.whiteColor colorWithAlphaComponent:.90]
+        : _draft ? NSColor.systemRedColor
+        : strongUnread ? OTColor(0x1E2536,0xE2E7F5)
+        : _muted ? [OTSecondary() colorWithAlphaComponent:0.72] : OTSecondary();
     self.needsDisplay = YES;
 }
 - (void)viewDidChangeEffectiveAppearance {
@@ -65,29 +186,24 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     [self updateLayerColors:self.backgroundStyle == NSBackgroundStyleEmphasized];
 }
 - (void)updateLayerColors:(BOOL)selected {
-    [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
-        self.presence.layer.backgroundColor = (selected ? OTSelection() : OTSidebarColor()).CGColor;
-        self.badge.layer.backgroundColor = self.unread ? (selected ? NSColor.whiteColor : OTAccent()).CGColor : nil;
-    }];
+    _avatar.selectedRing = selected;
+    _avatar.needsDisplay = YES;
+    _presence.selectedRow = selected;
+    _presence.needsDisplay = YES;
+    _badge.selectedRow = selected;
+    _badge.needsDisplay = YES;
 }
 - (void)configure:(NSDictionary *)room {
     NSString *title = room[@"title"];
     [_avatar configure:title initials:room[@"initials"] channel:[room[@"channel"] boolValue]];
     NSString *status = room[@"availability"];
-    NSString *icon = nil;
-    if ([status isEqual:@"Available"] || [status isEqual:@"AvailableIdle"]) {
-        icon = @"checkmark.circle.fill";
-        _presence.contentTintColor = NSColor.systemGreenColor;
-    } else if ([status isEqual:@"Busy"] || [status isEqual:@"BusyIdle"] || [status isEqual:@"DoNotDisturb"]) {
-        icon = [status isEqual:@"DoNotDisturb"] ? @"minus.circle.fill" : @"circle.fill";
-        _presence.contentTintColor = NSColor.systemRedColor;
-    } else if ([status isEqual:@"Away"] || [status isEqual:@"BeRightBack"]) {
-        icon = @"clock.fill";
-        _presence.contentTintColor = NSColor.systemOrangeColor;
-    }
-    _presence.hidden = !icon || [room[@"channel"] boolValue];
-    _presence.image = icon ? [NSImage imageWithSystemSymbolName:icon accessibilityDescription:status] : nil;
+    BOOL knownStatus = [@[@"Available",@"AvailableIdle",@"Busy",@"BusyIdle",@"DoNotDisturb",@"Away",@"BeRightBack"] containsObject:status];
+    _presence.hidden = !knownStatus || [room[@"channel"] boolValue];
+    _presence.availability = _presence.hidden ? nil : status;
+    _presence.accessibilityLabel = status;
+    _presence.needsDisplay = YES;
     _mute.hidden = ![room[@"muted"] boolValue];
+    _muted = [room[@"muted"] boolValue];
     _name.stringValue = title;
     _draft = [room[@"draft"] boolValue];
     NSTimeInterval seconds = [room[@"last_arrival_ms"] doubleValue]/1000.;
@@ -103,7 +219,9 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     _detail.stringValue = _draft ? @"Draft" : [preview stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
     NSInteger count = [room[@"unread"] integerValue];
     _unread = count > 0;
-    _badge.stringValue = count ? [room[@"unread"] stringValue] : @"";
+    _badge.countText = count ? [room[@"unread"] stringValue] : @"";
+    _badge.hidden = !_unread;
+    _badge.needsDisplay = YES;
     [self setBackgroundStyle:self.backgroundStyle];
     self.toolTip = [NSString stringWithFormat:@"%@  %@",title,room[@"availability"] ?: @""];
     self.accessibilityLabel = [NSString stringWithFormat:@"%@, %@, %ld unread%@",title,_detail.stringValue,(long)count,_mute.hidden ? @"" : @", muted"];
@@ -113,23 +231,24 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     [super layout];
     CGFloat left = _contentInset, right = NSWidth(self.bounds)-_contentInset;
     CGFloat width = right-left;
-    CGFloat badge = _badge.stringValue.length ? MAX(19,_badge.intrinsicContentSize.width+8) : 0;
-    CGFloat time = _time.stringValue.length ? MIN(width*.36,ceil([_time.stringValue sizeWithAttributes:@{NSFontAttributeName:_time.font}].width)+9) : 0;
-    _avatar.frame = NSMakeRect(left+2,8,44,44);
+    CGFloat badge = _unread ? [_badge fittingSize].width : 0;
+    CGFloat time = _time.stringValue.length ? MIN(width*.36,ceil([_time.stringValue sizeWithAttributes:@{NSFontAttributeName:_time.font}].width)+6) : 0;
+    _avatar.frame = NSMakeRect(left+4,9,42,42);
     _presence.frame = NSMakeRect(left+33,38,14,14);
-    CGFloat name = MAX(1,width-64-time-(_mute.hidden ? 0 : 17));
-    _name.frame = NSMakeRect(left+54,9,name,19);
-    _mute.frame = NSMakeRect(left+58+MIN(name,ceil(_name.intrinsicContentSize.width)),12,13,13);
-    _time.frame = NSMakeRect(right-6-time,11,time,16);
-    _badge.frame = NSMakeRect(right-6-badge,31,badge,18);
-    _detail.frame = NSMakeRect(left+54,31,MAX(1,width-64-badge),19);
+    CGFloat textX = left+55;
+    CGFloat name = MAX(1,width-66-time-(_mute.hidden ? 0 : 18));
+    _name.frame = NSMakeRect(textX,10,name,19);
+    _mute.frame = NSMakeRect(textX+MIN(name,ceil(_name.intrinsicContentSize.width))+7,12.5,13,13);
+    _time.frame = NSMakeRect(right-9-time,12,time,16);
+    _badge.frame = NSMakeRect(right-9-badge,31,badge,18);
+    _detail.frame = NSMakeRect(textX,31,MAX(1,width-66-badge-(_unread ? 4 : 0)),18);
 }
 - (BOOL)isFlipped { return YES; }
 - (void)drawRect:(NSRect)dirty {
     [super drawRect:dirty];
-    if (self.backgroundStyle == NSBackgroundStyleEmphasized) return;
-    [[NSColor.separatorColor colorWithAlphaComponent:.12] setFill];
-    NSRectFillUsingOperation(NSMakeRect(_contentInset+56,NSHeight(self.bounds)-.5,MAX(0,NSWidth(self.bounds)-2*_contentInset-64),.5),NSCompositingOperationSourceOver);
+    if (_hideSeparator || self.backgroundStyle == NSBackgroundStyleEmphasized) return;
+    [[NSColor.separatorColor colorWithAlphaComponent:.10] setFill];
+    NSRectFillUsingOperation(NSMakeRect(_contentInset+55,NSHeight(self.bounds)-.5,MAX(0,NSWidth(self.bounds)-2*_contentInset-64),.5),NSCompositingOperationSourceOver);
 }
 @end
 
@@ -156,12 +275,12 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 @implementation OTTabCell
 // Filled and outline symbols have different metrics. Keep the label on the same baseline.
 - (NSRect)drawTitle:(NSAttributedString *)title withFrame:(NSRect)frame inView:(NSView *)view {
-    frame.origin.y = 27;
+    frame.origin.y = 26;
     frame.size.height = 14;
     return [super drawTitle:title withFrame:frame inView:view];
 }
 - (void)drawImage:(NSImage *)image withFrame:(NSRect)frame inView:(NSView *)view {
-    frame.origin.y = round(15-NSHeight(frame)/2);
+    frame.origin.y = round(13-NSHeight(frame)/2);
     [super drawImage:image withFrame:frame inView:view];
 }
 @end
@@ -202,7 +321,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
             b.action = @selector(navigate:);
             b.bordered = NO;
             b.imagePosition = NSImageAbove;
-            b.font = [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold];
+            b.font = [NSFont systemFontOfSize:10.5 weight:NSFontWeightSemibold];
             b.tag = i;
             b.accessibilityLabel = names[i];
             [buttons addObject:b];
@@ -247,16 +366,20 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     BOOL strong = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
     [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
         if (self.material.layer.borderWidth) {
-            self.material.layer.backgroundColor = OTControlFill().CGColor;
-            self.material.layer.borderColor = (strong ? NSColor.labelColor : NSColor.separatorColor).CGColor;
+            self.material.layer.backgroundColor = OTColor(0xFFFFFF,0x252B3B).CGColor;
+            self.material.layer.borderWidth = strong ? 1 : 0.5;
+            self.material.layer.borderColor = (strong ? NSColor.labelColor : OTControlStroke()).CGColor;
         }
+        BOOL dark = OTIsDarkAppearance(self.effectiveAppearance);
         NSColor *selected = OTAccent();
-        self.indicator.layer.backgroundColor = strong ? NSColor.labelColor.CGColor : [OTAccent() colorWithAlphaComponent:0.13].CGColor;
-        NSArray *icons = @[@"person.2",@"bubble.left.and.bubble.right",@"gearshape"];
-        NSImageSymbolConfiguration *config = [NSImageSymbolConfiguration configurationWithPointSize:17 weight:NSFontWeightMedium];
+        self.indicator.layer.backgroundColor = strong ? NSColor.labelColor.CGColor : [OTAccent() colorWithAlphaComponent:dark ? 0.22 : 0.13].CGColor;
+        self.indicator.layer.borderWidth = strong ? 0 : 0.5;
+        self.indicator.layer.borderColor = strong ? nil : [OTAccent() colorWithAlphaComponent:dark ? 0.30 : 0.16].CGColor;
+        NSArray *icons = @[@"person.2",@"bubble.left.and.bubble.right",@"person"];
         for (NSButton *b in self.buttons) {
             BOOL active = b.tag == self.selected;
             NSString *name = active ? [icons[b.tag] stringByAppendingString:@".fill"] : icons[b.tag];
+            NSImageSymbolConfiguration *config = [NSImageSymbolConfiguration configurationWithPointSize:15.5 weight:NSFontWeightMedium];
             b.image = [[NSImage imageWithSystemSymbolName:name accessibilityDescription:nil] imageWithSymbolConfiguration:config];
             NSColor *ink = active ? (strong ? NSColor.textBackgroundColor : selected) : OTSecondary();
             b.contentTintColor = ink;
@@ -267,8 +390,8 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     }];
 }
 - (NSRect)slot:(NSInteger)i {
-    CGFloat width = (NSWidth(self.bounds)-10)/3;
-    return NSMakeRect(5+round(i*width),5,round((i+1)*width)-round(i*width),NSHeight(self.bounds)-10);
+    CGFloat width = (NSWidth(self.bounds)-8)/3;
+    return NSMakeRect(4+round(i*width),3,round((i+1)*width)-round(i*width),NSHeight(self.bounds)-6);
 }
 - (void)setSelected:(NSInteger)index {
     if (index == _selected) return;
@@ -300,18 +423,101 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 @end
 
 @interface OTSearchButton : NSButton
+@property BOOL hovered;
 @end
 @implementation OTSearchButton
+- (instancetype)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        NSTrackingAreaOptions options = NSTrackingMouseEnteredAndExited | NSTrackingInVisibleRect | NSTrackingActiveInKeyWindow;
+        [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:options owner:self userInfo:nil]];
+    }
+    return self;
+}
+- (void)mouseEntered:(NSEvent *)event { _hovered = YES; self.needsDisplay = YES; }
+- (void)mouseExited:(NSEvent *)event { _hovered = NO; self.needsDisplay = YES; }
 - (void)drawRect:(NSRect)dirty {
     NSBezierPath *background = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,.5,.5) xRadius:15 yRadius:15];
-    [(self.highlighted ? [OTAccent() colorWithAlphaComponent:.15] : OTColor(0xF0F2F7,0x303645)) setFill];
+    NSColor *fill = self.highlighted ? [OTAccent() colorWithAlphaComponent:.16] :
+        _hovered ? OTColor(0xE6EBF3,0x373E52) : OTColor(0xF0F2F7,0x2C3344);
+    [fill setFill];
     [background fill];
-    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast) {
-        [NSColor.labelColor setStroke];
-        [background stroke];
+    [OTControlStroke() setStroke];
+    background.lineWidth = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast ? 1 : 0.5;
+    [background stroke];
+    NSImage *rawIcon = [NSImage imageWithSystemSymbolName:@"magnifyingglass" accessibilityDescription:nil];
+    rawIcon = [rawIcon imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:12.5 weight:NSFontWeightMedium]];
+    NSSize iconSize = rawIcon.size;
+    NSDictionary *textAttrs = @{NSFontAttributeName:[NSFont systemFontOfSize:13 weight:NSFontWeightRegular], NSForegroundColorAttributeName:OTSecondary()};
+    NSString *placeholder = @"Search Teams";
+    NSSize textSize = [placeholder sizeWithAttributes:textAttrs];
+    CGFloat midY = NSHeight(self.bounds)/2;
+    NSImage *icon = [[NSImage alloc] initWithSize:iconSize];
+    [icon lockFocusFlipped:NO];
+    [rawIcon drawInRect:NSMakeRect(0,0,iconSize.width,iconSize.height) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:NO hints:nil];
+    [OTSecondary() set];
+    NSRectFillUsingOperation(NSMakeRect(0,0,iconSize.width,iconSize.height),NSCompositingOperationSourceAtop);
+    [icon unlockFocus];
+    [icon drawInRect:NSMakeRect(12,round(midY-iconSize.height/2),iconSize.width,iconSize.height)
+            fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:YES hints:nil];
+    [placeholder drawAtPoint:NSMakePoint(12+iconSize.width+7,round(midY-textSize.height/2)) withAttributes:textAttrs];
+    NSDictionary *keyAttrs = @{NSFontAttributeName:OTTabularFont(10.5,NSFontWeightMedium), NSForegroundColorAttributeName:OTSecondary()};
+    NSString *shortcut = @"⌘K";
+    NSSize keySize = [shortcut sizeWithAttributes:keyAttrs];
+    NSRect chip = NSMakeRect(NSWidth(self.bounds)-keySize.width-21,round(midY-9),keySize.width+10,18);
+    NSBezierPath *chipPath = [NSBezierPath bezierPathWithRoundedRect:chip xRadius:6 yRadius:6];
+    [[NSColor.labelColor colorWithAlphaComponent:OTIsDarkAppearance(self.effectiveAppearance) ? 0.10 : 0.06] setFill];
+    [chipPath fill];
+    [shortcut drawAtPoint:NSMakePoint(round(NSMidX(chip)-keySize.width/2),round(NSMidY(chip)-keySize.height/2)) withAttributes:keyAttrs];
+}
+@end
+
+@interface OTSavedRowButton : OTSidebarHoverButton
+@end
+@implementation OTSavedRowButton
+- (void)drawRect:(NSRect)dirty {
+    if (self.hovered || self.highlighted) {
+        NSColor *fill = self.highlighted ? [OTAccent() colorWithAlphaComponent:0.14] : OTHoverFill();
+        [fill setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,2,1) xRadius:8 yRadius:8] fill];
     }
-    CGFloat inset = MAX(0,floor((NSWidth(self.bounds)-self.cell.cellSize.width)/2));
-    [self.cell drawInteriorWithFrame:NSInsetRect(self.bounds,inset,0) inView:self];
+    NSImage *raw = [NSImage imageWithSystemSymbolName:@"bookmark" accessibilityDescription:nil];
+    raw = [raw imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:13 weight:NSFontWeightMedium]];
+    CGFloat midY = NSHeight(self.bounds)/2;
+    NSImage *icon = [[NSImage alloc] initWithSize:raw.size];
+    [icon lockFocusFlipped:NO];
+    [raw drawInRect:NSMakeRect(0,0,raw.size.width,raw.size.height) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:NO hints:nil];
+    [OTAccent() set];
+    NSRectFillUsingOperation(NSMakeRect(0,0,raw.size.width,raw.size.height),NSCompositingOperationSourceAtop);
+    [icon unlockFocus];
+    [icon drawInRect:NSMakeRect(1,round(midY-raw.size.height/2),raw.size.width,raw.size.height)
+            fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:YES hints:nil];
+    NSDictionary *attrs = @{NSFontAttributeName:[NSFont systemFontOfSize:13 weight:NSFontWeightMedium], NSForegroundColorAttributeName:NSColor.labelColor};
+    NSString *title = @"Saved Messages";
+    NSSize tsz = [title sizeWithAttributes:attrs];
+    [title drawAtPoint:NSMakePoint(24,round(midY-tsz.height/2)) withAttributes:attrs];
+    NSImage *rawChev = [NSImage imageWithSystemSymbolName:@"chevron.right" accessibilityDescription:nil];
+    rawChev = [rawChev imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:10.5 weight:NSFontWeightSemibold]];
+    NSImage *chev = [[NSImage alloc] initWithSize:rawChev.size];
+    [chev lockFocusFlipped:NO];
+    [rawChev drawInRect:NSMakeRect(0,0,rawChev.size.width,rawChev.size.height) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:NO hints:nil];
+    [OTChevronTint() set];
+    NSRectFillUsingOperation(NSMakeRect(0,0,rawChev.size.width,rawChev.size.height),NSCompositingOperationSourceAtop);
+    [chev unlockFocus];
+    [chev drawInRect:NSMakeRect(NSWidth(self.bounds)-rawChev.size.width-8,round(midY-rawChev.size.height/2),rawChev.size.width,rawChev.size.height)
+            fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:YES hints:nil];
+}
+@end
+
+@interface OTSectionHeaderButton : OTSidebarHoverButton
+@end
+@implementation OTSectionHeaderButton
+- (void)drawRect:(NSRect)dirty {
+    if (self.hovered) {
+        [OTHoverFill() setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,10,2) xRadius:6 yRadius:6] fill];
+    }
+    NSRect shifted = NSMakeRect(16,0,MAX(1,NSWidth(self.bounds)-24),NSHeight(self.bounds));
+    [self.cell drawWithFrame:shifted inView:self];
 }
 @end
 
@@ -398,14 +604,15 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
         _heading = line(OTTitleSize,NSFontWeightSemibold);
         _heading.stringValue = @"Chats";
         _heading.alignment = NSTextAlignmentCenter;
-        _compose = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"square.and.pencil" accessibilityDescription:@"New Chat"]
-                                     target:self action:@selector(newChat:)];
+        _compose = [OTSidebarHoverButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"square.and.pencil" accessibilityDescription:@"New Chat"]
+                                                  target:self action:@selector(newChat:)];
+        ((OTSidebarHoverButton *)_compose).circular = YES;
         _compose.bordered = NO;
         _compose.contentTintColor = OTAccent();
         _compose.toolTip = _compose.accessibilityLabel = @"New Chat";
-        _compose.image = [_compose.image imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:17 weight:NSFontWeightMedium]];
+        _compose.image = [_compose.image imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:16 weight:NSFontWeightMedium]];
         _navigation = [[OTTabBar alloc] initWithTarget:self];
-        _global = [OTSearchButton buttonWithTitle:@"  Search Teams (⌘K)" target:self action:@selector(openSearch:)];
+        _global = [OTSearchButton buttonWithTitle:@"Search Teams" target:self action:@selector(openSearch:)];
         _global.image = [NSImage imageWithSystemSymbolName:@"magnifyingglass" accessibilityDescription:nil];
         _global.imagePosition = NSImageLeading;
         _global.bordered = NO;
@@ -422,13 +629,9 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
         _filter = [[OTSegmentBar alloc] initWithLabels:@[@"All",@"Unread",@"Chats",@"Channels"]
                                                target:self action:@selector(filterChanged:)];
         _filter.control.accessibilityLabel = @"Conversation type";
-        _saved = [NSButton buttonWithTitle:@"  Saved Messages" target:self action:@selector(savedMessages:)];
-        _saved.image = [NSImage imageWithSystemSymbolName:@"bookmark.circle.fill" accessibilityDescription:nil];
-        _saved.image = [_saved.image imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:18 weight:NSFontWeightMedium]];
-        _saved.imagePosition = NSImageLeading;
+        _saved = [OTSavedRowButton buttonWithTitle:@"Saved Messages" target:self action:@selector(savedMessages:)];
         _saved.bordered = NO;
         _saved.alignment = NSTextAlignmentLeft;
-        _saved.contentTintColor = OTAccent();
         _saved.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
         _saved.accessibilityLabel = @"Saved Messages";
         [_browser addSubview:_saved];
@@ -450,7 +653,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
         _scroll = [NSScrollView new];
         _scroll.drawsBackground = NO;
         _scroll.automaticallyAdjustsContentInsets = NO;
-        _scroll.contentInsets = NSEdgeInsetsMake(0,0,OTTabHeight+2*OTTabInset,0);
+        _scroll.contentInsets = NSEdgeInsetsMake(0,0,OTTabHeight+2*OTTabInset+4,0);
         _scroll.hasVerticalScroller = YES;
         _scroll.documentView = _list;
         _empty = line(13,NSFontWeightMedium);
@@ -500,7 +703,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     CGFloat noticeHeight = _notice.hidden ? 0 : ceil([_notice.cell cellSizeForBounds:NSMakeRect(0,0,noticeWidth,CGFLOAT_MAX)].height);
     CGFloat contentHeight = NSHeight(self.bounds)-(_notice.hidden ? 0 : noticeHeight+8);
     _browser.frame = self.bounds;
-    _page.frame = NSMakeRect(0,0,width,MAX(1,contentHeight-OTTabHeight-2*OTTabInset));
+    _page.frame = NSMakeRect(0,0,width,MAX(1,contentHeight-OTTabHeight-2*OTTabInset-4));
     _notice.frame = NSMakeRect(16,NSMaxY(_page.frame)+6,noticeWidth,noticeHeight);
     _heading.frame = NSMakeRect((width-100)/2,(OTTitlebarHeight-22)/2+2,100,22);
     _reconnect.hidden = !_reconnect.enabled || !_listOnly;
@@ -510,15 +713,15 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     _compose.frame = NSMakeRect(width-46,(OTTitlebarHeight-34)/2,36,34);
     CGFloat top = 46, margin = OTSidebarInset + OTChatMargin;
     _global.frame = _search.frame = NSMakeRect(margin,top,width-2*margin,30);
-    _filter.frame = NSMakeRect(margin,NSMaxY(_search.frame)+4,width-2*margin,OTFilterHeight);
-    CGFloat listTop = NSMaxY(_filter.frame)+3;
+    _filter.frame = NSMakeRect(margin,NSMaxY(_search.frame)+5,width-2*margin,OTFilterHeight);
+    CGFloat listTop = NSMaxY(_filter.frame)+4;
     _saved.hidden = _search.stringValue.length || _filter.control.selectedSegment>0 || (!_saved.enabled && !_notice.hidden);
-    _saved.frame = NSMakeRect(18,listTop,width-36,30);
-    if (!_saved.hidden) listTop += 30;
+    _saved.frame = NSMakeRect(margin,listTop,width-2*margin,28);
+    if (!_saved.hidden) listTop += 28;
     CGFloat bar = MIN(300,width-2*margin);
-    _navigation.frame = NSMakeRect(floor((width-bar)/2),NSHeight(self.bounds)-OTTabHeight-16,bar,OTTabHeight);
+    _navigation.frame = NSMakeRect(floor((width-bar)/2),NSHeight(self.bounds)-OTTabHeight-14,bar,OTTabHeight);
     _scroll.frame = NSInsetRect(NSMakeRect(0,listTop,width,MAX(1,contentHeight-listTop-8)),OTSidebarInset+1,0);
-    OTScrollEdges(_scroll,8,OTEdgeFade,OTTabHeight+OTTabInset);
+    OTScrollEdges(_scroll,8,OTEdgeFade,OTTabHeight+OTTabInset+4);
     _empty.frame = NSMakeRect(OTSidebarInset,top+106,width-2*OTSidebarInset,22);
     _clear.frame = NSMakeRect((width-126)/2,top+136,126,30);
 }
@@ -640,13 +843,14 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 - (NSView *)tableView:(NSTableView *)tableView viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
     NSDictionary *item = _rows[row];
     if (item[@"section"]) {
-        NSButton *button = [NSButton buttonWithTitle:item[@"title"] target:self action:@selector(section:)];
+        OTSectionHeaderButton *button = [OTSectionHeaderButton buttonWithTitle:item[@"title"] target:self action:@selector(section:)];
         button.bordered = NO;
         button.alignment = NSTextAlignmentLeft;
-        button.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
-        button.contentTintColor = NSColor.secondaryLabelColor;
+        button.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightSemibold];
+        button.contentTintColor = OTSecondary();
         button.tag = [item[@"section"] integerValue];
-        button.image = [NSImage imageWithSystemSymbolName:[item[@"closed"] boolValue] ? @"chevron.right" : @"chevron.down" accessibilityDescription:nil];
+        NSImage *chevron = [NSImage imageWithSystemSymbolName:[item[@"closed"] boolValue] ? @"chevron.right" : @"chevron.down" accessibilityDescription:nil];
+        button.image = [chevron imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:9.5 weight:NSFontWeightSemibold]];
         button.imagePosition = NSImageLeft;
         return button;
     }
@@ -656,9 +860,20 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
         cell.identifier = @"room";
     }
     [cell configure:item];
+    cell.hideSeparator = (row + 1 >= (NSInteger)_rows.count) || (_rows[row + 1][@"section"] != nil) || (row + 1 == _list.selectedRow);
     return cell;
 }
 - (void)tableViewSelectionDidChange:(NSNotification *)notification {
+    [_list enumerateAvailableRowViewsUsingBlock:^(NSTableRowView *rowView, NSInteger row) {
+        OTRoomCell *cell = [rowView viewAtColumn:0];
+        if ([cell isKindOfClass:OTRoomCell.class]) {
+            BOOL hide = (row + 1 >= (NSInteger)self->_rows.count) || (self->_rows[row + 1][@"section"] != nil) || (row + 1 == self->_list.selectedRow);
+            if (cell.hideSeparator != hide) {
+                cell.hideSeparator = hide;
+                cell.needsDisplay = YES;
+            }
+        }
+    }];
     if (!_applying) [self openRow:_list.selectedRow];
 }
 - (void)apply:(NSDictionary *)model {

@@ -3,10 +3,10 @@
 
 static const CGFloat OTFilterHeight = 28;
 static const CGFloat OTRoomHeight = 60;
-static const CGFloat OTTabHeight = 56;
-static const CGFloat OTTabInset = 12;
+static const CGFloat OTTabHeight = 50;
+static const CGFloat OTTabInset = 10;
 static const CGFloat OTSidebarInset = 5;
-static const CGFloat OTEdgeFade = 18;
+static const CGFloat OTEdgeFade = 22;
 static const CGFloat OTTitleSize = 16;
 static const CGFloat OTTitlebarHeight = 52;
 static const CGFloat OTActionRadius = 22;
@@ -34,16 +34,36 @@ static inline NSColor *OTColor(unsigned light, unsigned dark) {
         return OTRGB(night ? dark : light);
     }];
 }
+static inline NSFont *OTTabularFont(CGFloat size, NSFontWeight weight) {
+    return [NSFont monospacedDigitSystemFontOfSize:size weight:weight];
+}
+static inline BOOL OTIsDarkAppearance(NSAppearance *appearance) {
+    NSAppearance *effective = appearance ?: NSAppearance.currentDrawingAppearance;
+    return [[effective bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua,NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
+}
 static inline NSColor *OTAccent(void) { return OTColor(0x404FC0,0xB5BFFF); }
-static inline NSColor *OTSelection(void) { return OTColor(0x495BC3,0x4055AE); }
-static inline NSColor *OTCanvas(void) { return OTColor(0xF0F3F9,0x141722); }
-static inline NSColor *OTSidebarColor(void) { return OTColor(0xFFFFFF,0x202532); }
-static inline NSColor *OTControlFill(void) { return OTColor(0xFBFCFF,0x272E40); }
-static inline NSColor *OTGlassFill(void) { return [OTColor(0xFBFCFF,0x394769) colorWithAlphaComponent:.34]; }
-static inline NSColor *OTGlassEdge(void) { return [NSColor.whiteColor colorWithAlphaComponent:.1]; }
+static inline NSColor *OTSelection(void) { return OTColor(0x495BC3,0x4E62CC); }
+static inline NSColor *OTCanvas(void) { return OTColor(0xF2F4F8,0x141722); }
+static inline NSColor *OTSidebarColor(void) { return OTColor(0xFFFFFF,0x1F2432); }
+static inline NSColor *OTControlFill(void) { return OTColor(0xFFFFFF,0x262D3F); }
+static inline NSColor *OTControlStroke(void) {
+    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast) return NSColor.labelColor;
+    return [NSColor colorWithName:nil dynamicProvider:^NSColor *(NSAppearance *appearance) {
+        return [OTRGB(OTIsDarkAppearance(appearance) ? 0xDCE6FF : 0x1E2942)
+            colorWithAlphaComponent:OTIsDarkAppearance(appearance) ? 0.11 : 0.10];
+    }];
+}
+static inline NSColor *OTHoverFill(void) {
+    return [NSColor colorWithName:nil dynamicProvider:^NSColor *(NSAppearance *appearance) {
+        return [OTRGB(OTIsDarkAppearance(appearance) ? 0xE6ECFF : 0x1D2742)
+            colorWithAlphaComponent:OTIsDarkAppearance(appearance) ? 0.075 : 0.05];
+    }];
+}
+static inline NSColor *OTGlassFill(void) { return [OTColor(0xFFFFFF,0x394769) colorWithAlphaComponent:.34]; }
+static inline NSColor *OTGlassEdge(void) { return [NSColor.whiteColor colorWithAlphaComponent:.12]; }
 static inline NSColor *OTSecondary(void) {
     return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast
-        ? NSColor.labelColor : OTColor(0x586177,0xB6BDCE);
+        ? NSColor.labelColor : OTColor(0x5A637A,0xAEB6CA);
 }
 
 static inline BOOL OTMotionEnabled(void) {
@@ -85,8 +105,22 @@ static inline void OTTransition(NSView *view, CGFloat distance, BOOL selection) 
 @interface OTGlassBackground : NSView
 @end
 
+static inline NSColor *OTChevronTint(void) {
+    return [NSColor colorWithName:nil dynamicProvider:^NSColor *(NSAppearance *appearance) {
+        return [OTRGB(OTIsDarkAppearance(appearance) ? 0xC2CBE2 : 0x5A637A)
+            colorWithAlphaComponent:OTIsDarkAppearance(appearance) ? 0.78 : 0.72];
+    }];
+}
+
 @interface OTAvatar : NSView
+@property BOOL selectedRing;
 - (void)configure:(NSString *)name initials:(NSString *)initials channel:(BOOL)channel;
+@end
+
+@interface OTPresenceBadge : NSView
+@property(nonatomic,copy) NSString *availability;
+@property(nonatomic) BOOL selectedRow;
+@property(nonatomic,strong) NSColor *ringColor;
 @end
 
 static inline BOOL OTPublicMediaURL(NSString *raw) {
@@ -174,14 +208,30 @@ static inline BOOL OTUseGlass(void) {
 }
 
 static inline void OTStyleCircle(NSButton *button, BOOL glass) {
-    NSBezelStyle style = NSBezelStyleCircular;
+    BOOL liveGlass = NO;
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
     if (@available(macOS 26.0,*)) {
-        if (glass && NSApp.activationPolicy != NSApplicationActivationPolicyProhibited) style = NSBezelStyleGlass;
+        liveGlass = glass && NSApp.activationPolicy != NSApplicationActivationPolicyProhibited;
         if (button.borderShape != NSControlBorderShapeCircle) button.borderShape = NSControlBorderShapeCircle;
     }
 #endif
-    if (button.bezelStyle != style) button.bezelStyle = style;
+    if (liveGlass) {
+        button.bordered = YES;
+        if (button.bezelStyle != NSBezelStyleGlass) button.bezelStyle = NSBezelStyleGlass;
+        button.layer.backgroundColor = nil;
+        button.layer.borderWidth = 0;
+        button.layer.borderColor = nil;
+        return;
+    }
+    button.bordered = NO;
+    button.wantsLayer = YES;
+    button.layer.masksToBounds = YES;
+    [button.effectiveAppearance performAsCurrentDrawingAppearance:^{
+        button.layer.cornerRadius = MIN(NSWidth(button.bounds),NSHeight(button.bounds))/2;
+        button.layer.backgroundColor = OTColor(0xFFFFFF,0x2B3347).CGColor;
+        button.layer.borderWidth = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast ? 1 : 0.5;
+        button.layer.borderColor = OTControlStroke().CGColor;
+    }];
 }
 
 static inline void OTStyleBackButton(NSButton *button, BOOL prominent) {
@@ -211,8 +261,10 @@ static inline void OTScrollEdges(NSScrollView *scroll, CGFloat top, CGFloat bott
     if (!scroll.wantsLayer) scroll.wantsLayer = YES;
     CAGradientLayer *mask = (CAGradientLayer *)existing;
     CGFloat end = MAX(0,1-covered/height);
-    CGFloat start = MAX(end/2,end-bottom/height);
-    NSArray *locations = @[@0,@(MIN(end/2,top/height)),@(start),@(end)];
+    CGFloat topFrac = MIN(end/2,top/height);
+    CGFloat botFrac = MIN(end/2,bottom/height);
+    CGFloat start = MAX(end/2,end-botFrac);
+    NSArray *locations = @[@0,@(topFrac*0.35),@(topFrac),@(start),@(end-botFrac*0.35),@(end)];
     if (mask && CGRectEqualToRect(mask.frame,scroll.bounds) && [mask.locations isEqual:locations]) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -220,8 +272,10 @@ static inline void OTScrollEdges(NSScrollView *scroll, CGFloat top, CGFloat bott
         mask = [CAGradientLayer layer];
         mask.startPoint = CGPointMake(.5,scroll.isFlipped ? 0 : 1);
         mask.endPoint = CGPointMake(.5,scroll.isFlipped ? 1 : 0);
-        id clear = (id)NSColor.clearColor.CGColor, solid = (id)NSColor.blackColor.CGColor;
-        mask.colors = @[clear,solid,solid,clear];
+        id clear = (id)NSColor.clearColor.CGColor;
+        id mid = (id)[NSColor.blackColor colorWithAlphaComponent:0.40].CGColor;
+        id solid = (id)NSColor.blackColor.CGColor;
+        mask.colors = @[clear,mid,solid,solid,mid,clear];
         scroll.layer.mask = mask;
     }
     mask.frame = scroll.bounds;
