@@ -526,14 +526,9 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
 }
 - (void)updateFieldColors {
     [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
-        if (self->_field) {
-            if ([self->_field isKindOfClass:NSSearchField.class]) {
-                self->_field.layer.backgroundColor = OTColor(0xFFFFFF,0x262C3D).CGColor;
-                self->_field.layer.borderColor = OTControlStroke().CGColor;
-            } else {
-                self->_field.layer.backgroundColor = OTColor(0xFFFFFF,0x181D2B).CGColor;
-                self->_field.layer.borderColor = OTColor(0xD3DAE8,0x353E54).CGColor;
-            }
+        if (self->_field && ![self->_field isKindOfClass:NSSearchField.class]) {
+            self->_field.layer.backgroundColor = OTColor(0xFFFFFF,0x181D2B).CGColor;
+            self->_field.layer.borderColor = OTColor(0xD3DAE8,0x353E54).CGColor;
         }
     }];
 }
@@ -924,13 +919,9 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
     if (!_field) {
         BOOL search = [key isEqual:@"server_search"] || [key isEqual:@"gif_query_field"];
         if (search) {
-            NSSearchField *sf = [NSSearchField new];
-            sf.focusRingType = NSFocusRingTypeNone;
-            sf.wantsLayer = YES;
-            sf.layer.cornerRadius = 15;
-            sf.layer.masksToBounds = YES;
-            sf.layer.borderWidth = 0.5;
-            sf.drawsBackground = NO;
+            OTCleanSearchField *sf = [[OTCleanSearchField alloc] initWithFrame:NSZeroRect];
+            sf.cornerRadius = 8;
+            sf.surfaceFill = OTColor(0xFFFFFF, 0x181D2B);
             _field = sf;
         } else {
             NSTextField *tf = [NSTextField textFieldWithString:@""];
@@ -955,7 +946,9 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
         [([key isEqual:@"server_search"] ? _searchHeader : _body) addSubview:_field];
     }
     _field.placeholderString = placeholder;
-    if (![_field isKindOfClass:NSSearchField.class]) {
+    if ([_field isKindOfClass:NSSearchField.class]) {
+        OTStyleSearchPlaceholder((NSSearchField *)_field, placeholder);
+    } else {
         _field.placeholderAttributedString = [[NSAttributedString alloc]
             initWithString:placeholder ?: @""
                 attributes:@{NSFontAttributeName:[NSFont systemFontOfSize:13],

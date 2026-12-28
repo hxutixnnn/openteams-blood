@@ -1628,6 +1628,25 @@ int main(void) {
         }
         assert(sawCleanPreview && !sawRawMd);
         puts("PASS sidebar room preview strips markdown punctuation");
+
+        Class cleanCls = NSClassFromString(@"OTCleanSearchField");
+        assert(cleanCls);
+        NSMutableDictionary *sState = sample();
+        sState[@"panel"] = @"search";
+        sState[@"search_tab"] = @0;
+        present(app, sState);
+        NSSearchField *srvField = control(app.sidebar.page, NSSearchField.class, @"Search messages");
+        assert(srvField && [srvField isKindOfClass:cleanCls]);
+        sState[@"panel"] = @"gif";
+        present(app, sState);
+        NSSearchField *gifField = control(app.inspector, NSSearchField.class, @"Search GIFs");
+        assert(gifField && [gifField isKindOfClass:cleanCls]);
+        sState[@"panel"] = @"";
+        present(app, sState);
+        [app.sidebar focusSearch];
+        NSSearchField *sideField = control(app.sidebar, NSSearchField.class, @"Filter conversations");
+        assert(sideField && [sideField isKindOfClass:cleanCls]);
+        puts("PASS Search, GIFs, and Sidebar filter all use OTCleanSearchField");
         return 0;
     }
 }

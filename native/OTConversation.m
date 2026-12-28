@@ -1274,8 +1274,129 @@ static CGFloat paragraph(OTChatSurface *parent, NSString *text, CGFloat x, CGFlo
     return paragraphRichEx(parent, text, x, y, width, size, color, NO, nil, nil, nil, NO, nil);
 }
 
+static void OTApplyCodeSyntax(NSMutableAttributedString *attr, NSString *lang, BOOL outgoingBubble) {
+    NSString *src = attr.string;
+    NSUInteger len = src.length;
+    if (!len) return;
+    static NSSet<NSString *> *keywords;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        keywords = [NSSet setWithArray:@[
+            @"func", @"fn", @"let", @"var", @"const", @"pub", @"priv", @"struct", @"enum",
+            @"class", @"return", @"if", @"else", @"for", @"while", @"loop", @"switch",
+            @"match", @"import", @"async", @"await", @"try", @"catch", @"true", @"false",
+            @"nil", @"null", @"None", @"def", @"from", @"export", @"default", @"type",
+            @"interface", @"mut", @"move", @"self", @"Self", @"static", @"void", @"BOOL",
+            @"YES", @"NO", @"break", @"continue", @"in", @"as", @"is"
+        ]];
+    });
+    NSString *low = [lang isKindOfClass:NSString.class] ? lang.lowercaseString : @"";
+    BOOL isHashLang = [low isEqual:@"py"] || [low isEqual:@"python"] || [low isEqual:@"sh"]
+        || [low isEqual:@"bash"] || [low isEqual:@"zsh"] || [low isEqual:@"yaml"] || [low isEqual:@"yml"];
+    BOOL isJson = [low isEqual:@"json"];
+    NSColor *commentColor = OTColor(0x5E6B85, 0x8A96B2);
+    NSColor *stringColor = OTColor(0x166A3E, 0x86D99F);
+    NSColor *jsonKeyColor = OTColor(0x1D4F91, 0x8AB4FF);
+    NSColor *numberColor = OTColor(0x9E4A00, 0xF5B971);
+    NSColor *keywordColor = outgoingBubble ? OTColor(0x4E2EA8, 0xC8AEFF) : OTColor(0x5B35B8, 0xC4A7FF);
+    NSColor *typeColor = OTColor(0x0E6378, 0x76D4E8);
+    NSFont *keywordFont = [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightMedium];
+    NSUInteger i = 0;
+    while (i < len) {
+        unichar c = [src characterAtIndex:i];
+        unichar next = (i + 1 < len) ? [src characterAtIndex:i + 1] : 0;
+        if ((c == '/' && next == '/') || (isHashLang && c == '#')) {
+            NSUInteger start = i;
+            while (i < len && [src characterAtIndex:i] != '\n') i++;
+            [attr addAttribute:NSForegroundColorAttributeName value:commentColor range:NSMakeRange(start, i - start)];
+            continue;
+        }
+        if (c == '/' && next == '*') {
+            NSUInteger start = i;
+            i += 2;
+            while (i + 1 < len) {
+                if ([src characterAtIndex:i] == '*' && [src characterAtIndex:i + 1] == '/') {
+                    i += 2;
+                    break;
+                }
+                i++;
+            }
+            if (i == len - 1) i = len;
+            [attr addAttribute:NSForegroundColorAttributeName value:commentColor range:NSMakeRange(start, i - start)];
+            continue;
+        }
+        if (c == '"' || c == '\'') {
+            unichar quote = c;
+            NSUInteger start = i;
+            i++;
+            while (i < len) {
+                unichar sc = [src characterAtIndex:i];
+                if (sc == '\\' && i + 1 < len) { i += 2; continue; }
+                i++;
+                if (sc == quote) break;
+                if (sc == '\n') break;
+            }
+            NSColor *col = stringColor;
+            if (isJson && quote == '"') {
+                NSUInteger k = i;
+                while (k < len && ([src characterAtIndex:k] == ' ' || [src characterAtIndex:k] == '\t')) k++;
+                if (k < len && [src characterAtIndex:k] == ':') col = jsonKeyColor;
+            }
+            [attr addAttribute:NSForegroundColorAttributeName value:col range:NSMakeRange(start, i - start)];
+            continue;
+        }
+        BOOL prevIdent = NO;
+        if (i > 0) {
+            unichar pc = [src characterAtIndex:i - 1];
+            prevIdent = (pc == '_') || [NSCharacterSet.alphanumericCharacterSet characterIsMember:pc];
+        }
+        if (!prevIdent && c >= '0' && c <= '9') {
+            NSUInteger start = i;
+            if (c == '0' && (next == 'x' || next == 'X')) {
+                i += 2;
+                while (i < len) {
+                    unichar hc = [src characterAtIndex:i];
+                    BOOL isHex = (hc >= '0' && hc <= '9') || (hc >= 'a' && hc <= 'f') || (hc >= 'A' && hc <= 'F') || hc == '_';
+                    if (!isHex) break;
+                    i++;
+                }
+            } else {
+                while (i < len) {
+                    unichar nc = [src characterAtIndex:i];
+                    if ((nc >= '0' && nc <= '9') || nc == '.' || nc == '_') i++;
+                    else break;
+                }
+            }
+            [attr addAttribute:NSForegroundColorAttributeName value:numberColor range:NSMakeRange(start, i - start)];
+            continue;
+        }
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
+            NSUInteger start = i;
+            BOOL hasLower = NO;
+            while (i < len) {
+                unichar ic = [src characterAtIndex:i];
+                if ((ic >= 'a' && ic <= 'z') || (ic >= 'A' && ic <= 'Z') || (ic >= '0' && ic <= '9') || ic == '_') {
+                    if (ic >= 'a' && ic <= 'z') hasLower = YES;
+                    i++;
+                } else {
+                    break;
+                }
+            }
+            NSRange wr = NSMakeRange(start, i - start);
+            NSString *word = [src substringWithRange:wr];
+            if ([keywords containsObject:word]) {
+                [attr addAttributes:@{NSForegroundColorAttributeName: keywordColor, NSFontAttributeName: keywordFont} range:wr];
+            } else if (c >= 'A' && c <= 'Z' && hasLower && wr.length > 1) {
+                [attr addAttribute:NSForegroundColorAttributeName value:typeColor range:wr];
+            }
+            continue;
+        }
+        i++;
+    }
+}
+
 static CGFloat codeParagraph(OTChatSurface *parent, NSString *code, CGFloat x, CGFloat y, CGFloat width,
-                             NSColor *color, NSString *highlightQuery) {
+                             NSColor *color, NSString *lang, BOOL outgoingBubble, NSString *highlightQuery) {
     static NSTextFieldCell *sizing;
     if (!sizing) sizing = [[OTParagraph wrappingLabelWithString:@""].cell copy];
     OTParagraph *field = [parent reuse:OTParagraph.class];
@@ -1289,10 +1410,11 @@ static CGFloat codeParagraph(OTChatSurface *parent, NSString *code, CGFloat x, C
     NSFont *font = [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular];
     NSMutableParagraphStyle *ps = [NSMutableParagraphStyle new];
     ps.lineSpacing = 2.0;
-    ps.lineBreakMode = NSLineBreakByCharWrapping;
+    ps.lineBreakMode = NSLineBreakByWordWrapping;
     NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] initWithString:value attributes:@{
         NSFontAttributeName:font, NSForegroundColorAttributeName:color, NSParagraphStyleAttributeName:ps
     }];
+    OTApplyCodeSyntax(attr, lang, outgoingBubble);
     if (highlightQuery.length && value.length) {
         NSRange searchRange = NSMakeRange(0, value.length);
         NSColor *markBg = OTColor(0xFFE58F, 0xF5C242);
@@ -1667,13 +1789,13 @@ static NSString *messageExcerpt(NSDictionary *message) {
         [pill fill];
         [NSGraphicsContext restoreGraphicsState];
         NSColor *border = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast
-            ? NSColor.labelColor : [OTColor(0x1E2942,0xDCE6FF) colorWithAlphaComponent:dark ? 0.16 : 0.12];
+            ? NSColor.labelColor : [OTColor(0x1E2942,0xDCE6FF) colorWithAlphaComponent:dark ? 0.24 : 0.14];
         [border setStroke];
         pill.lineWidth = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast ? 1 : 0.5;
         [pill stroke];
         if (_actionDividerX > 0) {
             [border setFill];
-            NSRectFillUsingOperation(NSMakeRect(_actionDividerX, NSMinY(pillRect) + 6, 0.5, MAX(1, NSHeight(pillRect) - 12)), NSCompositingOperationSourceOver);
+            NSRectFillUsingOperation(NSMakeRect(_actionDividerX, NSMinY(pillRect) + 7, 0.5, MAX(1, NSHeight(pillRect) - 14)), NSCompositingOperationSourceOver);
         }
     }
 }
@@ -1702,6 +1824,7 @@ static NSString *messageExcerpt(NSDictionary *message) {
 @property BOOL quickReactActive;
 @property BOOL emojiGlyph;
 @property NSColor *pillTint;
+@property NSUInteger copiedSerial;
 @end
 @implementation OTChatButton
 - (instancetype)initWithFrame:(NSRect)frame {
@@ -1789,10 +1912,10 @@ static NSString *messageExcerpt(NSDictionary *message) {
         if (isRowAction && ![row showsActionBar]) return;
         if (isRowAction && _quickReactActive) {
             BOOL dark = OTIsDarkAppearance(self.effectiveAppearance);
-            NSBezierPath *activePill = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 2, 2.5) xRadius:10.5 yRadius:10.5];
-            [[OTAccent() colorWithAlphaComponent:dark ? 0.34 : 0.18] setFill];
+            NSBezierPath *activePill = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 2.5, 3) xRadius:10 yRadius:10];
+            [[OTAccent() colorWithAlphaComponent:dark ? 0.34 : 0.24] setFill];
             [activePill fill];
-            [[OTAccent() colorWithAlphaComponent:dark ? 0.55 : 0.35] setStroke];
+            [[OTAccent() colorWithAlphaComponent:dark ? 0.60 : 0.45] setStroke];
             activePill.lineWidth = 0.5;
             [activePill stroke];
         } else if (isRowAction && _hovered) {
@@ -2563,6 +2686,7 @@ static NSString *OTMediaCaptionForMessage(NSDictionary *msg, NSString *url) {
 @interface OTEmojiGridButton : NSButton
 @property BOOL hovered;
 @property BOOL pillMode;
+@property BOOL activeReaction;
 @property(copy) NSString *displayText;
 @property(copy) NSString *emitAction;
 @property(copy) NSString *emitValue;
@@ -2585,10 +2709,12 @@ static NSString *OTMediaCaptionForMessage(NSDictionary *msg, NSString *url) {
     BOOL dark = OTIsDarkAppearance(self.effectiveAppearance);
     if (_pillMode) {
         NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 0.5, 0.5) xRadius:8 yRadius:8];
-        NSColor *fill = _hovered ? OTColor(0xDFE5F2, 0x3A445E) : OTColor(0xEEF1F8, 0x2F374C);
+        NSColor *fill = _activeReaction
+            ? [OTAccent() colorWithAlphaComponent:dark ? 0.34 : 0.18]
+            : (_hovered ? OTColor(0xDFE5F2, 0x3A445E) : OTColor(0xEEF1F8, 0x2F374C));
         [fill setFill];
         [pill fill];
-        [OTControlStroke() setStroke];
+        [(_activeReaction ? [OTAccent() colorWithAlphaComponent:dark ? 0.55 : 0.35] : OTControlStroke()) setStroke];
         pill.lineWidth = 0.5;
         [pill stroke];
         NSDictionary *attrs = @{
@@ -2599,7 +2725,14 @@ static NSString *OTMediaCaptionForMessage(NSDictionary *msg, NSString *url) {
         [_displayText drawAtPoint:NSMakePoint(round(NSMidX(self.bounds) - tsz.width / 2), round(NSMidY(self.bounds) - tsz.height / 2)) withAttributes:attrs];
         return;
     }
-    if (_hovered || self.highlighted) {
+    if (_activeReaction) {
+        NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 1, 1) xRadius:8 yRadius:8];
+        [[OTAccent() colorWithAlphaComponent:dark ? 0.34 : 0.18] setFill];
+        [pill fill];
+        [[OTAccent() colorWithAlphaComponent:dark ? 0.55 : 0.35] setStroke];
+        pill.lineWidth = 0.5;
+        [pill stroke];
+    } else if (_hovered || self.highlighted) {
         NSColor *fill = self.highlighted ? [OTAccent() colorWithAlphaComponent:dark ? 0.28 : 0.18] : OTHoverFill();
         [fill setFill];
         [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 1, 1) xRadius:8 yRadius:8] fill];
@@ -2667,14 +2800,31 @@ static NSString *OTMediaCaptionForMessage(NSDictionary *msg, NSString *url) {
     }
     return self;
 }
+- (BOOL)becomeFirstResponder {
+    BOOL ok = [super becomeFirstResponder];
+    self.needsDisplay = YES;
+    return ok;
+}
+- (void)textDidBeginEditing:(NSNotification *)note {
+    [super textDidBeginEditing:note];
+    self.needsDisplay = YES;
+}
+- (void)textDidEndEditing:(NSNotification *)note {
+    [super textDidEndEditing:note];
+    self.needsDisplay = YES;
+}
 - (void)drawRect:(NSRect)dirty {
-    CGFloat lw = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast ? 1.0 : 0.5;
+    BOOL focused = self.window && (self.window.firstResponder == self || (self.currentEditor && self.window.firstResponder == self.currentEditor));
+    BOOL increaseContrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
+    CGFloat lw = focused ? 1.5 : (increaseContrast ? 1.0 : 0.5);
     NSRect r = NSInsetRect(self.bounds, lw / 2.0, lw / 2.0);
     NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:r xRadius:_cornerRadius yRadius:_cornerRadius];
     [(_surfaceFill ?: OTColor(0xFFFFFF, 0x181D2B)) setFill];
     [path fill];
-    NSColor *stroke = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast
-        ? NSColor.labelColor : OTColor(0xD3DAE8, 0x353E54);
+    BOOL dark = OTIsDarkAppearance(self.effectiveAppearance);
+    NSColor *stroke = focused
+        ? [OTAccent() colorWithAlphaComponent:dark ? 0.72 : 0.78]
+        : (increaseContrast ? NSColor.labelColor : OTColor(0xD3DAE8, 0x353E54));
     [stroke setStroke];
     path.lineWidth = lw;
     [path stroke];
@@ -2682,9 +2832,73 @@ static NSString *OTMediaCaptionForMessage(NSDictionary *msg, NSString *url) {
 }
 @end
 
+@interface OTLatestButton : NSButton
+@property(nonatomic) NSUInteger unreadCount;
+@property BOOL hovered;
+@end
+@implementation OTLatestButton
+- (instancetype)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        NSTrackingAreaOptions options = NSTrackingMouseEnteredAndExited | NSTrackingInVisibleRect | NSTrackingActiveInKeyWindow;
+        [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:options owner:self userInfo:nil]];
+    }
+    return self;
+}
+- (void)mouseEntered:(NSEvent *)event { _hovered = YES; self.needsDisplay = YES; }
+- (void)mouseExited:(NSEvent *)event { _hovered = NO; self.needsDisplay = YES; }
+- (void)setUnreadCount:(NSUInteger)unreadCount {
+    if (_unreadCount == unreadCount) return;
+    _unreadCount = unreadCount;
+    self.needsDisplay = YES;
+}
+- (void)drawRect:(NSRect)dirty {
+    if (_unreadCount == 0) {
+        [super drawRect:dirty];
+        return;
+    }
+    BOOL dark = OTIsDarkAppearance(self.effectiveAppearance);
+    NSRect pillRect = NSInsetRect(self.bounds, 0.5, 0.5);
+    NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:pillRect xRadius:NSHeight(pillRect) / 2.0 yRadius:NSHeight(pillRect) / 2.0];
+    NSColor *fill = OTSelection();
+    if (self.highlighted) fill = [fill blendedColorWithFraction:0.18 ofColor:NSColor.blackColor];
+    else if (_hovered) fill = [fill blendedColorWithFraction:0.10 ofColor:NSColor.whiteColor];
+    [fill setFill];
+    [pill fill];
+    if (dark) {
+        [[NSColor.whiteColor colorWithAlphaComponent:0.22] setStroke];
+        pill.lineWidth = 0.5;
+        [pill stroke];
+    }
+    NSString *labelText = _unreadCount > 99 ? @"99+ new" : [NSString stringWithFormat:@"%lu new", (unsigned long)_unreadCount];
+    NSDictionary *attrs = @{
+        NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightSemibold],
+        NSForegroundColorAttributeName: NSColor.whiteColor
+    };
+    NSSize tsz = [labelText sizeWithAttributes:attrs];
+    NSImage *chev = [[NSImage imageWithSystemSymbolName:@"chevron.down" accessibilityDescription:nil]
+        imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:11 weight:NSFontWeightBold]];
+    CGFloat iconW = chev ? 12 : 0;
+    CGFloat gap = chev ? 4 : 0;
+    CGFloat contentW = iconW + gap + tsz.width;
+    CGFloat sx = round((NSWidth(self.bounds) - contentW) / 2.0);
+    if (chev) {
+        NSImage *tinted = [[NSImage alloc] initWithSize:chev.size];
+        [tinted lockFocusFlipped:NO];
+        [chev drawInRect:NSMakeRect(0, 0, chev.size.width, chev.size.height) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:NO hints:nil];
+        [NSColor.whiteColor set];
+        NSRectFillUsingOperation(NSMakeRect(0, 0, chev.size.width, chev.size.height), NSCompositingOperationSourceAtop);
+        [tinted unlockFocus];
+        [tinted drawInRect:NSMakeRect(sx, round((NSHeight(self.bounds) - chev.size.height) / 2.0), chev.size.width, chev.size.height)
+                  fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:YES hints:nil];
+    }
+    [labelText drawAtPoint:NSMakePoint(sx + iconW + gap, round((NSHeight(self.bounds) - tsz.height) / 2.0)) withAttributes:attrs];
+}
+@end
+
 @interface OTEmojiPopoverController : NSViewController <NSSearchFieldDelegate>
 @property(copy) NSDictionary *model;
 @property(strong) NSNumber *targetMsgID;
+@property(copy) NSSet<NSString *> *activeReactionKeys;
 @property(copy) void (^onPick)(NSString *action, unsigned long long mid, NSString *value);
 @property(strong) NSSearchField *searchField;
 @property(strong) NSScrollView *scrollView;
@@ -2832,6 +3046,9 @@ static NSString *OTMediaCaptionForMessage(NSDictionary *msg, NSString *url) {
             btn.emitAction = forMsg ? @"React" : @"InsertShortcode";
             btn.emitValue = entry[forMsg ? @"key" : @"glyph"] ?: @"";
             btn.emitMsgID = forMsg ? _targetMsgID.unsignedLongLongValue : 0;
+            BOOL active = forMsg && [_activeReactionKeys containsObject:entry[@"key"] ?: @""];
+            btn.activeReaction = active;
+            btn.accessibilitySelected = active;
             NSString *tip = forMsg
                 ? [NSString stringWithFormat:@"React with %@", entry[@"label"] ?: entry[@"key"]]
                 : [NSString stringWithFormat:@"%@  :%@:", entry[@"label"] ?: @"", entry[@"code"] ?: @""];
@@ -2891,8 +3108,16 @@ static NSString *OTMediaCaptionForMessage(NSDictionary *msg, NSString *url) {
         [_contentDoc addSubview:empty];
         y += 60;
     }
-    CGFloat finalH = MAX(294, y + 4);
-    [_contentDoc setFrameSize:NSMakeSize(286, finalH)];
+    if (forMsg) {
+        CGFloat popH = MIN(356, MAX(156, 50 + y + 2));
+        self.preferredContentSize = NSMakeSize(286, popH);
+        [self.view setFrameSize:NSMakeSize(286, popH)];
+        _scrollView.frame = NSMakeRect(0, 50, 286, MAX(1, popH - 58));
+        [_contentDoc setFrameSize:NSMakeSize(286, MAX(NSHeight(_scrollView.bounds), y + 2))];
+    } else {
+        CGFloat finalH = MAX(294, y + 4);
+        [_contentDoc setFrameSize:NSMakeSize(286, finalH)];
+    }
 }
 @end
 
@@ -2912,7 +3137,8 @@ static NSString *OTMediaCaptionForMessage(NSDictionary *msg, NSString *url) {
     NSMutableDictionary *_offsets;
     NSSearchField *_find;
     NSTextField *_count;
-    NSButton *_latest, *_back, *_findPrev, *_findNext;
+    OTLatestButton *_latest;
+    NSButton *_back, *_findPrev, *_findNext;
     NSView *_findBar;
     NSNumber *_pendingJump;
     NSScrollView *_jumpScroll;
@@ -2922,6 +3148,7 @@ static NSString *OTMediaCaptionForMessage(NSDictionary *msg, NSString *url) {
     OTImageLightbox *_lightbox;
     NSPopover *_emojiPopover;
     OTEmojiPopoverController *_emojiController;
+    __weak NSButton *_emojiAnchor;
     NSInteger _suggestionIndex;
     NSString *_lastSuggestionText;
     NSString *_dismissedSuggestionText;
@@ -2971,8 +3198,12 @@ static NSString *OTMediaCaptionForMessage(NSDictionary *msg, NSString *url) {
         [self addSubview:_topFade];
         _threadScroll = scrollView(self,[self newTimeline],@"Thread replies");
         _offsets = [NSMutableDictionary dictionary];
-        _latest = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"chevron.down" accessibilityDescription:@"Latest message"]
-                                      target:self action:@selector(scrollToLatest)];
+        _latest = [[OTLatestButton alloc] initWithFrame:NSZeroRect];
+        _latest.bordered = NO;
+        _latest.title = @"";
+        _latest.target = self;
+        _latest.action = @selector(scrollToLatest);
+        _latest.image = [NSImage imageWithSystemSymbolName:@"chevron.down" accessibilityDescription:@"Latest message"];
         _latest.accessibilityLabel = _latest.toolTip = @"Latest message";
         _latest.hidden = YES;
         [self addSubview:_latest];
@@ -3258,6 +3489,7 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     button.quickReactActive = NO;
     button.emojiGlyph = NO;
     button.pillTint = nil;
+    button.copiedSerial += 1;
     button.action = @selector(performAction:);
     button.cell.representedObject = event;
     if (button.isAccessibilitySelected) button.accessibilitySelected = NO;
@@ -3349,15 +3581,55 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
     return menu;
 }
 
+- (void)copyCode:(OTChatButton *)sender {
+    NSArray *event = sender.cell.representedObject;
+    if ([event isKindOfClass:NSArray.class] && event.count >= 3 && [event[2] isKindOfClass:NSString.class]) {
+        _emit(@"CopyText", 0, event[2], @"");
+    }
+    sender.title = @"Copied";
+    sender.pillTint = OTColor(0x16794B, 0x5CE09C);
+    sender.needsDisplay = YES;
+    sender.copiedSerial += 1;
+    NSUInteger serial = sender.copiedSerial;
+    __weak OTChatButton *weakBtn = sender;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong OTChatButton *btn = weakBtn;
+        if (!btn || btn.copiedSerial != serial) return;
+        btn.title = @"Copy";
+        btn.pillTint = OTAccent();
+        btn.needsDisplay = YES;
+    });
+}
+
 - (NSViewController *)emojiPopoverControllerForMessage:(NSNumber *)mid {
     OTEmojiPopoverController *controller = [OTEmojiPopoverController new];
     controller.model = _model;
     controller.targetMsgID = mid;
+    if (mid) {
+        NSDictionary *found = findBy(_model[@"messages"], @"id", mid);
+        if (!found) {
+            for (NSDictionary *m in _model[@"messages"]) {
+                found = findBy(m[@"replies"], @"id", mid);
+                if (found) break;
+            }
+        }
+        NSMutableSet<NSString *> *active = [NSMutableSet set];
+        if (found) {
+            if ([found[@"liked_by_me"] boolValue]) [active addObject:@"like"];
+            for (NSDictionary *r in found[@"reactions"]) {
+                if ([r[@"by_me"] boolValue] && [r[@"key"] isKindOfClass:NSString.class]) {
+                    [active addObject:r[@"key"]];
+                }
+            }
+        }
+        controller.activeReactionKeys = active;
+    }
     __weak OTConversation *weakSelf = self;
     controller.onPick = ^(NSString *name, unsigned long long targetID, NSString *value) {
         __strong OTConversation *strongSelf = weakSelf;
         if (!strongSelf) return;
         [strongSelf->_emojiPopover close];
+        strongSelf->_emojiAnchor = nil;
         strongSelf->_emit(name, targetID, value, @"");
         if (!mid) [strongSelf.window makeFirstResponder:strongSelf->_composer];
     };
@@ -3366,17 +3638,22 @@ static NSArray *action(NSString *name, NSNumber *mid, NSString *value) {
 
 - (void)chooseEmoji:(NSButton *)button {
     if (_emojiPopover.shown) {
+        BOOL same = _emojiAnchor == button;
         [_emojiPopover close];
-        return;
+        _emojiAnchor = nil;
+        if (same) return;
     }
     if (!_emojiPopover) {
         _emojiPopover = [NSPopover new];
         _emojiPopover.behavior = NSPopoverBehaviorTransient;
         _emojiPopover.animates = OTMotionEnabled();
     }
-    NSNumber *mid = button.cell.representedObject;
+    NSNumber *mid = [button.cell.representedObject isKindOfClass:NSNumber.class] ? button.cell.representedObject : nil;
     _emojiController = (OTEmojiPopoverController *)[self emojiPopoverControllerForMessage:mid];
+    (void)_emojiController.view;
     _emojiPopover.contentViewController = _emojiController;
+    _emojiPopover.contentSize = _emojiController.preferredContentSize;
+    _emojiAnchor = button;
     [_emojiPopover showRelativeToRect:button.bounds ofView:button preferredEdge:NSRectEdgeMaxY];
 }
 
@@ -3759,8 +4036,10 @@ static CGFloat fileWidth(NSString *name) {
     if ([msg[@"likes"] integerValue] && !findBy(reactions,@"key",@"like"))
         [reactions addObject:@{@"key":@"like",@"count":msg[@"likes"],@"by_me":msg[@"liked_by_me"] ?: @NO}];
     CGFloat x = 0;
+    BOOL drewReaction = NO;
     for (NSDictionary *entry in reactions) {
         if (![entry[@"count"] integerValue]) continue;
+        drewReaction = YES;
         NSString *key = entry[@"key"];
         NSString *glyph = findBy(_model[@"reaction_keys"],@"key",key)[@"glyph"] ?: [NSString stringWithFormat:@":%@:",key];
         NSString *text = [NSString stringWithFormat:@"%@  %@",glyph,entry[@"count"]];
@@ -3781,6 +4060,23 @@ static CGFloat fileWidth(NSString *name) {
         button.toolTip = [NSString stringWithFormat:@"%@ %@ reaction",mine ? @"Remove" : @"Add",key];
         [button setAccessibilityLabel:[NSString stringWithFormat:@"%@, %@ total",button.toolTip,entry[@"count"]]];
         x+=w+5;
+    }
+    if (drewReaction) {
+        if (x+26 > width) { x=0; y+=28; }
+        BOOL dark = OTIsDarkAppearance(self.effectiveAppearance);
+        NSColor *addFill = dark ? [NSColor.whiteColor colorWithAlphaComponent:0.07] : [NSColor.blackColor colorWithAlphaComponent:0.04];
+        OTChatSurface *addChip = surface(card,NSMakeRect(originX+x,y+5,26,24),addFill,12);
+        if (addChip) {
+            addChip.stroke = OTControlStroke();
+            addChip.strokeWidth = 0.5;
+        }
+        OTChatButton *addBtn = (OTChatButton *)[self button:addChip frame:addChip.bounds title:@"Add reaction" icon:@"plus" event:nil];
+        addBtn.hoverCircle = YES;
+        addBtn.image = OTMonoSymbol(@"plus",11,NSFontWeightSemibold,@"Add reaction");
+        addBtn.contentTintColor = OTSecondary();
+        addBtn.cell.representedObject = msg[@"id"];
+        addBtn.action = @selector(chooseEmoji:);
+        x += 31;
     }
     if ([msg[@"replies"] count]) {
         if (x+108 > width && x>0) { y+=28; x=0; }
@@ -3866,10 +4162,11 @@ static NSString *OTFormatCodeLanguage(NSString *lang) {
             y += (kind == 1 || prevKind == 1 || kind == 2 || prevKind == 2) ? 8 : 6;
         }
         if (kind == 1) {
-            NSString *header = OTFormatCodeLanguage(block[@"lang"]);
+            NSString *lang = block[@"lang"];
+            NSString *header = OTFormatCodeLanguage(lang);
             CGFloat textW = MAX(1, width - 20);
-            CGFloat codeH = codeParagraph(nil, text, 0, 0, textW, codeInk, findQuery);
-            CGFloat cardH = 26 + 8 + codeH + 9;
+            CGFloat codeH = codeParagraph(nil, text, 0, 0, textW, codeInk, lang, outgoingBubble, findQuery);
+            CGFloat cardH = 27 + 8 + codeH + 9;
             OTChatSurface *codeCard = surface(card, NSMakeRect(x, y, width, cardH), codeFill, 8);
             if (codeCard) {
                 codeCard.wantsLayer = YES;
@@ -3877,15 +4174,16 @@ static NSString *OTFormatCodeLanguage(NSString *lang) {
                 codeCard.layer.masksToBounds = YES;
                 codeCard.stroke = codeBorder;
                 codeCard.strokeWidth = 0.5;
-                OTChatSurface *band = surface(codeCard, NSMakeRect(0.5, 0.5, MAX(1, width - 1), 24.5), codeHeaderFill, 0);
-                label(band, header, NSMakeRect(10, 4.5, MAX(1, width - 70), 15), 11, NSFontWeightSemibold, headerInk);
-                OTChatButton *copyBtn = (OTChatButton *)[self button:band frame:NSMakeRect(width - 56, 2, 50, 20.5)
+                OTChatSurface *band = surface(codeCard, NSMakeRect(0.5, 0.5, MAX(1, width - 1), 26), codeHeaderFill, 0);
+                label(band, header, NSMakeRect(10, 5.5, MAX(1, width - 78), 15), 11, NSFontWeightSemibold, headerInk);
+                OTChatButton *copyBtn = (OTChatButton *)[self button:band frame:NSMakeRect(width - 64, 2.5, 54, 21)
                                                                title:@"Copy" icon:nil event:action(@"CopyText", nil, text)];
                 copyBtn.pillTint = OTAccent();
+                copyBtn.action = @selector(copyCode:);
                 copyBtn.accessibilityLabel = @"Copy code";
                 copyBtn.toolTip = @"Copy code";
-                surface(codeCard, NSMakeRect(0.5, 25, MAX(1, width - 1), 1), codeDivider, 0);
-                codeParagraph(codeCard, text, 10, 34, textW, codeInk, findQuery);
+                surface(codeCard, NSMakeRect(0.5, 26.5, MAX(1, width - 1), 1), codeDivider, 0);
+                codeParagraph(codeCard, text, 10, 35, textW, codeInk, lang, outgoingBubble, findQuery);
             }
             y += cardH;
         } else if (kind == 2) {
@@ -3959,7 +4257,9 @@ static NSString *OTFormatCodeLanguage(NSString *lang) {
             ? ceil([OTStyledMessageBody(rawBody, 14, NSColor.labelColor, nil, nil, mine, nil)
                 boundingRectWithSize:NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX) options:NSStringDrawingUsesLineFragmentOrigin].size.width)
             : textSpan(rawBody, 14, NSFontWeightRegular);
-        width = MIN(width-30,MIN(570,floor(roomWidth*.82)));
+        width = (hasRichBlocks && roomWidth < 430)
+            ? MAX(120, width - 4)
+            : MIN(width-30,MIN(570,floor(roomWidth*.82)));
         CGFloat padded = natural + (hasMarkdown ? 34 : 30);
         inlineTime = !files && !preview && !hasFooter && !hasRichBlocks && !hasSubject && padded+timeWidth+8 <= width && ![msg[@"body"] containsString:@"\n"];
         if (inlineTime) padded += timeWidth+8;
@@ -4188,7 +4488,7 @@ static NSString *OTFormatCodeLanguage(NSString *lang) {
     if (!thread && !deleted && card) {
         CGFloat sideSpace = bubble ? (mine ? x : (roomWidth - (x + width))) : 0;
         BOOL wideSide = bubble && sideSpace >= 98;
-        BOOL fullReactions = bubble && sideSpace >= 198;
+        BOOL fullReactions = bubble && sideSpace >= 224;
         CGFloat pillY = cardH <= 48 ? y + floor((cardH - 28)/2) : y + 6;
         if (bubble) {
             NSMutableArray<NSButton *> *group = [NSMutableArray array];
@@ -4208,10 +4508,10 @@ static NSString *OTFormatCodeLanguage(NSString *lang) {
                 }
                 if (!picked.count) [picked addObject:@{@"key": @"like", @"glyph": @"👍", @"label": @"Like"}];
                 NSArray *existingReactions = msg[@"reactions"];
-                CGFloat barW = picked.count * 26 + 12 + 26 + 26 + 10;
+                CGFloat barW = picked.count * 26 + 26 + 12 + 26 + 26 + 12;
                 CGFloat barX = mine ? x - barW - 6 : x + width + 6;
                 doc.actionBarFrame = NSMakeRect(barX, pillY, barW, 28);
-                CGFloat cx = barX + 5;
+                CGFloat cx = barX + 6;
                 for (NSDictionary *entry in picked) {
                     NSString *key = entry[@"key"] ?: @"like";
                     NSString *glyph = entry[@"glyph"] ?: @"👍";
@@ -4229,6 +4529,15 @@ static NSString *OTFormatCodeLanguage(NSString *lang) {
                     [group addObject:rb];
                     cx += 26;
                 }
+                NSButton *moreReact = [self button:doc frame:NSMakeRect(cx, pillY + 1, 26, 26)
+                                             title:@"More reactions" icon:@"plus.circle" event:nil];
+                moreReact.image = OTMonoSymbol(@"plus.circle", 13.5, NSFontWeightMedium, @"More reactions");
+                moreReact.contentTintColor = barInk;
+                moreReact.cell.representedObject = mid;
+                moreReact.action = @selector(chooseEmoji:);
+                moreReact.needsDisplay = YES;
+                [group addObject:moreReact];
+                cx += 26;
                 doc.actionDividerX = cx + 6;
                 cx += 12;
                 NSButton *replyBtn = [self button:doc frame:NSMakeRect(cx, pillY + 1, 26, 26)
@@ -4633,10 +4942,14 @@ static NSString *OTFormatCodeLanguage(NSString *lang) {
         bar.radius = 13;
         bar.elevated = YES;
         _findBar = bar;
-        _find = [[NSSearchField alloc] initWithFrame:NSMakeRect(8,7,174,28)];
-        _find.delegate = self;
-        _find.placeholderString = _find.accessibilityLabel = _parent ? @"Find in thread" : @"Find in chat";
-        _find.autoresizingMask = NSViewWidthSizable;
+        OTCleanSearchField *findField = [[OTCleanSearchField alloc] initWithFrame:NSMakeRect(8,7,174,28)];
+        findField.cornerRadius = 7;
+        findField.surfaceFill = OTColor(0xF4F6FB, 0x1A2030);
+        OTStyleSearchPlaceholder(findField, _parent ? @"Find in thread" : @"Find in chat");
+        findField.accessibilityLabel = _parent ? @"Find in thread" : @"Find in chat";
+        findField.delegate = self;
+        findField.autoresizingMask = NSViewWidthSizable;
+        _find = findField;
         [_findBar addSubview:_find];
         _count = [NSTextField labelWithString:@""];
         _count.frame = NSMakeRect(186,13,68,16);
@@ -4656,8 +4969,8 @@ static NSString *OTFormatCodeLanguage(NSString *lang) {
             b.bordered = NO;
             b.frame = NSMakeRect(256+i*29,7,28,28);
             b.tag = (NSInteger[]){-1,1,0}[i];
-            if (i == 0) { _findPrev = b; b.enabled = NO; b.contentTintColor = [OTSecondary() colorWithAlphaComponent:0.35]; }
-            if (i == 1) { _findNext = b; b.enabled = NO; b.contentTintColor = [OTSecondary() colorWithAlphaComponent:0.35]; }
+            if (i == 0) { _findPrev = b; b.enabled = NO; b.contentTintColor = [OTSecondary() colorWithAlphaComponent:0.50]; }
+            if (i == 1) { _findNext = b; b.enabled = NO; b.contentTintColor = [OTSecondary() colorWithAlphaComponent:0.50]; }
             i++;
             b.autoresizingMask = NSViewMinXMargin;
             [_findBar addSubview:b];
@@ -5201,18 +5514,42 @@ static NSString *OTFormatCodeLanguage(NSString *lang) {
     }
     [_chrome finish];
     NSRect visible = self.activeScroll.frame;
-    _latest.frame = NSMakeRect(NSMaxX(visible)-44,NSMaxY(visible)-52,32,32);
-    _latest.image = OTMonoSymbol(@"chevron.down",13.5,NSFontWeightSemibold,@"Latest message");
-    _latest.contentTintColor = NSColor.labelColor;
+    NSUInteger unread = _parent ? 0 : [_model[@"room_unread_count"] unsignedIntegerValue];
+    _latest.unreadCount = unread;
     BOOL liveGlass = [self useGlass] && NSApp.activationPolicy != NSApplicationActivationPolicyProhibited;
-    OTStyleCircle(_latest,[self useGlass]);
-    if (!liveGlass) {
+    if (unread > 0) {
+        NSString *badgeText = unread > 99 ? @"99+ new" : [NSString stringWithFormat:@"%lu new", (unsigned long)unread];
+        CGFloat pillW = MAX(84, textSpan(badgeText, 12, NSFontWeightSemibold) + 34);
+        _latest.frame = NSMakeRect(NSMaxX(visible) - pillW - 12, NSMaxY(visible) - 52, pillW, 32);
+        _latest.image = nil;
+        _latest.accessibilityLabel = [NSString stringWithFormat:@"%lu new %@, jump to latest",
+                                      (unsigned long)unread, unread == 1 ? @"message" : @"messages"];
+        _latest.toolTip = @"Jump to latest (⌘J)";
+        _latest.wantsLayer = YES;
+        _latest.layer.cornerRadius = 16;
+        _latest.layer.backgroundColor = NSColor.clearColor.CGColor;
+        _latest.layer.borderWidth = 0;
         _latest.layer.shadowColor = NSColor.blackColor.CGColor;
-        _latest.layer.shadowOpacity = OTIsDarkAppearance(self.effectiveAppearance) ? 0.52 : 0.24;
+        _latest.layer.shadowOpacity = OTIsDarkAppearance(self.effectiveAppearance) ? 0.50 : 0.24;
         _latest.layer.shadowRadius = 8;
-        _latest.layer.shadowOffset = NSMakeSize(0,-2);
+        _latest.layer.shadowOffset = NSMakeSize(0, -2);
         _latest.layer.masksToBounds = NO;
+    } else {
+        _latest.frame = NSMakeRect(NSMaxX(visible)-44,NSMaxY(visible)-52,32,32);
+        _latest.image = OTMonoSymbol(@"chevron.down",13.5,NSFontWeightSemibold,@"Latest message");
+        _latest.contentTintColor = NSColor.labelColor;
+        _latest.accessibilityLabel = @"Latest message";
+        _latest.toolTip = @"Latest message (⌘J)";
+        OTStyleCircle(_latest,[self useGlass]);
+        if (!liveGlass) {
+            _latest.layer.shadowColor = NSColor.blackColor.CGColor;
+            _latest.layer.shadowOpacity = OTIsDarkAppearance(self.effectiveAppearance) ? 0.52 : 0.24;
+            _latest.layer.shadowRadius = 8;
+            _latest.layer.shadowOffset = NSMakeSize(0,-2);
+            _latest.layer.masksToBounds = NO;
+        }
     }
+    _latest.needsDisplay = YES;
     // Closing a thread and dismissing an inspector can take separate updates.
     if (_pendingJump && _jumpScroll == self.activeScroll && ![_model[@"panel"] length]) {
         [self highlight:_pendingJump in:_jumpScroll.documentView];

@@ -626,12 +626,15 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
         _global.toolTip = @"Search Teams (⌘K)";
         _global.contentTintColor = OTSecondary();
         [_browser addSubview:_global];
-        _search = [NSSearchField new];
-        _search.placeholderString = @"Filter chats";
-        _search.accessibilityLabel = @"Filter conversations";
-        _search.delegate = self;
-        _search.target = self;
-        _search.action = @selector(searchChanged:);
+        OTCleanSearchField *sf = [[OTCleanSearchField alloc] initWithFrame:NSZeroRect];
+        sf.cornerRadius = 15;
+        sf.surfaceFill = OTColor(0xF1F3F8, 0x262D3F);
+        OTStyleSearchPlaceholder(sf, @"Filter chats");
+        sf.accessibilityLabel = @"Filter conversations";
+        sf.delegate = self;
+        sf.target = self;
+        sf.action = @selector(searchChanged:);
+        _search = sf;
         _filter = [[OTSegmentBar alloc] initWithLabels:@[@"All",@"Unread",@"Chats",@"Channels"]
                                                target:self action:@selector(filterChanged:)];
         _filter.control.accessibilityLabel = @"Conversation type";

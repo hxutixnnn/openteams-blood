@@ -767,6 +767,144 @@ static void checkPass6ConversationUX(NSWindow *window, TestConversation *restore
     puts("PASS unread divider, quick-reaction hover bar, emoji popover, composer shortcuts, mention nav, and up-arrow edit");
 }
 
+static void checkPass7ConversationCraft(NSWindow *window, NSView *restoreView) {
+    __block NSString *emittedName = nil;
+    __block NSString *emittedValue = nil;
+    TestConversation *view = [[TestConversation alloc] initWithEmit:^(NSString *name, unsigned long long mid, NSString *value, NSString *extra) {
+        emittedName = name;
+        emittedValue = value;
+    }];
+    window.contentView = view;
+    [window setContentSize:NSMakeSize(960, 720)];
+
+    NSString *swiftBody = [NSString stringWithFormat:
+        @"```swift\n%c%c Parse message\nfunc greet(user: UserProfile) -> String {\n    let count = 42\n    return \"hi\"\n}\n```",
+        '/', '/'];
+    NSString *jsonBody = @"```json\n{\"status\": \"ok\", \"retries\": 3, \"live\": true}\n```";
+    NSMutableDictionary *mSwift = [message(940, swiftBody) mutableCopy];
+    mSwift[@"reactions"] = @[@{@"key": @"like", @"count": @2, @"by_me": @YES}];
+    mSwift[@"replies"] = @[@{@"id": @941, @"sender": @"Jordan", @"body": @"Nice"}];
+    NSMutableDictionary *mJson = [message(942, jsonBody) mutableCopy];
+    NSMutableDictionary *st = [model(41, @[mSwift, mJson]) mutableCopy];
+    st[@"room_unread_count"] = @4;
+    st[@"reaction_keys"] = @[
+        @{@"key": @"like", @"glyph": @"👍", @"label": @"Like"},
+        @{@"key": @"heart", @"glyph": @"❤️", @"label": @"Heart"},
+        @{@"key": @"laugh", @"glyph": @"😄", @"label": @"Laugh"},
+        @{@"key": @"surprised", @"glyph": @"😮", @"label": @"Wow"}
+    ];
+    st[@"custom_emojis"] = @[@{@"display_name": @"ship_it"}];
+    render(view, [st copy]);
+
+    NSTableView *list = find(view, NSTableView.class, nil);
+    NSView *swiftRow = [list viewAtColumn:0 row:1 makeIfNecessary:YES];
+    NSView *jsonRow = [list viewAtColumn:0 row:2 makeIfNecessary:YES];
+    NSTextField *swiftField = nil;
+    for (NSView *card in swiftRow.subviews) {
+        for (NSView *sub in card.subviews) {
+            if ([sub isKindOfClass:NSClassFromString(@"OTChatSurface")]) {
+                for (NSView *leaf in sub.subviews) {
+                    if ([leaf isKindOfClass:NSTextField.class] && [((NSTextField *)leaf).stringValue containsString:@"func greet"]) {
+                        swiftField = (NSTextField *)leaf;
+                    }
+                }
+            }
+        }
+    }
+    assert(swiftField);
+    NSAttributedString *sa = swiftField.attributedStringValue;
+    NSColor *cComment = [sa attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL];
+    NSColor *cKeyword = [sa attribute:NSForegroundColorAttributeName atIndex:[sa.string rangeOfString:@"func"].location effectiveRange:NULL];
+    NSColor *cType = [sa attribute:NSForegroundColorAttributeName atIndex:[sa.string rangeOfString:@"UserProfile"].location effectiveRange:NULL];
+    NSColor *cNumber = [sa attribute:NSForegroundColorAttributeName atIndex:[sa.string rangeOfString:@"42"].location effectiveRange:NULL];
+    NSColor *cString = [sa attribute:NSForegroundColorAttributeName atIndex:[sa.string rangeOfString:@"\"hi\""].location effectiveRange:NULL];
+    assert(cComment && cKeyword && cType && cNumber && cString);
+    assert(![cComment isEqual:cKeyword] && ![cKeyword isEqual:cString] && ![cType isEqual:cNumber]);
+
+    NSTextField *jsonField = nil;
+    for (NSView *card in jsonRow.subviews) {
+        for (NSView *sub in card.subviews) {
+            if ([sub isKindOfClass:NSClassFromString(@"OTChatSurface")]) {
+                for (NSView *leaf in sub.subviews) {
+                    if ([leaf isKindOfClass:NSTextField.class] && [((NSTextField *)leaf).stringValue containsString:@"\"status\""]) {
+                        jsonField = (NSTextField *)leaf;
+                    }
+                }
+            }
+        }
+    }
+    assert(jsonField);
+    NSAttributedString *ja = jsonField.attributedStringValue;
+    NSColor *jKey = [ja attribute:NSForegroundColorAttributeName atIndex:[ja.string rangeOfString:@"\"status\""].location effectiveRange:NULL];
+    NSColor *jVal = [ja attribute:NSForegroundColorAttributeName atIndex:[ja.string rangeOfString:@"\"ok\""].location effectiveRange:NULL];
+    assert(jKey && jVal && ![jKey isEqual:jVal]);
+
+    NSButton *copyBtn = find(swiftRow, NSButton.class, @"Copy");
+    assert(copyBtn);
+    emittedName = emittedValue = nil;
+    [copyBtn performClick:nil];
+    assert([emittedName isEqual:@"CopyText"] && [emittedValue containsString:@"func greet"]);
+    assert([copyBtn.title isEqual:@"Copied"]);
+
+    NSButton *addReactBtn = find(swiftRow, NSButton.class, @"Add reaction");
+    assert(addReactBtn && [addReactBtn.superview isKindOfClass:NSClassFromString(@"OTChatSurface")]);
+
+    NSEvent *enter = [NSEvent enterExitEventWithType:NSEventTypeMouseEntered location:NSZeroPoint modifierFlags:0
+        timestamp:0 windowNumber:window.windowNumber context:nil eventNumber:1 trackingNumber:0 userData:NULL];
+    [swiftRow mouseEntered:enter];
+    NSButton *moreReactBtn = find(swiftRow, NSButton.class, @"More reactions");
+    NSView *card = [find(swiftRow, NSTextField.class, @"Avery") superview];
+    assert(moreReactBtn && card && NSContainsRect(swiftRow.bounds, moreReactBtn.frame) && !NSIntersectsRect(card.frame, moreReactBtn.frame));
+
+    NSViewController *msgPop = [view emojiPopoverControllerForMessage:@940];
+    assert(msgPop.view && msgPop.preferredContentSize.height < 356);
+    BOOL foundActiveLike = NO;
+    NSMutableArray<NSView *> *q = [NSMutableArray arrayWithObject:msgPop.view];
+    while (q.count) {
+        NSView *v = q.firstObject;
+        [q removeObjectAtIndex:0];
+        if ([v isKindOfClass:NSButton.class] && [v.accessibilityLabel isEqual:@"React with Like"]) {
+            foundActiveLike = ((NSButton *)v).isAccessibilitySelected;
+        }
+        [q addObjectsFromArray:v.subviews];
+    }
+    assert(foundActiveLike);
+
+    [view showFind];
+    NSSearchField *findField = find(view, NSSearchField.class, nil);
+    assert(findField && [findField isKindOfClass:NSClassFromString(@"OTCleanSearchField")]);
+    findField.stringValue = @"greet";
+    [NSNotificationCenter.defaultCenter postNotificationName:NSControlTextDidChangeNotification object:findField];
+    [view layoutSubtreeIfNeeded];
+    NSView *hlRow = [(NSTableView *)find(view, NSTableView.class, nil) viewAtColumn:0 row:1 makeIfNecessary:YES];
+    NSTextField *hlSwift = nil;
+    for (NSView *c in hlRow.subviews) {
+        for (NSView *sub in c.subviews) {
+            if ([sub isKindOfClass:NSClassFromString(@"OTChatSurface")]) {
+                for (NSView *leaf in sub.subviews) {
+                    if ([leaf isKindOfClass:NSTextField.class] && [((NSTextField *)leaf).stringValue containsString:@"func greet"]) {
+                        hlSwift = (NSTextField *)leaf;
+                    }
+                }
+            }
+        }
+    }
+    assert(hlSwift && [hlSwift.attributedStringValue attribute:NSBackgroundColorAttributeName atIndex:[hlSwift.stringValue rangeOfString:@"greet"].location effectiveRange:NULL]);
+    [view closeFind];
+
+    NSButton *latestBtn = nil;
+    for (NSView *sub in view.subviews) {
+        if ([sub isKindOfClass:NSClassFromString(@"OTLatestButton")]) latestBtn = (NSButton *)sub;
+    }
+    assert(latestBtn && NSWidth(latestBtn.frame) >= 80 && [latestBtn.accessibilityLabel containsString:@"4 new messages"]);
+    st[@"room_unread_count"] = @0;
+    render(view, [st copy]);
+    assert(NSWidth(latestBtn.frame) == 32 && NSHeight(latestBtn.frame) == 32);
+
+    window.contentView = restoreView;
+    puts("PASS syntax-highlighted code cards, Copied feedback, More reactions popover, footer +, OTCleanSearchField find, and unread jump pill");
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -1136,6 +1274,7 @@ int main(void) {
         checkInlineMediaUI(view);
         checkRichFormattingAndLinks(window, view);
         checkPass6ConversationUX(window, view);
+        checkPass7ConversationCraft(window, view);
         render(view,@{@"rooms":@[],@"composer":@"",@"thread_composer":@"",@"edit_field":@""});
         assert(!find(view,NSTableView.class,nil));
         puts("PASS conversation scrolling, reuse, menu actions, thread, resize and empty states");
