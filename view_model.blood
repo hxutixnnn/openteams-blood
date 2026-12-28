@@ -261,6 +261,8 @@ struct DesktopView {
     room_presence: str = ""
     room_status_note: str = ""
     room_loaded: bool = false
+    room_unread_divider: u64 = 0
+    room_unread_count: u64 = 0
     room_members: Vec<str> = Vec.new<str>()
     show_undo: bool = false
     rooms: Vec<RoomRow>
@@ -302,6 +304,7 @@ struct DesktopView {
     tab_app_field: str
     forward_note: str
     forward_msg_sender: str = ""
+    forward_msg_subject: str = ""
     forward_msg_excerpt: str = ""
     forward_msg_image_url: str = ""
     forward_msg_image_count: u64 = 0
@@ -357,6 +360,21 @@ priv fn populate_rooms(mut model: DesktopView, s: State) {
     model.room_status_note = if room.kind == .Channel { "" } else { room.status_note.clone() }
     model.room_loaded = room.messages_loaded
     model.room_members = room.member_names.clone()
+    if room.unread_divider_count > 0 && !room.messages.is_empty() {
+        let matched: u64 = 0
+        let first_id: u64 = 0
+        let i = room.messages.len()
+        while i > 0 && matched < room.unread_divider_count {
+            i -= 1
+            let candidate = room.messages[i]
+            if !candidate.deleted && !candidate.from_me {
+                first_id = candidate.id
+                matched += 1
+            }
+        }
+        model.room_unread_divider = first_id
+        model.room_unread_count = matched
+    }
     model.show_undo = current_message(s, s.deleted_undo_chat, s.deleted_undo_remote).is_some()
     model.messages = Vec.with_capacity<MessageRow>(room.messages.len())
     for i in 0..room.messages.len() {
@@ -375,10 +393,17 @@ priv fn populate_rooms(mut model: DesktopView, s: State) {
             if room.messages[i].id == fmid {
                 let fm = room.messages[i]
                 model.forward_msg_sender = fm.sender.clone()
+                model.forward_msg_subject = if fm.deleted { "" } else { fm.subject.clone() }
+                let sub_prefix = if !fm.deleted && !fm.subject.is_empty() { "${fm.subject}\n" } else { "" }
+                let clean_body = if !sub_prefix.is_empty() && fm.body.starts_with(sub_prefix) {
+                    fm.body[sub_prefix.len()..fm.body.len()].clone()
+                } else {
+                    fm.body.clone()
+                }
                 model.forward_msg_excerpt = if fm.deleted {
                     "This message has been deleted"
-                } else if !fm.body.trim().is_empty() && fm.body != "[Attachment]" {
-                    teams.excerpt_for(fm.body)
+                } else if !clean_body.trim().is_empty() && clean_body != "[Attachment]" {
+                    teams.excerpt_for(clean_body)
                 } else if !fm.file_attachments.is_empty() {
                     fm.file_attachments[0].name.clone()
                 } else if !fm.attachments.is_empty() {

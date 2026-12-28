@@ -204,7 +204,7 @@ priv fn notification(body: str, account: str) -> Option<RealtimeEvent> fails { s
         return .Some(RealtimeEvent.ReadReceipt { chat_id: move chat, by_me: mine(user, account), through_ms: through })
     }
     if typ == "NewMessage" && (mt == "Text" || mt == "RichText/Html") && !sender.is_empty() && !mine(sender, account) {
-        let preview = one_line(openteams_blood.teams.parse_message_content(mt, content).text)
+        let preview = one_line(openteams_blood.teams.parse_message_plain(mt, content))
         let kind = try { message_kind(r, account)? } catch { std.json.Bad { .. } => "message" }
         let id = r.str_or("id", "")?
         if id.is_empty() { return .Some(RealtimeEvent.Refresh { chat_id: move chat }) }

@@ -174,7 +174,7 @@ priv fn read_hit(src: std.json.Cursor) -> Option<SearchHit> fails { std.json.Bad
     if sender.is_empty() { sender = sender_name(src, "From")? }
     let title = src.str_or("ConversationTopic", "")?
     if title.is_empty() { title = sender.clone() }
-    let preview = openteams_blood.teams.parse_html_content(src.str_or("Preview", "")?).text
+    let preview = openteams_blood.teams.parse_html_plain(src.str_or("Preview", "")?)
     .Some(SearchHit { chat: move chat, id: move id, sender: move sender, title: move title, preview: move preview })
 }
 

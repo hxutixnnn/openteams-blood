@@ -247,6 +247,193 @@ pub struct RootMessageArgs {
     pub files_json: str = ""
 }
 
+priv fn is_ws_byte(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn is_md_word_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b >= 128u8
+}
+
+priv fn escape_html_bytes(mut out: Vec<u8>, s: str) {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 38u8 { push_str_bytes(mut out, "&amp;") }
+        else if b == 60u8 { push_str_bytes(mut out, "&lt;") }
+        else if b == 62u8 { push_str_bytes(mut out, "&gt;") }
+        else if b == 34u8 { push_str_bytes(mut out, "&quot;") }
+        else if b == 39u8 { push_str_bytes(mut out, "&#39;") }
+        else { out.push(b) }
+    }
+}
+
+priv fn render_inline_md(line: str, mut out: Vec<u8>) -> bool {
+    let changed = false
+    let n = line.len()
+    let i: u64 = 0
+    while i < n {
+        let b = line.byte(i)
+        if b == 96u8 {
+            let close: Option<u64> = .None
+            for j in (i + 1u64)..n {
+                if line.byte(j) == 10u8 { break }
+                if line.byte(j) == 96u8 {
+                    close = .Some(j)
+                    break
+                }
+            }
+            if close is .Some(end) && end > i + 1u64 {
+                push_str_bytes(mut out, "<code>")
+                escape_html_bytes(mut out, line[(i + 1u64)..end])
+                push_str_bytes(mut out, "</code>")
+                changed = true
+                i = end + 1u64
+                continue
+            }
+        } else if (b == 42u8 || b == 126u8) && i + 1u64 < n && line.byte(i + 1u64) == b {
+            if i + 2u64 < n && !is_ws_byte(line.byte(i + 2u64)) {
+                let close: Option<u64> = .None
+                for j in (i + 2u64)..(n - 1u64) {
+                    if line.byte(j) == 10u8 { break }
+                    if line.byte(j) == b && line.byte(j + 1u64) == b && j > i + 2u64 && !is_ws_byte(line.byte(j - 1u64)) {
+                        close = .Some(j)
+                        break
+                    }
+                }
+                if close is .Some(end) {
+                    let tag = if b == 42u8 { "strong" } else { "s" }
+                    push_str_bytes(mut out, "<${tag}>")
+                    escape_html_bytes(mut out, line[(i + 2u64)..end])
+                    push_str_bytes(mut out, "</${tag}>")
+                    changed = true
+                    i = end + 2u64
+                    continue
+                }
+            }
+        } else if b == 42u8 && i + 1u64 < n {
+            let next = line.byte(i + 1u64)
+            let ok_before = i == 0u64 || !is_md_word_byte(line.byte(i - 1u64))
+            let ok_after_open = next != 42u8 && !is_ws_byte(next)
+            if ok_before && ok_after_open {
+                let close: Option<u64> = .None
+                for j in (i + 1u64)..n {
+                    let ch = line.byte(j)
+                    if ch == 10u8 { break }
+                    if ch == 42u8 {
+                        let double_star = j + 1u64 < n && line.byte(j + 1u64) == 42u8
+                        let prev_ws = is_ws_byte(line.byte(j - 1u64))
+                        let ok_after_close = j + 1u64 == n || !is_md_word_byte(line.byte(j + 1u64))
+                        if !double_star && !prev_ws && ok_after_close && j > i + 1u64 {
+                            close = .Some(j)
+                            break
+                        }
+                    }
+                }
+                if close is .Some(end) {
+                    push_str_bytes(mut out, "<em>")
+                    escape_html_bytes(mut out, line[(i + 1u64)..end])
+                    push_str_bytes(mut out, "</em>")
+                    changed = true
+                    i = end + 1u64
+                    continue
+                }
+            }
+        }
+        if b == 38u8 { push_str_bytes(mut out, "&amp;") }
+        else if b == 60u8 { push_str_bytes(mut out, "&lt;") }
+        else if b == 62u8 { push_str_bytes(mut out, "&gt;") }
+        else if b == 34u8 { push_str_bytes(mut out, "&quot;") }
+        else if b == 39u8 { push_str_bytes(mut out, "&#39;") }
+        else { out.push(b) }
+        i += 1u64
+    }
+    changed
+}
+
+pub fn markdown_to_teams_html(text: str) -> str {
+    if !text.contains("`") && !text.contains("*") && !text.contains("~~") && !text.starts_with("> ") && !text.contains("\n> ") {
+        return ""
+    }
+    let raw_lines = text.split("\n")
+    let out = Vec.with_capacity<u8>(text.len() + 32u64)
+    let has_formatting = false
+    let i: u64 = 0
+    while i < raw_lines.len() {
+        let line = raw_lines[i]
+        let trimmed = line.trim()
+        if trimmed.starts_with("```") {
+            let code_lines = Vec.new<str>()
+            let j = i + 1u64
+            let closed = false
+            while j < raw_lines.len() {
+                if raw_lines[j].trim().starts_with("```") {
+                    closed = true
+                    j += 1u64
+                    break
+                }
+                code_lines.push(raw_lines[j].clone())
+                j += 1u64
+            }
+            if closed {
+                push_str_bytes(mut out, "<pre><code>")
+                for k in 0..code_lines.len() {
+                    if k > 0u64 { out.push(10u8) }
+                    escape_html_bytes(mut out, code_lines[k])
+                }
+                push_str_bytes(mut out, "</code></pre>")
+                has_formatting = true
+                i = j
+                continue
+            }
+        }
+        if line.starts_with("> ") {
+            let q_lines = Vec.new<str>()
+            let j = i
+            while j < raw_lines.len() {
+                if raw_lines[j].starts_with("> ") {
+                    let ql = raw_lines[j]
+                    q_lines.push(ql[2..ql.len()].clone())
+                    j += 1u64
+                } else {
+                    break
+                }
+            }
+            push_str_bytes(mut out, "<blockquote><p>")
+            for k in 0..q_lines.len() {
+                if k > 0u64 { push_str_bytes(mut out, "<br>") }
+                let _ = render_inline_md(q_lines[k], mut out)
+            }
+            push_str_bytes(mut out, "</p></blockquote>")
+            has_formatting = true
+            i = j
+            continue
+        }
+        let p_lines = Vec.new<str>()
+        let j = i
+        while j < raw_lines.len() {
+            let pl = raw_lines[j]
+            if pl.trim().starts_with("```") || pl.starts_with("> ") { break }
+            p_lines.push(pl.clone())
+            j += 1u64
+        }
+        if p_lines.len() == 0u64 {
+            i += 1u64
+            continue
+        }
+        push_str_bytes(mut out, "<p>")
+        for k in 0..p_lines.len() {
+            if k > 0u64 { push_str_bytes(mut out, "<br>") }
+            if render_inline_md(p_lines[k], mut out) {
+                has_formatting = true
+            }
+        }
+        push_str_bytes(mut out, "</p>")
+        i = j
+    }
+    if !has_formatting { return "" }
+    try { std.text.from_utf8_slice(out)? } catch { std.Malformed { .. } => escape_html(text) }
+}
+
 pub fn build_root_message_body(sess: openteams_blood.auth.TeamsSession, args: RootMessageArgs) -> str {
     let sender = "8:orgid:${sess.account_id}"
     let cid = json_escape(args.chat_id)
@@ -267,7 +454,9 @@ pub fn build_root_message_body(sess: openteams_blood.auth.TeamsSession, args: Ro
 pub fn build_reply_message_body(sess: openteams_blood.auth.TeamsSession, chat_id: str, client_id: str, text: str, parent: ReplyTarget, iso_now: str) -> str {
     let sender = "8:orgid:${sess.account_id}"
     let qtd_raw = "[{\"messageId\":\"${json_escape(parent.remote_id)}\",\"sender\":\"${json_escape(parent.sender_id)}\",\"time\":${parent.arrival_ms}}]"
-    let block_html = "<blockquote itemscope=\"\" itemtype=\"http://schema.skype.com/Reply\" itemid=\"${escape_html(parent.remote_id)}\"><strong itemprop=\"mri\" itemid=\"${escape_html(parent.sender_id)}\">${escape_html(parent.sender)}</strong><span itemprop=\"time\" itemid=\"${parent.arrival_ms}\"></span><p itemprop=\"preview\">${escape_html(parent.preview)}</p></blockquote><p>${escape_html(text)}</p>"
+    let rich = markdown_to_teams_html(text)
+    let tail = if rich.is_empty() { "<p>${escape_html(text)}</p>" } else { rich }
+    let block_html = "<blockquote itemscope=\"\" itemtype=\"http://schema.skype.com/Reply\" itemid=\"${escape_html(parent.remote_id)}\"><strong itemprop=\"mri\" itemid=\"${escape_html(parent.sender_id)}\">${escape_html(parent.sender)}</strong><span itemprop=\"time\" itemid=\"${parent.arrival_ms}\"></span><p itemprop=\"preview\">${escape_html(parent.preview)}</p></blockquote>${tail}"
     let cid = json_escape(chat_id)
     let cmid = json_escape(client_id)
     let dname = json_escape(sess.display_name)
@@ -281,11 +470,15 @@ pub fn build_edit_message_body(sess: openteams_blood.auth.TeamsSession, chat_id:
     let dname = if req.sender_name.is_empty() { sess.display_name.clone() } else { req.sender_name.clone() }
     let cmid = if req.client_msg_id.is_empty() { req.remote_msg_id.clone() } else { req.client_msg_id.clone() }
     let arr = if req.arrival_iso.is_empty() { iso_now.clone() } else { req.arrival_iso.clone() }
+    let rich = markdown_to_teams_html(text)
+    let has_html = !rich.is_empty()
+    let body = if has_html { json_escape(rich) } else { json_escape(text) }
+    let msg_type = if has_html { "RichText/Html" } else { "Text" }
     let cid = json_escape(chat_id)
     let rid = json_escape(req.remote_msg_id)
     let ts = json_escape(arr)
     let ver = json_escape(iso_now)
-    "{\"id\":\"${rid}\",\"type\":\"Message\",\"conversationid\":\"${cid}\",\"conversationLink\":\"blah/${cid}\",\"from\":\"${json_escape(sender)}\",\"fromUserId\":\"${json_escape(sender)}\",\"composetime\":\"${ts}\",\"originalarrivaltime\":\"${ts}\",\"content\":\"${json_escape(text)}\",\"messagetype\":\"Text\",\"contenttype\":\"Text\",\"imdisplayname\":\"${json_escape(dname)}\",\"clientmessageid\":\"${json_escape(cmid)}\",\"callId\":\"\",\"state\":0,\"version\":\"${ver}\",\"amsreferences\":[],\"properties\":{\"edittime\":${now_ms},\"formatVariant\":\"TEAMS\"}}"
+    "{\"id\":\"${rid}\",\"type\":\"Message\",\"conversationid\":\"${cid}\",\"conversationLink\":\"blah/${cid}\",\"from\":\"${json_escape(sender)}\",\"fromUserId\":\"${json_escape(sender)}\",\"composetime\":\"${ts}\",\"originalarrivaltime\":\"${ts}\",\"content\":\"${body}\",\"messagetype\":\"${msg_type}\",\"contenttype\":\"Text\",\"imdisplayname\":\"${json_escape(dname)}\",\"clientmessageid\":\"${json_escape(cmid)}\",\"callId\":\"\",\"state\":0,\"version\":\"${ver}\",\"amsreferences\":[],\"properties\":{\"edittime\":${now_ms},\"formatVariant\":\"TEAMS\"}}"
 }
 
 priv fn build_add_reaction_body(key: str, now_ms: i64) -> str {

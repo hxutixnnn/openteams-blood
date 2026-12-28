@@ -142,7 +142,7 @@
         [NSGraphicsContext saveGraphicsState];
         [clip addClip];
         CGFloat iw = _thumbImage.size.width, ih = _thumbImage.size.height;
-        CGFloat scale = MAX(bw / iw, bh / ih);
+        CGFloat scale = (iw / ih > 1.55 || ih / iw > 1.55) ? MIN(bw / iw, bh / ih) : MAX(bw / iw, bh / ih);
         CGFloat dw = iw * scale, dh = ih * scale;
         NSRect dest = NSMakeRect((bw - dw) / 2.0, (bh - dh) / 2.0, dw, dh);
         [_thumbImage drawInRect:dest fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:YES hints:nil];
@@ -338,7 +338,7 @@ static const CGFloat OTInset = 16;
         [NSGraphicsContext saveGraphicsState];
         [clip addClip];
         CGFloat iw = _thumbImage.size.width, ih = _thumbImage.size.height;
-        CGFloat scale = MAX(bw / iw, bh / ih);
+        CGFloat scale = (iw / ih > 1.55 || ih / iw > 1.55) ? MIN(bw / iw, bh / ih) : MAX(bw / iw, bh / ih);
         CGFloat dw = iw * scale, dh = ih * scale;
         [_thumbImage drawInRect:NSMakeRect((bw - dw) / 2.0, (bh - dh) / 2.0, dw, dh)
                        fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:YES hints:nil];
@@ -515,6 +515,9 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
     NSArray *_matches;
     NSImage *_previewImage;
     NSData *_previewImageData;
+    NSSearchField *_forwardFilterField;
+    NSString *_forwardFilter;
+    BOOL _showAllMedia;
 }
 
 - (BOOL)isFlipped { return YES; }
@@ -523,13 +526,14 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
 }
 - (void)updateFieldColors {
     [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
-        if (!self->_field) return;
-        if ([self->_field isKindOfClass:NSSearchField.class]) {
-            self->_field.layer.backgroundColor = OTColor(0xFFFFFF,0x262C3D).CGColor;
-            self->_field.layer.borderColor = OTControlStroke().CGColor;
-        } else {
-            self->_field.layer.backgroundColor = OTColor(0xFFFFFF,0x181D2B).CGColor;
-            self->_field.layer.borderColor = OTColor(0xD3DAE8,0x353E54).CGColor;
+        if (self->_field) {
+            if ([self->_field isKindOfClass:NSSearchField.class]) {
+                self->_field.layer.backgroundColor = OTColor(0xFFFFFF,0x262C3D).CGColor;
+                self->_field.layer.borderColor = OTControlStroke().CGColor;
+            } else {
+                self->_field.layer.backgroundColor = OTColor(0xFFFFFF,0x181D2B).CGColor;
+                self->_field.layer.borderColor = OTColor(0xD3DAE8,0x353E54).CGColor;
+            }
         }
     }];
 }
@@ -990,6 +994,13 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
 }
 
 - (void)controlTextDidChange:(NSNotification *)note {
+    if (note.object == _forwardFilterField) {
+        if (![(NSTextView *)_forwardFilterField.currentEditor hasMarkedText]) {
+            _forwardFilter = [_forwardFilterField.stringValue copy];
+            [self renderBody];
+        }
+        return;
+    }
     if (note.object != _field || [(NSTextView *)_field.currentEditor hasMarkedText]) return;
     _lastText = _field.stringValue;
     [self updateFieldButtonEnabled];
@@ -1044,7 +1055,7 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
         NSString *roomName = item[@"title"] ?: @"";
         NSString *senderName = item[@"sender"] ?: @"";
         NSString *heading = OTJoined(@[roomName, senderName]);
-        NSString *preview = [item[@"preview"] stringByReplacingOccurrencesOfString:@"\n" withString:@" "] ?: @"";
+        NSString *preview = OTStripMarkdownSummary(item[@"preview"]);
         NSString *identifier = item[saved ? @"message_id" : @"id"];
         NSString *action = identifier.length ? @"Go to message" : @"Open conversation";
         CGFloat offset = _bodyWidth >= 258 ? 44 : 0;
@@ -1425,15 +1436,16 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
 
 - (void)forward {
     NSString *qSender = _state[@"forward_msg_sender"];
-    NSString *qExcerpt = _state[@"forward_msg_excerpt"];
+    NSString *qSubject = OTStripMarkdownSummary(_state[@"forward_msg_subject"]);
+    NSString *qExcerpt = OTStripMarkdownSummary(_state[@"forward_msg_excerpt"]);
     NSString *imgURL = _state[@"forward_msg_image_url"];
     NSUInteger imgCount = [_state[@"forward_msg_image_count"] unsignedIntegerValue];
     BOOL hasThumb = [imgURL isKindOfClass:NSString.class] && imgURL.length > 0;
-    if (([qSender isKindOfClass:NSString.class] && qSender.length) || ([qExcerpt isKindOfClass:NSString.class] && qExcerpt.length) || hasThumb) {
+    if (([qSender isKindOfClass:NSString.class] && qSender.length) || qSubject.length || qExcerpt.length || hasThumb) {
         OTInspectorQuoteCard *card = [OTInspectorQuoteCard new];
         CGFloat padX = 16;
         CGFloat padR = 12;
-        CGFloat textW = MAX(1, _bodyWidth - padX - padR - (hasThumb ? 66 : 0));
+        CGFloat textW = MAX(1, _bodyWidth - padX - padR - (hasThumb ? 80 : 0));
         CGFloat cy = 9;
         NSImageView *icon = [[NSImageView alloc] initWithFrame:NSMakeRect(padX,cy+2,13,13)];
         icon.image = [[NSImage imageWithSystemSymbolName:@"quote.bubble.fill" accessibilityDescription:nil]
@@ -1449,10 +1461,20 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
         sender.frame = NSMakeRect(padX+18,cy,MAX(1,textW-18),16);
         [card addSubview:sender];
         cy += 19;
-        if ([qExcerpt isKindOfClass:NSString.class] && qExcerpt.length) {
+        if (qSubject.length) {
+            NSTextField *subject = [NSTextField wrappingLabelWithString:qSubject];
+            subject.font = [NSFont systemFontOfSize:13 weight:NSFontWeightBold];
+            subject.textColor = NSColor.labelColor;
+            subject.selectable = YES;
+            CGFloat sh = ceil([subject.cell cellSizeForBounds:NSMakeRect(0,0,textW,CGFLOAT_MAX)].height);
+            subject.frame = NSMakeRect(padX,cy,textW,sh+1);
+            [card addSubview:subject];
+            cy += sh + 3;
+        }
+        if (qExcerpt.length) {
             NSTextField *excerpt = [NSTextField wrappingLabelWithString:qExcerpt];
             excerpt.font = [NSFont systemFontOfSize:12.5];
-            excerpt.textColor = NSColor.labelColor;
+            excerpt.textColor = qSubject.length ? OTSecondary() : NSColor.labelColor;
             excerpt.selectable = YES;
             CGFloat eh = ceil([excerpt.cell cellSizeForBounds:NSMakeRect(0,0,textW,CGFLOAT_MAX)].height);
             excerpt.frame = NSMakeRect(padX,cy,textW,eh+1);
@@ -1462,7 +1484,7 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
         CGFloat cardH = hasThumb ? MAX(64, cy + 8) : (cy + 8);
         if (hasThumb) {
             [OTMediaStore.shared loadURL:imgURL graphURL:OTSharePointGraphImageURL(qExcerpt, imgURL) forceRetry:NO];
-            OTForwardThumbView *thumbView = [[OTForwardThumbView alloc] initWithFrame:NSMakeRect(_bodyWidth - 66, round((cardH - 42) / 2), 56, 42)];
+            OTForwardThumbView *thumbView = [[OTForwardThumbView alloc] initWithFrame:NSMakeRect(_bodyWidth - 82, round((cardH - 42) / 2), 70, 42)];
             thumbView.thumbImage = [OTMediaStore.shared cachedImageForURL:imgURL];
             thumbView.extraCount = imgCount > 1 ? imgCount - 1 : 0;
             thumbView.accessibilityLabel = imgCount > 1
@@ -1475,11 +1497,30 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
         _y += NSHeight(card.frame) + 12;
     }
     [self field:@"Optional note" key:@"forward_note" event:@"ForwardNoteChange" submit:nil title:nil];
+    if (!_forwardFilterField) {
+        OTCleanSearchField *sf = [[OTCleanSearchField alloc] initWithFrame:NSZeroRect];
+        sf.cornerRadius = 8;
+        OTStyleSearchPlaceholder(sf, @"Filter conversations");
+        sf.accessibilityLabel = @"Filter conversations";
+        sf.delegate = self;
+        _forwardFilterField = sf;
+        [_body addSubview:_forwardFilterField];
+    }
+    _forwardFilterField.frame = NSMakeRect(self.bodyInset, _y, _bodyWidth, 30);
+    _y += 42;
     [self title:@"Send to"];
-    if ([_state[@"rooms"] count] < 2) [self detail:@"No other conversations available."];
-    NSDictionary<NSString *, NSString *> *presenceMap = [self presenceByName];
+    NSString *filter = [_forwardFilter stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSMutableArray<NSDictionary *> *targets = [NSMutableArray array];
     for (NSDictionary *room in _state[@"rooms"]) {
         if ([room[@"index"] isEqual:_state[@"selected_room"]]) continue;
+        if (filter.length && ![room[@"title"] localizedCaseInsensitiveContainsString:filter] &&
+            ![room[@"topic"] localizedCaseInsensitiveContainsString:filter]) continue;
+        [targets addObject:room];
+    }
+    if ([_state[@"rooms"] count] < 2) [self detail:@"No other conversations available."];
+    else if (!targets.count) [self detail:@"No matching conversations."];
+    NSDictionary<NSString *, NSString *> *presenceMap = [self presenceByName];
+    for (NSDictionary *room in targets) {
         OTInspectorButton *send = [self button:@"Forward" event:@"ConfirmForward"];
         send.number = [room[@"id"] unsignedLongLongValue];
         send.image = [NSImage imageWithSystemSymbolName:@"paperplane.fill" accessibilityDescription:nil];
@@ -1731,6 +1772,11 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
     [self placeActions:actions at:NSMinY(open.frame)+1 context:title];
 }
 
+- (void)toggleShowAllMedia:(id)sender {
+    _showAllMedia = !_showAllMedia;
+    [self renderBody];
+}
+
 - (void)info {
     BOOL channel = [_state[@"room_channel"] boolValue];
     NSArray *members = _state[@"room_members"];
@@ -1793,7 +1839,7 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
     if (mediaItems.count) {
         [self separator];
         [self title:[NSString stringWithFormat:@"Media (%lu)", (unsigned long)mediaItems.count]];
-        NSUInteger shownMedia = MIN(mediaItems.count, 9u);
+        NSUInteger shownMedia = _showAllMedia ? mediaItems.count : MIN(mediaItems.count, 9u);
         CGFloat gutter = 6;
         CGFloat cell = MAX(48, floor((_bodyWidth - gutter * 2) / 3));
         CGFloat startY = _y;
@@ -1823,8 +1869,14 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
         }
         NSUInteger rowCount = (shownMedia + 2) / 3;
         _y = startY + rowCount * cell + (rowCount > 1 ? (rowCount - 1) * gutter : 0) + 10;
-        if (mediaItems.count > shownMedia) {
-            [self detail:[NSString stringWithFormat:@"+%lu more", (unsigned long)(mediaItems.count - shownMedia)]];
+        if (mediaItems.count > 9u) {
+            NSString *toggleTitle = _showAllMedia
+                ? @"Show less"
+                : [NSString stringWithFormat:@"Show all (%lu)", (unsigned long)mediaItems.count];
+            OTInspectorButton *toggle = [self button:toggleTitle event:@""];
+            toggle.target = self;
+            toggle.action = @selector(toggleShowAllMedia:);
+            [self buttons:@[toggle]];
         }
     }
     for (NSString *section in @[@"Files",@"Links"]) {
@@ -1855,9 +1907,13 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
     BOOL roomPanel = state[@"hasRoom"] != nil;
     // Keep the controls mounted between loading and results, including the live field editor.
     for (NSView *view in _body.subviews.copy)
-        if (view != _field && view != _fieldButton && view != _searchHint) [view removeFromSuperview];
+        if (view != _field && view != _fieldButton && view != _searchHint && view != _forwardFilterField) [view removeFromSuperview];
     _y = 16;
-    if (roomPanel && !(hasRoom && [panel isEqual:@"info"])) [self title:hasRoom ? state[@"room_title"] : @"Select a conversation first."];
+    if (roomPanel && !(hasRoom && [panel isEqual:@"info"])) {
+        NSString *roomHeading = !hasRoom ? @"Select a conversation first."
+            : ([panel isEqual:@"forward"] ? [@"From " stringByAppendingString:state[@"room_title"] ?: @""] : state[@"room_title"]);
+        [self title:roomHeading];
+    }
     if ([panel isEqual:@"search"]) [self search];
     if ([panel isEqual:@"info"] && hasRoom) [self info];
     if ([panel isEqual:@"status"]) [self status];
@@ -1903,6 +1959,11 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
         _field = nil;
         _fieldKey = nil;
         _lastText = nil;
+        _forwardFilterField.delegate = nil;
+        [_forwardFilterField removeFromSuperview];
+        _forwardFilterField = nil;
+        _forwardFilter = nil;
+        _showAllMedia = NO;
     }
     if (!titles[panel]) {
         if (!_state) return;
@@ -1917,7 +1978,7 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
         @"people": @[@"last_invitation", @"contacts_list", @"selected_profile", @"rooms"],
         @"meetings": @[@"last_meeting", @"calendar_events"],
         @"tabs": @[@"chat_tabs"],
-        @"forward": @[@"rooms", @"selected_room", @"forward_msg_sender", @"forward_msg_excerpt", @"forward_msg_image_url", @"forward_msg_image_count"],
+        @"forward": @[@"rooms", @"selected_room", @"forward_msg_sender", @"forward_msg_subject", @"forward_msg_excerpt", @"forward_msg_image_url", @"forward_msg_image_count"],
         @"schedule": @[@"scheduled_drafts"],
         @"gif": @[@"gif_policy_label", @"gif_results"],
         @"file": @[@"preview_file_name", @"preview_file_url", @"preview_file_mime", @"preview_file_error",

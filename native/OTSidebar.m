@@ -179,7 +179,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     _time.font = OTTabularFont(11, strongUnread ? NSFontWeightSemibold : NSFontWeightRegular);
     _name.textColor = selected ? NSColor.whiteColor : NSColor.labelColor;
     _mute.contentTintColor = selected ? [NSColor.whiteColor colorWithAlphaComponent:.88] : OTSecondary();
-    _time.textColor = selected ? [NSColor.whiteColor colorWithAlphaComponent:.88] : strongUnread ? OTAccent() : OTSecondary();
+    _time.textColor = selected ? [NSColor.whiteColor colorWithAlphaComponent:.88] : strongUnread ? OTColor(0x3647B8,0xC9D2FF) : OTSecondary();
     _detail.textColor = selected ? [NSColor.whiteColor colorWithAlphaComponent:.90]
         : _draft ? NSColor.systemRedColor
         : strongUnread ? OTColor(0x1E2536,0xE2E7F5)
@@ -222,7 +222,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
             timeStyle:today ? NSDateFormatterShortStyle : NSDateFormatterNoStyle];
     }
     NSString *preview = [room[@"preview"] length] ? room[@"preview"] : room[@"topic"];
-    _detail.stringValue = _draft ? @"Draft" : [preview stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+    _detail.stringValue = _draft ? @"Draft" : OTStripMarkdownSummary(preview);
     NSInteger count = [room[@"unread"] integerValue];
     _unread = count > 0;
     _badge.countText = count ? [room[@"unread"] stringValue] : @"";

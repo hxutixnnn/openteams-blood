@@ -105,6 +105,7 @@ pub struct Room {
     pub last_client_msg_id: str = ""
     pub avatar_rgb: u32
     pub unread: u64
+    pub unread_divider_count: u64 = 0
     pub messages: Vec<Message>
     pub messages_loaded: bool = false
 }
@@ -534,7 +535,57 @@ priv fn is_block_break_tag(low: str) -> bool {
     low == "/h5" || low == "/h6" || low == "/pre"
 }
 
-pub fn parse_html_content(html: str) -> HtmlResult {
+priv fn style_delim(style: u8) -> str {
+    if style == 1u8 { "**" }
+    else if style == 2u8 { "*" }
+    else if style == 3u8 { "~~" }
+    else { "" }
+}
+
+priv fn push_style_delim(mut out: Vec<u8>, style: u8) {
+    let delim = style_delim(style)
+    for k in 0..delim.len() {
+        out.push(delim.byte(k))
+    }
+}
+
+priv fn close_active_style(mut out: Vec<u8>, style: u8, has_text: bool) {
+    if style == 0u8 || !has_text { return }
+    let spaces: u64 = 0
+    while out.len() > 0u64 && out[out.len() - 1u64] == 32u8 {
+        let _ = try { out.pop()? } catch { std.NotFound { .. } => 0u8 }
+        spaces += 1u64
+    }
+    push_style_delim(mut out, style)
+    for _s in 0..spaces { out.push(32u8) }
+}
+
+priv fn tag_matches_name(low: str, name: str) -> bool {
+    low == name || low.starts_with("${name} ") || low.starts_with("${name}/")
+}
+
+priv fn inline_style_for_open(low: str) -> u8 {
+    if tag_matches_name(low, "b") || tag_matches_name(low, "strong") { return 1u8 }
+    if tag_matches_name(low, "i") || tag_matches_name(low, "em") { return 2u8 }
+    if tag_matches_name(low, "s") || tag_matches_name(low, "del") || tag_matches_name(low, "strike") { return 3u8 }
+    0u8
+}
+
+priv fn inline_style_for_close(low: str) -> u8 {
+    if tag_matches_name(low, "/b") || tag_matches_name(low, "/strong") { return 1u8 }
+    if tag_matches_name(low, "/i") || tag_matches_name(low, "/em") { return 2u8 }
+    if tag_matches_name(low, "/s") || tag_matches_name(low, "/del") || tag_matches_name(low, "/strike") { return 3u8 }
+    0u8
+}
+
+priv fn next_style_from_depths(bold_depth: u64, italic_depth: u64, strike_depth: u64) -> u8 {
+    if bold_depth > 0u64 { return 1u8 }
+    if italic_depth > 0u64 { return 2u8 }
+    if strike_depth > 0u64 { return 3u8 }
+    0u8
+}
+
+priv fn parse_html_impl(html: str, emit_styles: bool) -> HtmlResult {
     let reply_parent_id = ""
     let href = ""
     let media = Vec.new<str>()
@@ -547,6 +598,12 @@ pub fn parse_html_content(html: str) -> HtmlResult {
     let quote_line_start = false
     let pre_depth: u64 = 0
     let in_inline_code = false
+    let bold_depth: u64 = 0
+    let italic_depth: u64 = 0
+    let strike_depth: u64 = 0
+    let active_style: u8 = 0
+    let style_pending = false
+    let style_has_text = false
     while i < html.len() {
         let b = html.byte(i)
         if b == 60u8 {
@@ -558,6 +615,11 @@ pub fn parse_html_content(html: str) -> HtmlResult {
                 let tag = html[(i + 1)..end].clone()
                 let low = std.text.ascii_lower_str(tag)
                 if low.starts_with("blockquote") {
+                    if reply_quote_depth == 0u64 && pre_depth == 0u64 && !in_inline_code {
+                        close_active_style(mut out, active_style, style_has_text)
+                        style_has_text = false
+                        style_pending = active_style != 0u8
+                    }
                     let is_reply = reply_quote_depth > 0u64 || low.contains("schema.skype.com/reply")
                     quote_stack.push(is_reply)
                     if is_reply {
@@ -570,7 +632,7 @@ pub fn parse_html_content(html: str) -> HtmlResult {
                         if !out.is_empty() && out[out.len() - 1u64] != 10u8 {
                             out.push(10u8)
                         }
-                        quote_line_start = true
+                        quote_line_start = emit_styles
                     }
                 } else if low.starts_with("/blockquote") {
                     if !quote_stack.is_empty() {
@@ -578,23 +640,33 @@ pub fn parse_html_content(html: str) -> HtmlResult {
                         if was_reply {
                             if reply_quote_depth > 0u64 { reply_quote_depth -= 1u64 }
                         } else {
+                            close_active_style(mut out, active_style, style_has_text)
+                            style_has_text = false
+                            style_pending = active_style != 0u8
                             if text_quote_depth > 0u64 { text_quote_depth -= 1u64 }
                             if !out.is_empty() && out[out.len() - 1u64] != 10u8 {
                                 out.push(10u8)
                             }
-                            quote_line_start = text_quote_depth > 0u64
+                            quote_line_start = emit_styles && text_quote_depth > 0u64
                         }
                     }
                 } else if reply_quote_depth == 0u64 {
+                    let open_style = if emit_styles && pre_depth == 0u64 && !in_inline_code { inline_style_for_open(low) } else { 0u8 }
+                    let close_style = if emit_styles && pre_depth == 0u64 && !in_inline_code { inline_style_for_close(low) } else { 0u8 }
                     if low == "pre" || low.starts_with("pre ") {
                         if pre_depth == 0u64 {
+                            close_active_style(mut out, active_style, style_has_text)
+                            style_has_text = false
+                            style_pending = active_style != 0u8
                             if !out.is_empty() && out[out.len() - 1u64] != 10u8 {
                                 out.push(10u8)
                             }
-                            out.push(96u8)
-                            out.push(96u8)
-                            out.push(96u8)
-                            out.push(10u8)
+                            if emit_styles {
+                                out.push(96u8)
+                                out.push(96u8)
+                                out.push(96u8)
+                                out.push(10u8)
+                            }
                         }
                         pre_depth += 1u64
                     } else if low == "/pre" || low.starts_with("/pre ") {
@@ -604,33 +676,64 @@ pub fn parse_html_content(html: str) -> HtmlResult {
                                 if !out.is_empty() && out[out.len() - 1u64] != 10u8 {
                                     out.push(10u8)
                                 }
-                                out.push(96u8)
-                                out.push(96u8)
-                                out.push(96u8)
-                                out.push(10u8)
-                                if text_quote_depth > 0u64 { quote_line_start = true }
+                                if emit_styles {
+                                    out.push(96u8)
+                                    out.push(96u8)
+                                    out.push(96u8)
+                                    out.push(10u8)
+                                }
+                                if emit_styles && text_quote_depth > 0u64 { quote_line_start = true }
                             }
                         }
                     } else if pre_depth > 0u64 {
                         if low == "br" || low == "br/" || low.starts_with("br ") {
                             out.push(10u8)
                         }
+                    } else if open_style != 0u8 {
+                        if open_style == 1u8 { bold_depth += 1u64 }
+                        else if open_style == 2u8 { italic_depth += 1u64 }
+                        else { strike_depth += 1u64 }
+                        if active_style == 0u8 {
+                            active_style = open_style
+                            style_pending = true
+                            style_has_text = false
+                        }
+                    } else if close_style != 0u8 {
+                        if close_style == 1u8 && bold_depth > 0u64 { bold_depth -= 1u64 }
+                        else if close_style == 2u8 && italic_depth > 0u64 { italic_depth -= 1u64 }
+                        else if close_style == 3u8 && strike_depth > 0u64 { strike_depth -= 1u64 }
+                        if active_style == close_style {
+                            let still_open = (close_style == 1u8 && bold_depth > 0u64)
+                                || (close_style == 2u8 && italic_depth > 0u64)
+                                || (close_style == 3u8 && strike_depth > 0u64)
+                            if !still_open {
+                                close_active_style(mut out, active_style, style_has_text)
+                                active_style = next_style_from_depths(bold_depth, italic_depth, strike_depth)
+                                style_pending = active_style != 0u8
+                                style_has_text = false
+                            }
+                        }
                     } else if low == "code" || low.starts_with("code ") {
                         if !in_inline_code {
-                            if text_quote_depth > 0u64 && quote_line_start {
+                            close_active_style(mut out, active_style, style_has_text)
+                            style_has_text = false
+                            style_pending = active_style != 0u8
+                            if emit_styles && text_quote_depth > 0u64 && quote_line_start {
                                 out.push(62u8)
                                 out.push(32u8)
                                 quote_line_start = false
                             }
-                            out.push(96u8)
+                            if emit_styles { out.push(96u8) }
                             in_inline_code = true
                         }
                     } else if low == "/code" || low.starts_with("/code ") {
                         if in_inline_code {
-                            if out.len() > 0u64 && out[out.len() - 1u64] == 96u8 {
-                                let _ = try { out.pop()? } catch { std.NotFound { .. } => 0u8 }
-                            } else {
-                                out.push(96u8)
+                            if emit_styles {
+                                if out.len() > 0u64 && out[out.len() - 1u64] == 96u8 {
+                                    let _ = try { out.pop()? } catch { std.NotFound { .. } => 0u8 }
+                                } else {
+                                    out.push(96u8)
+                                }
                             }
                             in_inline_code = false
                         }
@@ -642,6 +745,11 @@ pub fn parse_html_content(html: str) -> HtmlResult {
                                     out.push(62u8)
                                     out.push(32u8)
                                     quote_line_start = false
+                                }
+                                if active_style != 0u8 && style_pending {
+                                    push_style_delim(mut out, active_style)
+                                    style_pending = false
+                                    style_has_text = true
                                 }
                                 let alt_bytes = std.bytes.of_str(alt)
                                 for k in 0..alt_bytes.len() {
@@ -671,6 +779,9 @@ pub fn parse_html_content(html: str) -> HtmlResult {
                             href = url
                         }
                     } else if low == "li" || low.starts_with("li ") {
+                        close_active_style(mut out, active_style, style_has_text)
+                        style_has_text = false
+                        style_pending = active_style != 0u8
                         if !out.is_empty() && out[out.len() - 1u64] != 10u8 {
                             out.push(10u8)
                         }
@@ -684,8 +795,11 @@ pub fn parse_html_content(html: str) -> HtmlResult {
                         out.push(0xA2u8)
                         out.push(32u8)
                     } else if is_block_break_tag(low) {
+                        close_active_style(mut out, active_style, style_has_text)
+                        style_has_text = false
+                        style_pending = active_style != 0u8
                         out.push(10u8)
-                        if text_quote_depth > 0u64 { quote_line_start = true }
+                        if emit_styles && text_quote_depth > 0u64 { quote_line_start = true }
                     }
                 }
                 i = end + 1
@@ -694,29 +808,45 @@ pub fn parse_html_content(html: str) -> HtmlResult {
         }
         if reply_quote_depth == 0u64 {
             if b == 10u8 {
+                if pre_depth == 0u64 && !in_inline_code {
+                    close_active_style(mut out, active_style, style_has_text)
+                    style_has_text = false
+                    style_pending = active_style != 0u8
+                }
                 out.push(10u8)
-                if text_quote_depth > 0u64 && pre_depth == 0u64 { quote_line_start = true }
+                if emit_styles && text_quote_depth > 0u64 && pre_depth == 0u64 { quote_line_start = true }
             } else if text_quote_depth > 0u64 && pre_depth == 0u64 && quote_line_start {
                 if b != 32u8 && b != 9u8 && b != 13u8 {
                     out.push(62u8)
                     out.push(32u8)
                     quote_line_start = false
+                    if !in_inline_code && active_style != 0u8 && style_pending {
+                        push_style_delim(mut out, active_style)
+                        style_pending = false
+                        style_has_text = true
+                    }
                     out.push(b)
                 }
             } else {
+                if pre_depth == 0u64 && !in_inline_code && active_style != 0u8 && style_pending && b != 32u8 && b != 9u8 && b != 13u8 {
+                    push_style_delim(mut out, active_style)
+                    style_pending = false
+                    style_has_text = true
+                }
                 out.push(b)
             }
         }
         i += 1
     }
-    if in_inline_code {
+    if in_inline_code && emit_styles {
         if out.len() > 0u64 && out[out.len() - 1u64] == 96u8 {
             let _ = try { out.pop()? } catch { std.NotFound { .. } => 0u8 }
         } else {
             out.push(96u8)
         }
     }
-    if pre_depth > 0u64 {
+    close_active_style(mut out, active_style, style_has_text)
+    if pre_depth > 0u64 && emit_styles {
         if !out.is_empty() && out[out.len() - 1u64] != 10u8 {
             out.push(10u8)
         }
@@ -729,9 +859,22 @@ pub fn parse_html_content(html: str) -> HtmlResult {
     HtmlResult { text: normalize_multiline(decoded), reply_parent_id: reply_parent_id, href: href, media: move media, image_urls: move image_urls }
 }
 
+pub fn parse_html_content(html: str) -> HtmlResult {
+    parse_html_impl(html, true)
+}
+
+pub fn parse_html_plain(html: str) -> str {
+    parse_html_impl(html, false).text
+}
+
 pub fn parse_message_content(mt: str, content: str) -> HtmlResult {
     if mt == "Text" { return HtmlResult { text: content.clone(), reply_parent_id: "" } }
     parse_html_content(content)
+}
+
+pub fn parse_message_plain(mt: str, content: str) -> str {
+    if mt == "Text" { return content.clone() }
+    parse_html_plain(content)
 }
 
 priv fn is_deleted_props(props_opt: Option<std.json.Cursor>) -> bool {

@@ -100,11 +100,11 @@ priv fn parse_rows(text: str, ids: Vec<str>) -> Vec<PresenceEntry> fails { std.j
         let note = ""
         let office = ""
         if p.opt_field("note")? is .Some(n) {
-            note = openteams_blood.teams.parse_html_content(n.str_or("message", "")?).text
+            note = openteams_blood.teams.parse_html_plain(n.str_or("message", "")?)
         }
         if p.opt_field("calendarData")? is .Some(cal) {
             if cal.opt_bool("isOutOfOffice")? ?? false {
-                office = openteams_blood.teams.parse_html_content(cal.str_or("outOfOfficeNote", "Out of office")?).text
+                office = openteams_blood.teams.parse_html_plain(cal.str_or("outOfOfficeNote", "Out of office")?)
             }
         }
         entries.push(PresenceEntry { mri: move id, availability: p.str_or("availability", "")?, note: move note, out_of_office: move office })

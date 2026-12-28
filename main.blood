@@ -1135,10 +1135,15 @@ fn select_room(mut s: State, ix: u64, move cmds: Timers) -> Timers needs { auth.
     if ix < s.rooms.len() {
         if s.selected_room < s.rooms.len() {
             s.rooms[s.selected_room].draft = s.composer.value.clone()
+            if s.selected_room != ix {
+                s.rooms[s.selected_room].unread_divider_count = 0
+            }
         }
         restore_room(mut s, ix)
-        let was_unread = s.rooms[ix].unread > 0
+        let prev_unread = s.rooms[ix].unread
+        let was_unread = prev_unread > 0
         if s.auth_ctrl.recovering() { return move cmds }
+        s.rooms[ix].unread_divider_count = prev_unread
         s.rooms[ix].unread = 0
         sync_dock_badge(s)
         persist_cache(s)
@@ -1568,20 +1573,23 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                     return move cmds
                 }
                 let room = s.rooms[s.selected_room]
+                let rich_html = messaging.markdown_to_teams_html(body)
                 if !room.team_id.is_empty() && !room.channel_id.is_empty() {
                     let entry = channels.ChannelEntry { team_id: room.team_id.clone(), team_name: "", id: room.channel_id.clone(), name: room.title.clone() }
-                    let html = "<p>${messaging.escape_html(body)}</p>"
+                    let html = if rich_html.is_empty() { "<p>${messaging.escape_html(body)}</p>" } else { rich_html }
                     if s.auth_ctrl.session is .Some(sess) {
                         if s.chan_sync.start_create_post(sess, entry, html, "") {
                             s.pending_post_room = room.remote_id.clone()
                             s.pending_post_text = s.composer.value.clone()
                             s.status_banner = "Sending channel post…"
+                            s.rooms[s.selected_room].unread_divider_count = 0
                             return schedule_channel(move cmds, 150u64)
                         }
                     }
                     s.status_banner = "Channel unavailable or busy. Draft kept. Try again."
                     return move cmds
                 }
+                s.rooms[s.selected_room].unread_divider_count = 0
                 let id = s.next_id
                 s.next_id += 1
                 let now_ms = auth.MacNative.now_unix_ms()
@@ -1635,6 +1643,7 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                     client_msg_id: cmid
                     text: body
                     importance: imp_str
+                    html_content: rich_html
                     links_json: links_json
                 })
                 return schedule_write(move cmds, 150u64)
@@ -1696,7 +1705,8 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                                     return move cmds
                                 }
                                 let entry = channels.ChannelEntry { team_id: tid.clone(), team_name: "", id: cid.clone(), name: s.rooms[s.selected_room].title.clone() }
-                                let html = "<p>${messaging.escape_html(body)}</p>"
+                                let rich = messaging.markdown_to_teams_html(body)
+                                let html = if rich.is_empty() { "<p>${messaging.escape_html(body)}</p>" } else { rich }
                                 if !s.chan_sync.start_create_reply(sess, entry, parent_remote, html) {
                                     s.status_banner = "Channel unavailable. Your reply was kept. Try again."
                                     return move cmds
@@ -1918,6 +1928,7 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
         .MarkAllRead => {
             for r in mut s.rooms {
                 r.unread = 0
+                r.unread_divider_count = 0
             }
             sync_dock_badge(s)
             s.status_banner = "All read"

@@ -17,7 +17,7 @@ static inline CGFloat OTWindowControlsInset(NSView *view) {
     NSButton *zoom = [view.window standardWindowButton:NSWindowZoomButton];
     if (!zoom || zoom.window != view.window || zoom.hiddenOrHasHiddenAncestor) return 0;
     NSRect button = [view convertRect:zoom.bounds fromView:zoom];
-    return NSIntersectsRect(button,view.bounds) ? NSMaxX(button)+OTChatMargin : 0;
+    return NSIntersectsRect(button,view.bounds) ? NSMaxX(button)+14 : 0;
 }
 
 static inline NSRect OTBackButtonFrame(NSView *view) {
@@ -136,6 +136,122 @@ static inline NSString *OTPresenceDisplayName(NSString *availability) {
     if ([availability isEqual:@"BeRightBack"]) return @"Be right back";
     if ([availability isEqual:@"Offline"] || [availability isEqual:@"PresenceUnknown"]) return @"Offline";
     return availability;
+}
+
+static inline BOOL OTIsMarkdownWordChar(unichar c) {
+    return [NSCharacterSet.alphanumericCharacterSet characterIsMember:c] || c == '_';
+}
+
+static inline void OTParseInlineMarkdown(NSString *input, NSString **outPlain, NSArray<NSDictionary *> **outSpans) {
+    NSMutableString *plain = [NSMutableString stringWithCapacity:input.length];
+    NSMutableArray<NSDictionary *> *spans = [NSMutableArray array];
+    NSUInteger len = input.length;
+    NSUInteger i = 0;
+    while (i < len) {
+        unichar c = [input characterAtIndex:i];
+        if (c == '`') {
+            NSRange search = NSMakeRange(i + 1, len - (i + 1));
+            NSRange close = [input rangeOfString:@"`" options:0 range:search];
+            NSRange nl = [input rangeOfString:@"\n" options:0 range:search];
+            if (close.location != NSNotFound && (nl.location == NSNotFound || close.location < nl.location) && close.location > i + 1) {
+                NSString *inner = [input substringWithRange:NSMakeRange(i + 1, close.location - (i + 1))];
+                NSUInteger start = plain.length;
+                [plain appendString:inner];
+                [spans addObject:@{@"kind": @"code", @"loc": @(start), @"len": @(inner.length)}];
+                i = close.location + 1;
+                continue;
+            }
+        } else if (c == '*' && i + 2 < len && [input characterAtIndex:i + 1] == '*' && [input characterAtIndex:i + 2] == '*') {
+            if (i + 3 < len && ![NSCharacterSet.whitespaceAndNewlineCharacterSet characterIsMember:[input characterAtIndex:i + 3]]) {
+                NSRange search = NSMakeRange(i + 3, len - (i + 3));
+                NSRange close = [input rangeOfString:@"***" options:0 range:search];
+                NSRange nl = [input rangeOfString:@"\n" options:0 range:search];
+                if (close.location != NSNotFound && (nl.location == NSNotFound || close.location < nl.location) && close.location > i + 3) {
+                    unichar prevClose = [input characterAtIndex:close.location - 1];
+                    if (![NSCharacterSet.whitespaceAndNewlineCharacterSet characterIsMember:prevClose]) {
+                        NSString *inner = [input substringWithRange:NSMakeRange(i + 3, close.location - (i + 3))];
+                        NSUInteger start = plain.length;
+                        [plain appendString:inner];
+                        [spans addObject:@{@"kind": @"bolditalic", @"loc": @(start), @"len": @(inner.length)}];
+                        i = close.location + 3;
+                        continue;
+                    }
+                }
+            }
+        } else if ((c == '*' || c == '~') && i + 1 < len && [input characterAtIndex:i + 1] == c) {
+            NSString *delim = (c == '*') ? @"**" : @"~~";
+            NSString *kind = (c == '*') ? @"bold" : @"strike";
+            if (i + 2 < len && ![NSCharacterSet.whitespaceAndNewlineCharacterSet characterIsMember:[input characterAtIndex:i + 2]]) {
+                NSRange search = NSMakeRange(i + 2, len - (i + 2));
+                NSRange close = [input rangeOfString:delim options:0 range:search];
+                NSRange nl = [input rangeOfString:@"\n" options:0 range:search];
+                if (close.location != NSNotFound && (nl.location == NSNotFound || close.location < nl.location) && close.location > i + 2) {
+                    unichar prevClose = [input characterAtIndex:close.location - 1];
+                    if (![NSCharacterSet.whitespaceAndNewlineCharacterSet characterIsMember:prevClose]) {
+                        NSString *inner = [input substringWithRange:NSMakeRange(i + 2, close.location - (i + 2))];
+                        NSUInteger start = plain.length;
+                        [plain appendString:inner];
+                        [spans addObject:@{@"kind": kind, @"loc": @(start), @"len": @(inner.length)}];
+                        i = close.location + 2;
+                        continue;
+                    }
+                }
+            }
+        } else if (c == '*' && i + 1 < len) {
+            unichar next = [input characterAtIndex:i + 1];
+            BOOL okBefore = (i == 0) || !OTIsMarkdownWordChar([input characterAtIndex:i - 1]);
+            BOOL okAfterOpen = next != '*' && ![NSCharacterSet.whitespaceAndNewlineCharacterSet characterIsMember:next];
+            if (okBefore && okAfterOpen) {
+                NSUInteger j = i + 1;
+                NSUInteger closeIdx = NSNotFound;
+                while (j < len) {
+                    unichar ch = [input characterAtIndex:j];
+                    if (ch == '\n') break;
+                    if (ch == '*') {
+                        BOOL doubleStar = (j + 1 < len && [input characterAtIndex:j + 1] == '*');
+                        BOOL prevIsWS = [NSCharacterSet.whitespaceAndNewlineCharacterSet characterIsMember:[input characterAtIndex:j - 1]];
+                        BOOL okAfterClose = (j + 1 == len) || !OTIsMarkdownWordChar([input characterAtIndex:j + 1]);
+                        if (!doubleStar && !prevIsWS && okAfterClose && j > i + 1) {
+                            closeIdx = j;
+                            break;
+                        }
+                    }
+                    j++;
+                }
+                if (closeIdx != NSNotFound) {
+                    NSString *inner = [input substringWithRange:NSMakeRange(i + 1, closeIdx - (i + 1))];
+                    NSUInteger start = plain.length;
+                    [plain appendString:inner];
+                    [spans addObject:@{@"kind": @"italic", @"loc": @(start), @"len": @(inner.length)}];
+                    i = closeIdx + 1;
+                    continue;
+                }
+            }
+        }
+        [plain appendString:[input substringWithRange:NSMakeRange(i, 1)]];
+        i++;
+    }
+    *outPlain = plain;
+    *outSpans = spans;
+}
+
+static inline NSString *OTStripMarkdownSummary(NSString *raw) {
+    if (![raw isKindOfClass:NSString.class] || !raw.length) return @"";
+    NSArray<NSString *> *lines = [raw componentsSeparatedByString:@"\n"];
+    NSMutableArray<NSString *> *cleanLines = [NSMutableArray array];
+    for (NSString *line in lines) {
+        NSString *t = [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        if (!t.length || [t hasPrefix:@"```"]) continue;
+        if ([t hasPrefix:@"> "]) t = [t substringFromIndex:2];
+        [cleanLines addObject:t];
+    }
+    NSString *joined = [cleanLines componentsJoinedByString:@" "];
+    NSString *plain = joined;
+    NSArray<NSDictionary *> *spans = @[];
+    if ([joined containsString:@"`"] || [joined containsString:@"*"] || [joined containsString:@"~~"]) {
+        OTParseInlineMarkdown(joined, &plain, &spans);
+    }
+    return [plain stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
 }
 
 extern NSNotificationName const OTMediaDidUpdateNotification;
@@ -427,3 +543,18 @@ static inline BOOL OTInSidebar(NSString *panel) {
 - (BOOL)clearSearch;
 - (void)scrollToTop;
 @end
+
+@interface OTCleanSearchFieldCell : NSSearchFieldCell
+@end
+@interface OTCleanSearchField : NSSearchField
+@property CGFloat cornerRadius;
+@property(nonatomic, strong) NSColor *surfaceFill;
+@end
+
+static inline void OTStyleSearchPlaceholder(NSSearchField *sf, NSString *text) {
+    sf.placeholderString = text;
+    sf.placeholderAttributedString = [[NSAttributedString alloc]
+        initWithString:text ?: @""
+            attributes:@{NSFontAttributeName: [NSFont systemFontOfSize:13],
+                         NSForegroundColorAttributeName: OTColor(0x6E778D, 0x8F98AE)}];
+}

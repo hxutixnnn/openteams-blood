@@ -261,6 +261,17 @@ pub fn run_e2e_media(base: str) -> u8 needs { openteams_blood.auth.MacNative, st
     let subj_raw = openteams_blood.teams.parse_messages_json(r#"{"messages":[{"id":"s1","subject":"Release v2.4","content":"<p>Shipped</p>"}]}"#, "")
     let subj_threads = openteams_blood.teams.project_threads(subj_raw)
     if subj_threads.len() != 1 || subj_threads[0].subject != "Release v2.4" { return 21u8 }
+    let styled_html = openteams_blood.teams.parse_html_content("<p><strong>bold</strong> <b> padded </b> <em>italic</em> <i>it</i> <s>gone</s> <del>old</del><strong></strong><br><span>keep</span></p>")
+    if styled_html.text != "**bold** **padded** *italic* *it* ~~gone~~ ~~old~~\nkeep" { return 22u8 }
+    let reply_styled = openteams_blood.teams.parse_html_content("<blockquote itemscope=\"\" itemtype=\"http://schema.skype.com/Reply\" itemid=\"99\"><strong>Author</strong><p>Old</p></blockquote><p>Nice <b>work</b></p>")
+    if reply_styled.reply_parent_id != "99" || reply_styled.text != "Nice **work**" { return 23u8 }
+    if !openteams_blood.messaging.markdown_to_teams_html("2 * 3 * 4").is_empty() || !openteams_blood.messaging.markdown_to_teams_html("Hello <world>").is_empty() { return 24u8 }
+    let md_out = openteams_blood.messaging.markdown_to_teams_html("Say **bold**, *italic*, `cmd`, ~~old~~")
+    if md_out != "<p>Say <strong>bold</strong>, <em>italic</em>, <code>cmd</code>, <s>old</s></p>" { return 25u8 }
+    let md_blocks = openteams_blood.messaging.markdown_to_teams_html("> quoted line\n```swift\nlet x = 1\n```")
+    if md_blocks != "<blockquote><p>quoted line</p></blockquote><pre><code>let x = 1</code></pre>" { return 26u8 }
+    let rt = openteams_blood.teams.parse_html_content(md_out)
+    if rt.text != "Say **bold**, *italic*, `cmd`, ~~old~~" { return 27u8 }
     openteams_blood.auth.write_line("media ok")
     0u8
 }

@@ -1526,27 +1526,108 @@ int main(void) {
 
         NSMutableDictionary *fwdMediaState = sample();
         fwdMediaState[@"panel"] = @"forward";
+        fwdMediaState[@"room_title"] = @"Mac releases";
         fwdMediaState[@"forward_msg_sender"] = @"Avery Kim";
-        fwdMediaState[@"forward_msg_excerpt"] = @"Theme comparison shots.";
+        fwdMediaState[@"forward_msg_subject"] = @"Release **v2.5** Ready";
+        fwdMediaState[@"forward_msg_excerpt"] = @"Theme comparison `shots`.";
         fwdMediaState[@"forward_msg_image_url"] = amsURL;
         fwdMediaState[@"forward_msg_image_count"] = @3;
         present(app, fwdMediaState);
         NSView *thumbView = nil;
         NSTextField *excerptField = nil;
+        NSTextField *subjectField = nil;
+        BOOL sawFromHeading = NO;
+        NSSearchField *fwdFilter = nil;
         Class thumbCls = NSClassFromString(@"OTForwardThumbView");
         queue = [NSMutableArray arrayWithObject:app.inspector];
         while (queue.count) {
             NSView *v = queue.firstObject;
             [queue removeObjectAtIndex:0];
             if ([v isKindOfClass:thumbCls]) thumbView = v;
-            if ([v isKindOfClass:NSTextField.class] && [((NSTextField *)v).stringValue isEqual:@"Theme comparison shots."]) {
-                excerptField = (NSTextField *)v;
+            if ([v isKindOfClass:NSSearchField.class] && [v.accessibilityLabel isEqual:@"Filter conversations"]) fwdFilter = (NSSearchField *)v;
+            if ([v isKindOfClass:NSTextField.class]) {
+                NSString *txt = ((NSTextField *)v).stringValue;
+                if ([txt isEqual:@"From Mac releases"]) sawFromHeading = YES;
+                if ([txt isEqual:@"Release v2.5 Ready"]) subjectField = (NSTextField *)v;
+                if ([txt isEqual:@"Theme comparison shots."]) excerptField = (NSTextField *)v;
             }
             [queue addObjectsFromArray:v.subviews];
         }
-        assert(thumbView && [[thumbView valueForKey:@"extraCount"] unsignedIntegerValue] == 2 && excerptField);
-        assert(!NSIntersectsRect(thumbView.frame, excerptField.frame));
-        puts("PASS forward inspector renders media thumbnail badge without overlapping excerpt");
+        assert(sawFromHeading && subjectField && thumbView && [[thumbView valueForKey:@"extraCount"] unsignedIntegerValue] == 2 && excerptField && fwdFilter);
+        assert(!NSIntersectsRect(thumbView.frame, excerptField.frame) && !NSIntersectsRect(thumbView.frame, subjectField.frame));
+        assert(NSMaxY(subjectField.frame) <= NSMinY(excerptField.frame) + 2);
+        fwdFilter.stringValue = @"Jordan";
+        [NSNotificationCenter.defaultCenter postNotificationName:NSControlTextDidChangeNotification object:fwdFilter];
+        BOOL sawFwdJordan = NO, sawFwdMorgan = NO;
+        queue = [NSMutableArray arrayWithObject:app.inspector];
+        while (queue.count) {
+            NSView *v = queue.firstObject;
+            [queue removeObjectAtIndex:0];
+            if ([v isKindOfClass:NSTextField.class]) {
+                NSString *txt = ((NSTextField *)v).stringValue;
+                if ([txt isEqual:@"Jordan Lee"]) sawFwdJordan = YES;
+                if ([txt isEqual:@"Morgan Chen"]) sawFwdMorgan = YES;
+            }
+            [queue addObjectsFromArray:v.subviews];
+        }
+        assert(sawFwdJordan && !sawFwdMorgan);
+        puts("PASS forward inspector shows From heading, bold subject, sanitized excerpt, thumbnail badge, and destination filter");
+
+        NSMutableArray *manyMedia = [NSMutableArray array];
+        for (int i = 0; i < 12; i++) {
+            NSString *u = [NSString stringWithFormat:@"https://as-prod.asyncgw.teams.microsoft.com/v1/objects/m%d/views/imgo", i];
+            [manyMedia addObject:@{@"id": @(200 + i), @"sender": @"Avery", @"body": @"[Attachment]", @"url": u, @"image_urls": @[u], @"reactions": @[], @"replies": @[]}];
+        }
+        NSMutableDictionary *expandInfo = sample();
+        expandInfo[@"panel"] = @"info";
+        expandInfo[@"messages"] = manyMedia;
+        present(app, expandInfo);
+        NSButton *showAllBtn = control(app.inspector, NSButton.class, @"Show all (12)");
+        assert(showAllBtn);
+        Class tileCls = NSClassFromString(@"OTMediaGridTile");
+        NSUInteger tileCountBefore = 0;
+        queue = [NSMutableArray arrayWithObject:app.inspector];
+        while (queue.count) {
+            NSView *v = queue.firstObject;
+            [queue removeObjectAtIndex:0];
+            if ([v isKindOfClass:tileCls]) tileCountBefore++;
+            [queue addObjectsFromArray:v.subviews];
+        }
+        assert(tileCountBefore == 9);
+        [showAllBtn performClick:nil];
+        NSUInteger tileCountAfter = 0;
+        queue = [NSMutableArray arrayWithObject:app.inspector];
+        while (queue.count) {
+            NSView *v = queue.firstObject;
+            [queue removeObjectAtIndex:0];
+            if ([v isKindOfClass:tileCls]) tileCountAfter++;
+            [queue addObjectsFromArray:v.subviews];
+        }
+        assert(tileCountAfter == 12 && control(app.inspector, NSButton.class, @"Show less"));
+        puts("PASS Conversation Info Media grid expands from 9 to 12 tiles");
+
+        NSMutableDictionary *mdPreviewState = sample();
+        NSMutableArray *mdRooms = [mdPreviewState[@"rooms"] mutableCopy];
+        NSMutableDictionary *firstRoom = [mdRooms[0] mutableCopy];
+        firstRoom[@"preview"] = @"Shipped **bold** and `swift build`";
+        mdRooms[0] = firstRoom;
+        mdPreviewState[@"rooms"] = mdRooms;
+        mdPreviewState[@"panel"] = @"";
+        present(app, mdPreviewState);
+        BOOL sawCleanPreview = NO, sawRawMd = NO;
+        queue = [NSMutableArray arrayWithObject:app.sidebar];
+        while (queue.count) {
+            NSView *v = queue.firstObject;
+            [queue removeObjectAtIndex:0];
+            if ([v isKindOfClass:NSTextField.class]) {
+                NSString *txt = ((NSTextField *)v).stringValue;
+                if ([txt isEqual:@"Shipped bold and swift build"]) sawCleanPreview = YES;
+                if ([txt containsString:@"**"] || [txt containsString:@"`"]) sawRawMd = YES;
+            }
+            [queue addObjectsFromArray:v.subviews];
+        }
+        assert(sawCleanPreview && !sawRawMd);
+        puts("PASS sidebar room preview strips markdown punctuation");
         return 0;
     }
 }

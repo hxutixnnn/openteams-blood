@@ -9,6 +9,12 @@
 @interface OTConversation (ConversationTest)
 - (BOOL)useGlass;
 - (NSMenu *)emojiMenuForMessage:(NSNumber *)mid;
+- (NSViewController *)emojiPopoverControllerForMessage:(NSNumber *)mid;
+- (BOOL)textView:(NSTextView *)textView doCommandBySelector:(SEL)commandSelector;
+@end
+
+@interface OTChatInput : NSTextView
+- (BOOL)toggleMarkdownWrapper:(NSString *)delim;
 @end
 
 @interface TestConversation : OTConversation
@@ -597,6 +603,170 @@ static void checkRichFormattingAndLinks(NSWindow *window, TestConversation *rest
     puts("PASS fenced code Copy, inline markdown, quote blocks, clickable inline URLs, and channel subject");
 }
 
+static void checkPass6ConversationUX(NSWindow *window, TestConversation *restoreView) {
+    __block NSString *emittedName = nil;
+    __block unsigned long long emittedID = 0;
+    __block NSString *emittedValue = nil;
+    TestConversation *view = [[TestConversation alloc] initWithEmit:^(NSString *name, unsigned long long mid, NSString *value, NSString *extra) {
+        (void)extra;
+        emittedName = name;
+        emittedID = mid;
+        emittedValue = value;
+    }];
+    window.contentView = view;
+    [window setContentSize:NSMakeSize(900, 700)];
+
+    NSMutableDictionary *m1 = [message(920, @"Earlier read") mutableCopy];
+    NSMutableDictionary *m2 = [message(921, @"First unread") mutableCopy];
+    NSMutableDictionary *m3 = [message(922, @"Second unread") mutableCopy];
+    NSMutableDictionary *m4 = [message(923, @"Third unread") mutableCopy];
+    NSMutableDictionary *unreadModel = [model(41, @[m1, m2, m3, m4]) mutableCopy];
+    unreadModel[@"room_unread_divider"] = @921;
+    unreadModel[@"room_unread_count"] = @3;
+    unreadModel[@"reaction_keys"] = @[
+        @{@"key": @"like", @"glyph": @"👍", @"label": @"Like"},
+        @{@"key": @"heart", @"glyph": @"❤️", @"label": @"Heart"},
+        @{@"key": @"laugh", @"glyph": @"😄", @"label": @"Laugh"},
+        @{@"key": @"surprised", @"glyph": @"😮", @"label": @"Wow"}
+    ];
+    unreadModel[@"emoji_catalog"] = @[
+        @{@"code": @"fire", @"glyph": @"🔥", @"label": @"Fire"},
+        @{@"code": @"rocket", @"glyph": @"🚀", @"label": @"Rocket"}
+    ];
+    unreadModel[@"recent_emojis"] = @[@"🔥", @"party_cat"];
+    unreadModel[@"custom_emojis"] = @[@{@"display_name": @"party_cat"}];
+    unreadModel[@"room_members"] = @[@"Casey Park", @"Alex Garcia"];
+    unreadModel[@"mention_names"] = @[@"Jordan Lee"];
+    unreadModel[@"account_label"] = @"Alex Garcia";
+    render(view, [unreadModel copy]);
+    NSTableView *list = find(view, NSTableView.class, nil);
+    assert(find(list, NSTextField.class, @"3 new messages"));
+    NSRect unreadRowRect = [list rectOfRow:2];
+    NSRect firstUnreadRect = [list rectOfRow:3];
+    assert(NSMaxY(unreadRowRect) <= NSMinY(firstUnreadRect) + 1);
+
+    unreadModel[@"room_unread_divider"] = @0;
+    unreadModel[@"room_unread_count"] = @0;
+    render(view, [unreadModel copy]);
+    assert(!find(list, NSTextField.class, @"3 new messages"));
+
+    NSView *rowView = [list viewAtColumn:0 row:1 makeIfNecessary:YES];
+    NSView *card = [find(rowView, NSTextField.class, @"Earlier read") superview];
+    NSEvent *enter = [NSEvent enterExitEventWithType:NSEventTypeMouseEntered location:NSZeroPoint modifierFlags:0
+        timestamp:0 windowNumber:window.windowNumber context:nil eventNumber:1 trackingNumber:0 userData:NULL];
+    [rowView mouseEntered:enter];
+    NSButton *heartBtn = find(rowView, NSButton.class, @"❤️");
+    assert(heartBtn && [heartBtn.accessibilityLabel isEqual:@"React with Heart"]);
+    assert(NSContainsRect(rowView.bounds, heartBtn.frame) && !NSIntersectsRect(card.frame, heartBtn.frame));
+    emittedName = emittedValue = nil;
+    emittedID = 0;
+    [heartBtn performClick:nil];
+    assert([emittedName isEqual:@"React"] && emittedID == 920 && [emittedValue isEqual:@"heart"]);
+
+    [window setContentSize:NSMakeSize(390, 640)];
+    render(view, [unreadModel copy]);
+    NSView *narrowRow = [find(view, NSTableView.class, nil) viewAtColumn:0 row:1 makeIfNecessary:YES];
+    NSView *narrowCard = [find(narrowRow, NSTextField.class, @"Earlier read") superview];
+    NSButton *narrowMore = find(narrowRow, NSButton.class, @"Message actions");
+    assert(narrowMore && NSContainsRect(narrowRow.bounds, narrowMore.frame) && !NSIntersectsRect(narrowCard.frame, narrowMore.frame));
+    [window setContentSize:NSMakeSize(900, 700)];
+
+    NSViewController *popVC = [view emojiPopoverControllerForMessage:nil];
+    NSView *popRoot = popVC.view;
+    assert(popRoot);
+    NSSearchField *emojiSearch = find(popRoot, NSSearchField.class, nil);
+    assert(emojiSearch && find(popRoot, NSTextField.class, @"Recent") && find(popRoot, NSTextField.class, @"Custom"));
+    NSButton *rocketBtn = nil;
+    NSButton *customBtn = nil;
+    NSMutableArray<NSView *> *q = [NSMutableArray arrayWithObject:popRoot];
+    while (q.count) {
+        NSView *v = q.firstObject;
+        [q removeObjectAtIndex:0];
+        if ([v isKindOfClass:NSButton.class]) {
+            if ([v.accessibilityLabel containsString:@"Rocket"]) rocketBtn = (NSButton *)v;
+            if ([v.accessibilityLabel isEqual:@":party_cat:"]) customBtn = (NSButton *)v;
+        }
+        [q addObjectsFromArray:v.subviews];
+    }
+    assert(rocketBtn && customBtn);
+    emittedName = emittedValue = nil;
+    [rocketBtn performClick:nil];
+    assert([emittedName isEqual:@"InsertShortcode"] && [emittedValue isEqual:@"🚀"]);
+    emittedName = emittedValue = nil;
+    [customBtn performClick:nil];
+    assert([emittedName isEqual:@"InsertCustomEmoji"] && [emittedValue isEqual:@"party_cat"]);
+    emojiSearch.stringValue = @"rock";
+    [NSNotificationCenter.defaultCenter postNotificationName:NSControlTextDidChangeNotification object:emojiSearch];
+    BOOL sawFire = NO, sawRocket = NO;
+    q = [NSMutableArray arrayWithObject:popRoot];
+    while (q.count) {
+        NSView *v = q.firstObject;
+        [q removeObjectAtIndex:0];
+        if ([v isKindOfClass:NSButton.class]) {
+            if ([v.accessibilityLabel containsString:@"Fire"]) sawFire = YES;
+            if ([v.accessibilityLabel containsString:@"Rocket"]) sawRocket = YES;
+        }
+        [q addObjectsFromArray:v.subviews];
+    }
+    assert(!sawFire && sawRocket);
+
+    unreadModel[@"composer"] = @"hello";
+    render(view, [unreadModel copy]);
+    [view focusComposer];
+    OTChatInput *editor = (OTChatInput *)window.firstResponder;
+    editor.selectedRange = NSMakeRange(0, 5);
+    assert([editor toggleMarkdownWrapper:@"**"] && [editor.string isEqual:@"**hello**"]);
+    assert([editor toggleMarkdownWrapper:@"**"] && [editor.string isEqual:@"hello"]);
+    editor.selectedRange = NSMakeRange(0, 5);
+    assert([editor toggleMarkdownWrapper:@"`"] && [editor.string isEqual:@"`hello`"]);
+    editor.selectedRange = NSMakeRange(0, 7);
+    assert([editor toggleMarkdownWrapper:@"`"] && [editor.string isEqual:@"hello"]);
+
+    unreadModel[@"composer"] = @"@Ca";
+    render(view, [unreadModel copy]);
+    [view focusComposer];
+    editor = (OTChatInput *)window.firstResponder;
+    NSButton *caseyChip = find(view, NSButton.class, @"@Casey Park");
+    assert(caseyChip && caseyChip.isAccessibilitySelected);
+    emittedName = emittedValue = nil;
+    assert([view textView:editor doCommandBySelector:@selector(insertTab:)]);
+    assert([emittedName isEqual:@"InsertMention"] && [emittedValue isEqual:@"Casey Park"]);
+
+    unreadModel[@"composer"] = @"@a";
+    render(view, [unreadModel copy]);
+    [view focusComposer];
+    editor = (OTChatInput *)window.firstResponder;
+    assert(find(view, NSButton.class, @"@Casey Park") && !find(view, NSButton.class, @"@Alex Garcia"));
+    assert([view textView:editor doCommandBySelector:@selector(cancelOperation:)]);
+    [view layoutSubtreeIfNeeded];
+    assert(!find(view, NSButton.class, @"@Casey Park"));
+
+    NSMutableDictionary *ownMsg = [message(930, @"My last sent message") mutableCopy];
+    ownMsg[@"from_me"] = @YES;
+    ownMsg[@"delivery_state"] = @0;
+    unreadModel[@"messages"] = @[m1, ownMsg];
+    unreadModel[@"composer"] = @"";
+    unreadModel[@"room_channel"] = @NO;
+    render(view, [unreadModel copy]);
+    [view focusComposer];
+    editor = (OTChatInput *)window.firstResponder;
+    emittedName = emittedValue = nil;
+    emittedID = 0;
+    assert([view textView:editor doCommandBySelector:@selector(moveUp:)]);
+    assert([emittedName isEqual:@"StartEdit"] && emittedID == 930);
+
+    unreadModel[@"room_channel"] = @YES;
+    render(view, [unreadModel copy]);
+    [view focusComposer];
+    editor = (OTChatInput *)window.firstResponder;
+    emittedName = nil;
+    assert(![view textView:editor doCommandBySelector:@selector(moveUp:)]);
+    assert(!emittedName);
+
+    window.contentView = restoreView;
+    puts("PASS unread divider, quick-reaction hover bar, emoji popover, composer shortcuts, mention nav, and up-arrow edit");
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -965,6 +1135,7 @@ int main(void) {
         checkMediaURLHelpersAndStore();
         checkInlineMediaUI(view);
         checkRichFormattingAndLinks(window, view);
+        checkPass6ConversationUX(window, view);
         render(view,@{@"rooms":@[],@"composer":@"",@"thread_composer":@"",@"edit_field":@""});
         assert(!find(view,NSTableView.class,nil));
         puts("PASS conversation scrolling, reuse, menu actions, thread, resize and empty states");
