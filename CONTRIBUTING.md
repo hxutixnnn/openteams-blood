@@ -105,6 +105,8 @@ Open Saved Messages with a 270-point sidebar. Enter and leave full screen withou
 
 In a wide window, toggle the sidebar. The chat title, Find and Close thread should stay level with the window buttons. In a compact window, return to Chats and check that Search and the filters keep their side margins throughout the transition.
 
+In a compact Chats window, check the gap between the sidebar and the window edge. It should stay 5 points wide around all four corners. Scroll the list and open Account. The scroll bar should stay inside the outline and stop just above the tabs. Repeat with **Show scroll bars** set to **Always**.
+
 - Below 700 points, the window shows one destination at a time.
 - Below 671 points of conversation width, a thread replaces the chat.
 - If an inspector leaves less than 360 points for the chat, the sidebar hides.

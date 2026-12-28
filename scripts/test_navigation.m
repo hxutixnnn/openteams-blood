@@ -65,6 +65,48 @@ static void checkSidebarFade(NSView *view) {
     } else assert(!motion);
 }
 
+static void checkSidebarCorners(OTApp *app) {
+    NSMutableDictionary *state = sample();
+    state[@"panel"] = @"";
+    app.showList = YES;
+    for (NSNumber *width in @[@1160, @390]) {
+        [app.window setContentSize:NSMakeSize(width.doubleValue,600)];
+        [app arrange];
+        for (NSNumber *dark in @[@NO, @YES]) {
+            state[@"dark_mode"] = dark;
+            present(app,state);
+            NSView *view = app.sidebar;
+            NSTableView *list = control(view,NSTableView.class,@"Conversations");
+            NSRect viewport = [list.enclosingScrollView convertRect:list.enclosingScrollView.bounds toView:view];
+            assert(NSMinX(viewport) >= 6 && NSMaxX(viewport) <= NSWidth(view.bounds)-6);
+            NSButton *search = control(view,NSButton.class,@"Search Teams");
+            OTSegmentBar *filters = control(view,OTSegmentBar.class,nil);
+            assert(NSMidX(search.frame)==NSMidX(view.bounds) && NSMidX(filters.frame)==NSMidX(view.bounds));
+            NSBitmapImageRep *image = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+            [view cacheDisplayInRect:view.bounds toBitmapImageRep:image];
+            CGFloat scale = image.pixelsWide / NSWidth(view.bounds);
+            for (int i=0; i<4; i++) {
+                CGFloat (^shade)(NSInteger,NSInteger) = ^CGFloat(NSInteger x, NSInteger y) {
+                    NSInteger px = i&1 ? image.pixelsWide-1-x*scale : x*scale;
+                    NSInteger py = i&2 ? image.pixelsHigh-1-y*scale : y*scale;
+                    return [[image colorAtX:px y:py] colorUsingColorSpace:NSColorSpace.sRGBColorSpace].greenComponent;
+                };
+                CGFloat canvas = shade(2,34), panel = shade(12,34);
+                assert(fabs(panel-canvas) > .02);
+                assert(fabs(shade(4,34)-canvas) < .01 && fabs(shade(34,4)-canvas) < .01);
+                assert(fabs(shade(6,34)-panel) < .01 && fabs(shade(34,6)-panel) < .01);
+                // The 16 pt window corner crosses the diagonal near 4.7 pt.
+                // A parallel 5 pt inset puts the inner edge near 8.2 pt on each axis.
+                if (@available(macOS 26.0,*)) {
+                    assert(fabs(shade(7,7)-canvas) < .01);
+                    assert(fabs(shade(9,9)-panel) < .01);
+                }
+            }
+        }
+    }
+    puts("PASS sidebar follows all four window corners in light and dark, wide and compact");
+}
+
 static void checkWindowControls(OTApp *app) {
     NSWindow *window = app.window;
     NSMutableDictionary *state = sample();
@@ -369,6 +411,10 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
         BOOL left = [@[@"search",@"people",@"status",@"meetings",@"saved"] containsObject:panels[i]];
         assert(app.sidebar.superview && app.inspector.hidden==left && app.sidebar.page.hidden!=left);
         assert((control(app.sidebar,NSTableView.class,@"Conversations")==nil)==left);
+        NSScrollView *scroll = control(app.sidebar.currentContent,NSScrollView.class,nil);
+        NSScroller *bar = scroll.verticalScroller;
+        NSRect track = [bar convertRect:bar.bounds toView:app.sidebar];
+        assert(bar && !NSIsEmptyRect(track) && NSMaxX(track) <= NSWidth(app.sidebar.bounds)-6);
         if (i==0) checkConversationTitle(app);
         if ([panels[i] isEqual:@"people"]) {
             NSButton *contact = control(app.sidebar.page,NSButton.class,@"View profile");
@@ -408,6 +454,9 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
     NSView *nav = chats.superview;
     NSTableView *list = control(app.sidebar,NSTableView.class,@"Conversations");
     assert(list && list.enclosingScrollView.contentInsets.bottom >= NSHeight(nav.frame)+OTTabInset);
+    NSScroller *bar = list.enclosingScrollView.verticalScroller;
+    NSRect track = [bar convertRect:bar.bounds toView:app.sidebar];
+    assert(NSMaxY(track) <= NSMinY(nav.frame) && NSMinY(nav.frame)-NSMaxY(track) <= OTEdgeFade);
     assert(NSIntersectsRect(list.enclosingScrollView.frame,nav.frame));
     NSSize originalSize = app.window.contentView.frame.size;
     [app.window setContentSize:NSMakeSize(originalSize.width,550)];
@@ -1149,7 +1198,7 @@ static void checkRoutes(OTApp *app, NSMutableDictionary *state) {
     NSTableView *matches = control(app.sidebar.page,NSTableView.class,@"Matching chats");
     assert(matches && matches.numberOfRows==1);
     assert(NSWidth(matches.frame)==NSWidth(matches.superview.bounds));
-    assert(matches.tableColumns.firstObject.width==NSWidth(app.sidebar.frame));
+    assert(matches.tableColumns.firstObject.width==matches.enclosingScrollView.contentSize.width);
     NSView *cell = [matches viewAtColumn:0 row:0 makeIfNecessary:YES];
     NSView *avatar = control(cell,OTAvatar.class,nil);
     NSSearchField *query = control(app.sidebar.page,NSSearchField.class,@"Search chats");
@@ -1323,6 +1372,7 @@ int main(void) {
         checkFixedPaneInsets(app);
         checkSplitThreadHeader(app);
         checkImmediateBackTarget(app);
+        checkSidebarCorners(app);
         return 0;
     }
 }

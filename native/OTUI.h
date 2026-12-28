@@ -5,6 +5,7 @@ static const CGFloat OTFilterHeight = 28;
 static const CGFloat OTRoomHeight = 60;
 static const CGFloat OTTabHeight = 56;
 static const CGFloat OTTabInset = 12;
+static const CGFloat OTSidebarInset = 5;
 static const CGFloat OTEdgeFade = 18;
 static const CGFloat OTTitleSize = 16;
 static const CGFloat OTTitlebarHeight = 52;
@@ -34,7 +35,6 @@ static inline NSColor *OTColor(unsigned light, unsigned dark) {
     }];
 }
 static inline NSColor *OTAccent(void) { return OTColor(0x404FC0,0xB5BFFF); }
-
 static inline NSColor *OTSelection(void) { return OTColor(0x495BC3,0x4055AE); }
 static inline NSColor *OTCanvas(void) { return OTColor(0xF0F3F9,0x141722); }
 static inline NSColor *OTSidebarColor(void) { return OTColor(0xFFFFFF,0x202532); }

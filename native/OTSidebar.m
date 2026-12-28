@@ -315,7 +315,48 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 }
 @end
 
+@interface OTSidebarPanel : NSView
+@end
+
+@implementation OTSidebarPanel
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+- (BOOL)wantsUpdateLayer { return YES; }
+- (void)viewDidChangeBackingProperties {
+    [super viewDidChangeBackingProperties];
+    self.needsDisplay = YES;
+}
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
+- (NSViewCornerConfiguration *)cornerConfiguration API_AVAILABLE(macos(27.0)) {
+    return [NSViewCornerConfiguration configurationWithUniformRadius:NSViewCornerRadius.containerConcentricRadius];
+}
+- (void)viewDidChangeEffectiveCornerRadii API_AVAILABLE(macos(27.0)) {
+    [super viewDidChangeEffectiveCornerRadii];
+    self.needsDisplay = YES;
+}
+#endif
+- (CGFloat)panelRadius {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
+    if (@available(macOS 27.0,*)) {
+        CGFloat radius = self.effectiveCornerRadii.topLeft;
+        if (radius > 0) return radius;
+    }
+#endif
+    // Keep the same inset when AppKit doesn't supply a rounded container.
+    if (@available(macOS 26.0,*)) return 16 - OTSidebarInset;
+    return 10 - OTSidebarInset;
+}
+- (void)updateLayer {
+    BOOL contrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
+    self.layer.cornerCurve = kCACornerCurveContinuous;
+    self.layer.cornerRadius = self.panelRadius;
+    self.layer.backgroundColor = (OTUseGlass() ? [OTSidebarColor() colorWithAlphaComponent:.9] : OTSidebarColor()).CGColor;
+    self.layer.borderWidth = contrast ? 1 : 1/MAX(1,self.window.backingScaleFactor);
+    self.layer.borderColor = (contrast ? NSColor.labelColor : [NSColor.separatorColor colorWithAlphaComponent:.13]).CGColor;
+}
+@end
+
 @interface OTSidebar () <NSTableViewDataSource,NSTableViewDelegate,NSSearchFieldDelegate>
+@property OTSidebarPanel *panel;
 @property (copy) OTEmit emit;
 @property OTChatBrowser *browser;
 @property NSSearchField *search;
@@ -338,6 +379,9 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 - (instancetype)initWithEmit:(OTEmit)emit {
     if ((self = [super initWithFrame:NSMakeRect(0,0,280,700)])) {
         _emit = [emit copy];
+        _panel = [OTSidebarPanel new];
+        _panel.wantsLayer = YES;
+        [self addSubview:_panel];
         _browser = [OTChatBrowser new];
         [self addSubview:_browser];
         _page = [[OTInspector alloc] initWithEmit:emit];
@@ -407,7 +451,6 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
         _scroll.drawsBackground = NO;
         _scroll.automaticallyAdjustsContentInsets = NO;
         _scroll.contentInsets = NSEdgeInsetsMake(0,0,OTTabHeight+2*OTTabInset,0);
-        _scroll.scrollerInsets = NSEdgeInsetsMake(0,0,OTTabHeight+OTTabInset,0);
         _scroll.hasVerticalScroller = YES;
         _scroll.documentView = _list;
         _empty = line(13,NSFontWeightMedium);
@@ -432,6 +475,8 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 - (void)layout {
     [super layout];
     CGFloat width = self.bounds.size.width;
+    _panel.frame = NSInsetRect(self.bounds,OTSidebarInset,OTSidebarInset);
+    _panel.needsDisplay = YES;
     // In a single pane, chat warnings need a home alongside the current lookup's feedback.
     NSString *status = _listOnly ? _status : @"";
     BOOL both = _lookupNotice.length && status.length;
@@ -463,29 +508,22 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     _heading.hidden = !_reconnect.hidden && width < 340;
     _compose.hidden = !_reconnect.hidden;
     _compose.frame = NSMakeRect(width-46,(OTTitlebarHeight-34)/2,36,34);
-    CGFloat top = 46;
-    _global.frame = _search.frame = NSMakeRect(15,top,width-28,30);
-    _filter.frame = NSMakeRect(15,NSMaxY(_search.frame)+4,width-28,OTFilterHeight);
+    CGFloat top = 46, margin = OTSidebarInset + OTChatMargin;
+    _global.frame = _search.frame = NSMakeRect(margin,top,width-2*margin,30);
+    _filter.frame = NSMakeRect(margin,NSMaxY(_search.frame)+4,width-2*margin,OTFilterHeight);
     CGFloat listTop = NSMaxY(_filter.frame)+3;
     _saved.hidden = _search.stringValue.length || _filter.control.selectedSegment>0 || (!_saved.enabled && !_notice.hidden);
     _saved.frame = NSMakeRect(18,listTop,width-36,30);
     if (!_saved.hidden) listTop += 30;
-    CGFloat bar = MIN(300,width-30);
-    _navigation.frame = NSMakeRect(floor((width-bar)/2)+1,NSHeight(self.bounds)-OTTabHeight-16,bar,OTTabHeight);
-    _scroll.frame = NSMakeRect(0,listTop,width,MAX(1,contentHeight-listTop-8));
-    OTScrollEdges(_scroll,0,OTEdgeFade,_scroll.scrollerInsets.bottom);
-    _empty.frame = NSMakeRect(5,top+106,width-10,22);
+    CGFloat bar = MIN(300,width-2*margin);
+    _navigation.frame = NSMakeRect(floor((width-bar)/2),NSHeight(self.bounds)-OTTabHeight-16,bar,OTTabHeight);
+    _scroll.frame = NSInsetRect(NSMakeRect(0,listTop,width,MAX(1,contentHeight-listTop-8)),OTSidebarInset+1,0);
+    OTScrollEdges(_scroll,8,OTEdgeFade,OTTabHeight+OTTabInset);
+    _empty.frame = NSMakeRect(OTSidebarInset,top+106,width-2*OTSidebarInset,22);
     _clear.frame = NSMakeRect((width-126)/2,top+136,126,30);
 }
 - (void)drawRect:(NSRect)dirty {
     OTDrawPane(self,OTCanvas(),.95);
-    NSRect panel = NSMakeRect(5,5,NSWidth(self.bounds)-8,NSHeight(self.bounds)-10);
-    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:panel xRadius:18 yRadius:18];
-    [(OTUseGlass() ? [OTSidebarColor() colorWithAlphaComponent:.9] : OTSidebarColor()) setFill];
-    [path fill];
-    [(NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast ? NSColor.labelColor :
-        [NSColor.separatorColor colorWithAlphaComponent:.11]) setStroke];
-    [path stroke];
 }
 - (void)reconnectAccount:(id)sender { _emit(@"SignIn",0,@"",@""); }
 - (void)newChat:(id)sender { _emit(@"OpenNewChat",0,@"",@""); }

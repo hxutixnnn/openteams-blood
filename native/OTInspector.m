@@ -192,6 +192,7 @@ static const CGFloat OTInset = 16;
 }
 - (void)setInSidebar:(BOOL)inSidebar {
     _inSidebar = inSidebar;
+    _scroll.scrollerInsets = NSEdgeInsetsMake(0,0,0,inSidebar ? OTSidebarInset+1 : 0);
     _edge.hidden = inSidebar || _compact;
     _close.image = [NSImage imageWithSystemSymbolName:inSidebar ? @"xmark" : @"chevron.left" accessibilityDescription:nil];
     _close.accessibilityLabel = inSidebar ? @"Close sidebar page" : @"Close inspector";
