@@ -2,20 +2,23 @@
 
 @implementation OTPresenceBadge
 - (BOOL)isOpaque { return NO; }
+- (NSView *)hitTest:(NSPoint)point { return nil; }
 - (void)drawRect:(NSRect)dirty {
     if (!_availability.length) return;
     NSColor *ring = _ringColor ?: (_selectedRow ? OTSelection() : OTSidebarColor());
     [ring setFill];
     [[NSBezierPath bezierPathWithOvalInRect:self.bounds] fill];
-    NSRect dot = NSInsetRect(self.bounds,2,2);
+    CGFloat inset = NSWidth(self.bounds) >= 13.0 ? 2.0 : 1.5;
+    NSRect dot = NSInsetRect(self.bounds,inset,inset);
+    CGFloat s = NSWidth(dot);
     if ([_availability isEqual:@"Available"] || [_availability isEqual:@"AvailableIdle"]) {
         [OTColor(0x1E9E56,0x2DC76D) setFill];
         [[NSBezierPath bezierPathWithOvalInRect:dot] fill];
         NSBezierPath *check = [NSBezierPath bezierPath];
-        [check moveToPoint:NSMakePoint(NSMinX(dot)+2.5,NSMidY(dot)-0.2)];
-        [check lineToPoint:NSMakePoint(NSMinX(dot)+4.4,NSMidY(dot)-2.0)];
-        [check lineToPoint:NSMakePoint(NSMaxX(dot)-2.3,NSMidY(dot)+2.1)];
-        check.lineWidth = 1.5;
+        [check moveToPoint:NSMakePoint(NSMinX(dot)+s*0.24,NSMinY(dot)+s*0.48)];
+        [check lineToPoint:NSMakePoint(NSMinX(dot)+s*0.44,NSMinY(dot)+s*0.28)];
+        [check lineToPoint:NSMakePoint(NSMinX(dot)+s*0.78,NSMinY(dot)+s*0.72)];
+        check.lineWidth = MAX(1.1,s*0.15);
         check.lineCapStyle = NSLineCapStyleRound;
         check.lineJoinStyle = NSLineJoinStyleRound;
         [NSColor.whiteColor setStroke];
@@ -25,16 +28,18 @@
         [[NSBezierPath bezierPathWithOvalInRect:dot] fill];
         if ([_availability isEqual:@"DoNotDisturb"]) {
             [NSColor.whiteColor setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(NSMinX(dot)+2.2,NSMidY(dot)-0.85,NSWidth(dot)-4.4,1.7) xRadius:0.85 yRadius:0.85] fill];
+            CGFloat barW = s*0.56;
+            CGFloat barH = MAX(1.3,s*0.18);
+            [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(NSMidX(dot)-barW/2,NSMidY(dot)-barH/2,barW,barH) xRadius:barH/2 yRadius:barH/2] fill];
         }
     } else if ([_availability isEqual:@"Away"] || [_availability isEqual:@"BeRightBack"]) {
         [OTColor(0xE08B1A,0xF2A93B) setFill];
         [[NSBezierPath bezierPathWithOvalInRect:dot] fill];
         NSBezierPath *hands = [NSBezierPath bezierPath];
-        [hands moveToPoint:NSMakePoint(NSMidX(dot),NSMidY(dot)+2.6)];
+        [hands moveToPoint:NSMakePoint(NSMidX(dot),NSMinY(dot)+s*0.76)];
         [hands lineToPoint:NSMakePoint(NSMidX(dot),NSMidY(dot))];
-        [hands lineToPoint:NSMakePoint(NSMidX(dot)+2.1,NSMidY(dot)-1.2)];
-        hands.lineWidth = 1.35;
+        [hands lineToPoint:NSMakePoint(NSMinX(dot)+s*0.72,NSMinY(dot)+s*0.36)];
+        hands.lineWidth = MAX(1.05,s*0.14);
         hands.lineCapStyle = NSLineCapStyleRound;
         hands.lineJoinStyle = NSLineJoinStyleRound;
         [NSColor.whiteColor setStroke];
@@ -197,10 +202,11 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     NSString *title = room[@"title"];
     [_avatar configure:title initials:room[@"initials"] channel:[room[@"channel"] boolValue]];
     NSString *status = room[@"availability"];
-    BOOL knownStatus = [@[@"Available",@"AvailableIdle",@"Busy",@"BusyIdle",@"DoNotDisturb",@"Away",@"BeRightBack"] containsObject:status];
+    BOOL knownStatus = OTPresenceKnown(status);
+    NSString *displayStatus = OTPresenceDisplayName(status);
     _presence.hidden = !knownStatus || [room[@"channel"] boolValue];
     _presence.availability = _presence.hidden ? nil : status;
-    _presence.accessibilityLabel = status;
+    _presence.accessibilityLabel = displayStatus;
     _presence.needsDisplay = YES;
     _mute.hidden = ![room[@"muted"] boolValue];
     _muted = [room[@"muted"] boolValue];
@@ -223,7 +229,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     _badge.hidden = !_unread;
     _badge.needsDisplay = YES;
     [self setBackgroundStyle:self.backgroundStyle];
-    self.toolTip = [NSString stringWithFormat:@"%@  %@",title,room[@"availability"] ?: @""];
+    self.toolTip = displayStatus.length ? [NSString stringWithFormat:@"%@  %@",title,displayStatus] : title;
     self.accessibilityLabel = [NSString stringWithFormat:@"%@, %@, %ld unread%@",title,_detail.stringValue,(long)count,_mute.hidden ? @"" : @", muted"];
     self.needsLayout = YES;
 }
@@ -514,9 +520,9 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 - (void)drawRect:(NSRect)dirty {
     if (self.hovered) {
         [OTHoverFill() setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,10,2) xRadius:6 yRadius:6] fill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,0,2) xRadius:6 yRadius:6] fill];
     }
-    NSRect shifted = NSMakeRect(16,0,MAX(1,NSWidth(self.bounds)-24),NSHeight(self.bounds));
+    NSRect shifted = NSMakeRect(4,0,MAX(1,NSWidth(self.bounds)-8),NSHeight(self.bounds));
     [self.cell drawWithFrame:shifted inView:self];
 }
 @end
@@ -705,7 +711,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     _browser.frame = self.bounds;
     _page.frame = NSMakeRect(0,0,width,MAX(1,contentHeight-OTTabHeight-2*OTTabInset-4));
     _notice.frame = NSMakeRect(16,NSMaxY(_page.frame)+6,noticeWidth,noticeHeight);
-    _heading.frame = NSMakeRect((width-100)/2,(OTTitlebarHeight-22)/2+2,100,22);
+    _heading.frame = NSMakeRect((width-100)/2,(OTTitlebarHeight-22)/2,100,22);
     _reconnect.hidden = !_reconnect.enabled || !_listOnly;
     _reconnect.frame = NSMakeRect(width-116,(OTTitlebarHeight-30)/2,108,30);
     _heading.hidden = !_reconnect.hidden && width < 340;

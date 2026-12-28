@@ -123,6 +123,21 @@ static inline NSColor *OTChevronTint(void) {
 @property(nonatomic,strong) NSColor *ringColor;
 @end
 
+static inline BOOL OTPresenceKnown(NSString *availability) {
+    return [@[@"Available",@"AvailableIdle",@"Busy",@"BusyIdle",@"DoNotDisturb",@"Away",@"BeRightBack"] containsObject:availability ?: @""];
+}
+
+static inline NSString *OTPresenceDisplayName(NSString *availability) {
+    if (![availability isKindOfClass:NSString.class] || !availability.length) return @"";
+    if ([availability isEqual:@"Available"] || [availability isEqual:@"AvailableIdle"]) return @"Available";
+    if ([availability isEqual:@"Busy"] || [availability isEqual:@"BusyIdle"]) return @"Busy";
+    if ([availability isEqual:@"DoNotDisturb"]) return @"Do not disturb";
+    if ([availability isEqual:@"Away"]) return @"Away";
+    if ([availability isEqual:@"BeRightBack"]) return @"Be right back";
+    if ([availability isEqual:@"Offline"] || [availability isEqual:@"PresenceUnknown"]) return @"Offline";
+    return availability;
+}
+
 static inline BOOL OTPublicMediaURL(NSString *raw) {
     if (![raw isKindOfClass:NSString.class] || ![raw hasPrefix:@"https://"] || raw.length > 8192) return NO;
     if (raw.length > 8 && [raw characterAtIndex:8] == '@') return NO;
