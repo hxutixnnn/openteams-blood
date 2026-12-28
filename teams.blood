@@ -19,6 +19,7 @@ pub struct Reply {
     pub client_message_id: str = ""
     pub reply_to_id: str = ""
     pub reply_to_sender: str = ""
+    pub reply_to_excerpt: str = ""
     pub file_attachments: Vec<FileAttachment> = Vec.new<FileAttachment>()
     pub attachments: Vec<str> = Vec.new<str>()
     pub initials: str
@@ -457,6 +458,38 @@ priv fn normalize_multiline(s: str) -> str {
         }
     }
     try { std.text.from_utf8_slice(out)? } catch { std.Malformed { .. } => s.trim() }
+}
+
+pub fn excerpt_for(text: str) -> str {
+    let out = Vec.with_capacity<u8>(if text.len() > 128u64 { 128u64 } else { text.len() })
+    let pending_space = false
+    let has_content = false
+    let truncated = for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            if has_content { pending_space = true }
+            continue
+        }
+        let is_lead = b < 128u8 || b >= 192u8
+        let needed = if pending_space { 1u64 } else { 0u64 }
+        if is_lead && out.len() + needed >= 120u64 {
+            break true
+        }
+        if pending_space {
+            out.push(32u8)
+            pending_space = false
+        }
+        has_content = true
+        out.push(b)
+    } else {
+        false
+    }
+    if truncated {
+        out.push(226u8)
+        out.push(128u8)
+        out.push(166u8)
+    }
+    try { std.text.from_utf8_slice(out)? } catch { std.Malformed { .. } => text.trim() }
 }
 
 priv fn is_block_break_tag(low: str) -> bool {
@@ -1120,8 +1153,12 @@ pub fn project_threads(raw: Vec<RawMessage>) -> Vec<Message> {
         let resolved = resolve_root_id(raw, raw[idx].parent_id)
         if !resolved.is_empty() && resolved != raw[idx].remote_id {
             let parent_sender = ""
+            let parent_excerpt = ""
             if find_raw_index(raw, raw[idx].parent_id) is .Some(p_ix) {
                 parent_sender = raw[p_ix].sender.clone()
+                if !raw[p_ix].deleted {
+                    parent_excerpt = excerpt_for(raw[p_ix].body)
+                }
             }
             let attached = for r in 0..root_ids.len() {
                 if root_ids[r] == resolved {
@@ -1133,6 +1170,7 @@ pub fn project_threads(raw: Vec<RawMessage>) -> Vec<Message> {
                         client_message_id: raw[idx].client_message_id.clone()
                         reply_to_id: raw[idx].parent_id.clone()
                         reply_to_sender: parent_sender.clone()
+                        reply_to_excerpt: parent_excerpt.clone()
                         file_attachments: raw[idx].file_attachments.clone()
                         attachments: raw[idx].attachments.clone()
                         initials: initials_for(raw[idx].sender)

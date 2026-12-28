@@ -1207,7 +1207,9 @@ static NSString *messageStatus(NSDictionary *msg) {
     CGFloat margin = roomWidth < 430 ? OTChatMargin : MIN(24,floor(roomWidth*.035));
     if (bubble && !continued) y += 7;
     BOOL face = !thread && (!mine || channel) && roomWidth >= 400;
-    CGFloat width = roomWidth-margin*2-(face?38:0);
+    BOOL threadFace = thread && roomWidth >= 320;
+    CGFloat avatarLead = face ? 38 : (threadFace ? 34 : 0);
+    CGFloat width = roomWidth-margin*2-avatarLead;
     NSString *baseTime = messageTime(msg);
     BOOL edited = !deleted && [msg[@"edited"] boolValue];
     NSString *stamp = edited ? [NSString stringWithFormat:@"Edited · %@", baseTime] : baseTime;
@@ -1228,6 +1230,8 @@ static NSString *messageStatus(NSDictionary *msg) {
     NSString *status = deleted ? nil : messageStatus(msg);
     BOOL statusIcon = !deleted && (failed || importance > 0 || [msg[@"pinned"] boolValue] || [msg[@"saved"] boolValue]);
     NSString *replyTo = deleted ? nil : msg[@"reply_to_sender"];
+    NSString *rawExcerpt = deleted ? nil : msg[@"reply_to_excerpt"];
+    NSString *replyExcerpt = [rawExcerpt isKindOfClass:NSString.class] && rawExcerpt.length ? rawExcerpt : nil;
     CGFloat actionWidth = retry ? 48 : acknowledge ? 92 : 0;
     BOOL inlineTime = NO;
     if (bubble) {
@@ -1244,15 +1248,20 @@ static NSString *messageStatus(NSDictionary *msg) {
             minimum = MAX(minimum,MIN(390,tagWidth+actionWidth+40));
         }
         if (replyTo.length) {
-            CGFloat replyWidth = textSpan(replyTo,12,NSFontWeightMedium);
-            minimum = MAX(minimum,MIN(320,replyWidth+47));
+            if (replyExcerpt.length) {
+                CGFloat replyWidth = MAX(textSpan(replyTo,11.5,NSFontWeightSemibold),MIN(260,textSpan(replyExcerpt,11.5,NSFontWeightRegular)));
+                minimum = MAX(minimum,MIN(360,replyWidth+52));
+            } else {
+                CGFloat replyWidth = textSpan(replyTo,12,NSFontWeightMedium);
+                minimum = MAX(minimum,MIN(320,replyWidth+47));
+            }
         }
         for (NSDictionary *file in msg[@"file_attachments"])
             minimum = MAX(minimum,MIN(390,fileWidth(file[@"name"])+30));
         if (hasFooter) minimum = MAX(minimum,180);
         width = MIN(width,MAX(minimum,padded));
     }
-    CGFloat x = bubble && mine ? roomWidth-margin-width : margin+(face?38:0);
+    CGFloat x = bubble && mine ? roomWidth-margin-width : margin+avatarLead;
     BOOL dark = OTIsDarkAppearance(self.effectiveAppearance);
     NSColor *accent = OTAccent();
     NSColor *fill = deleted ? [OTColor(0x1D2742,0xE6ECFF) colorWithAlphaComponent:0.04]
@@ -1307,10 +1316,28 @@ static NSString *messageStatus(NSDictionary *msg) {
     }
     if (menuWidth) top = MAX(top,NSMaxY(postMenu));
     if (replyTo.length) {
-        NSString *relation = [@"↳  " stringByAppendingString:replyTo];
-        NSTextField *reply = label(card,relation,NSMakeRect(bodyX,top,inner,17),12,NSFontWeightMedium,OTAccent());
-        reply.toolTip = reply.accessibilityLabel = [@"Reply to " stringByAppendingString:replyTo];
-        top += 19;
+        if (replyExcerpt.length) {
+            NSColor *quoteFill = (mine && bubble)
+                ? [OTColor(0x1D2D5C,0x162040) colorWithAlphaComponent:dark ? 0.42 : 0.08]
+                : [OTColor(0x1D2742,0xE6ECFF) colorWithAlphaComponent:dark ? 0.08 : 0.05];
+            OTChatSurface *quoteCard = surface(card,NSMakeRect(bodyX,top,inner,38),quoteFill,8);
+            quoteCard.accentStripeColor = (mine && bubble) ? OTColor(0x3D52A6,0x9BB2FF) : accent;
+            NSTextField *qSender = label(quoteCard,replyTo,NSMakeRect(12,4,MAX(1,inner-18),15),11.5,NSFontWeightSemibold,
+                                         (mine && bubble) ? OTColor(0x283B78,0xDCE5FF) : accent);
+            qSender.maximumNumberOfLines = 1;
+            qSender.lineBreakMode = NSLineBreakByTruncatingTail;
+            NSTextField *qBody = label(quoteCard,replyExcerpt,NSMakeRect(12,19,MAX(1,inner-18),15),11.5,NSFontWeightRegular,
+                                       (mine && bubble) ? OTColor(0x374875,0xC4D1F4) : OTSecondary());
+            qBody.maximumNumberOfLines = 1;
+            qBody.lineBreakMode = NSLineBreakByTruncatingTail;
+            quoteCard.toolTip = quoteCard.accessibilityLabel = [NSString stringWithFormat:@"Reply to %@: %@",replyTo,replyExcerpt];
+            top += 43;
+        } else {
+            NSString *relation = [@"↳  " stringByAppendingString:replyTo];
+            NSTextField *reply = label(card,relation,NSMakeRect(bodyX,top,inner,17),12,NSFontWeightMedium,OTAccent());
+            reply.toolTip = reply.accessibilityLabel = [@"Reply to " stringByAppendingString:replyTo];
+            top += 19;
+        }
     }
     if (status.length) {
         NSColor *tone = failed || importance==2 ? OTColor(0xB3273E,0xFFAFBC) :
@@ -1333,13 +1360,17 @@ static NSString *messageStatus(NSDictionary *msg) {
             sIcon.frame = NSMakeRect(bodyX,line+(actionWidth ? 5 : 2),12,12);
             iconOff = 16;
         }
-        top = paragraph(card,status,bodyX+iconOff,line+(actionWidth ? 4 : 0),MAX(1,inner-actionWidth-iconOff),11,tone)+3;
+        top = paragraph(card,status,bodyX+iconOff,line+(actionWidth ? 4 : 0),MAX(1,inner-actionWidth-iconOff),11,tone)+(actionWidth ? 3 : 5);
         if (actionWidth) {
             NSRect actionFrame = NSMakeRect(bodyX+inner-actionWidth,line,actionWidth,22);
             NSButton *button = [self button:card frame:actionFrame
                                       title:retry ? @"Retry" : @"Acknowledge" icon:nil
                                       event:action(retry ? @"RetryFailed" : @"AckUrgent",mid,nil)];
             button.alignment = NSTextAlignmentRight;
+            if (retry) {
+                button.contentTintColor = tone;
+                button.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightSemibold];
+            }
             top = MAX(top,NSMaxY(actionFrame));
         }
     }
@@ -1356,8 +1387,8 @@ static NSString *messageStatus(NSDictionary *msg) {
     if (!deleted) top = [self attachments:msg in:card x:bodyX y:top width:inner];
     BOOL footerTime = bubble && !inlineTime;
     BOOL shareLine = footerTime && hasFooter && !deleted && inner-timeWidth >= 106;
-    CGFloat metaY = footerTime ? top+(shareLine ? 9 : 3) : inlineTime ? bodyBottom-15 : 9;
-    if (footerTime && !shareLine) top += 17;
+    CGFloat metaY = footerTime ? top+(shareLine ? 8 : 3) : inlineTime ? bodyBottom-15 : 9;
+    if (footerTime && !shareLine) top += 16;
     CGFloat trailing = thread && !parent && !channel ? 34 : bubble ? 4 : menuWidth;
     NSColor *metadata = sent ? OTColor(0x3C5292,0xD0DBFF) : OTSecondary();
     NSTextField *time = label(card,stamp,NSMakeRect(width-timeWidth-trailing-8,metaY,timeWidth,16),11,
@@ -1457,6 +1488,8 @@ static NSString *messageStatus(NSDictionary *msg) {
     if (face && !continues) {
         CGFloat faceY = bubble ? y+cardH-32 : y+1;
         avatar(doc,mine ? nil : msg[@"initials"],senderIdentity,NSMakeRect(margin,faceY,32,32),NO);
+    } else if (threadFace) {
+        avatar(doc,mine ? nil : msg[@"initials"],senderIdentity,NSMakeRect(margin,y+6,24,24),NO);
     }
     return y + cardH + (bubble ? 2 : thread ? 3 : 7);
 }
@@ -1629,8 +1662,8 @@ static NSString *messageStatus(NSDictionary *msg) {
 
 - (void)updateEdges:(NSScrollView *)scroll {
     NSRect visible = scroll.documentVisibleRect;
-    CGFloat top = MIN(22,MAX(0,NSMinY(visible)));
-    CGFloat bottom = MIN(16,MAX(0,NSHeight([scroll.documentView frame])-NSMaxY(visible)));
+    CGFloat top = MIN(28,MAX(0,NSMinY(visible)));
+    CGFloat bottom = MIN(24,MAX(0,NSHeight([scroll.documentView frame])-NSMaxY(visible)));
     OTScrollEdges(scroll,top,bottom,0);
 }
 - (NSScrollView *)activeScroll { return _parent ? _threadScroll : _mainScroll; }
@@ -1823,8 +1856,9 @@ static NSString *messageStatus(NSDictionary *msg) {
     more.hoverCircle = YES;
     more.action = @selector(showMenu:);
     more.menu = menu;
+    BOOL isDirect = !channel && [_model[@"room_members"] count] <= 2;
     NSMutableArray *details = [NSMutableArray array];
-    if (!channel && [_model[@"room_presence"] length]) [details addObject:_model[@"room_presence"]];
+    if (isDirect && [_model[@"room_presence"] length]) [details addObject:_model[@"room_presence"]];
     if ([_model[@"room_topic"] length] && ![_model[@"room_topic"] isEqual:_model[@"room_title"]]) [details addObject:_model[@"room_topic"]];
     if (pinned) [details addObject:@"Pinned"];
     if (muted) [details addObject:@"Muted"];
@@ -1856,6 +1890,30 @@ static NSString *messageStatus(NSDictionary *msg) {
     info.accessibilityLabel = @"Conversation info";
     info.toolTip = [NSString stringWithFormat:@"%@\n%@",_model[@"room_title"],[details componentsJoinedByString:@"  ·  "]];
     CGFloat y = 59;
+    NSString *rawStatusNote = _model[@"room_status_note"];
+    if (isDirect && [rawStatusNote isKindOfClass:NSString.class] && rawStatusNote.length) {
+        NSString *lowNote = rawStatusNote.lowercaseString;
+        BOOL oof = [lowNote containsString:@"out of office"] || [lowNote containsString:@"ooo"] || [lowNote containsString:@"pto"];
+        OTChatSurface *noteBar = surface(_chrome,NSMakeRect(14,y+4,MAX(1,width-28),28),
+                                         oof ? OTColor(0xF1E8F5,0x2B2133) : OTColor(0xEAEFF8,0x212738),10);
+        NSImageView *noteIcon = noteBar ? [noteBar reuse:NSImageView.class] : nil;
+        if (noteBar && !noteIcon) {
+            noteIcon = [NSImageView new];
+            noteIcon.imageScaling = NSImageScaleProportionallyDown;
+            [noteBar addSubview:noteIcon];
+        }
+        if (noteIcon) {
+            noteIcon.image = OTMonoSymbol(oof ? @"moon.zzz.fill" : @"quote.bubble.fill",11.5,NSFontWeightMedium,nil);
+            noteIcon.contentTintColor = oof ? OTColor(0x8A3B99,0xD39CE0) : OTAccent();
+            noteIcon.frame = NSMakeRect(10,7,14,14);
+        }
+        NSTextField *noteLabel = label(noteBar,rawStatusNote,NSMakeRect(28,6,MAX(1,width-66),16),12,NSFontWeightRegular,OTSecondary());
+        noteLabel.maximumNumberOfLines = 1;
+        noteLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        noteLabel.toolTip = rawStatusNote;
+        noteLabel.accessibilityLabel = [@"Status message, " stringByAppendingString:rawStatusNote];
+        y += 40;
+    }
     for (NSDictionary *msg in _model[@"messages"]) {
         if ([msg[@"pinned"] boolValue] && ![msg[@"deleted"] boolValue]) {
             OTChatSurface *pinnedGroup = [self controlGroup:NSMakeRect(14,y+6,width-28,34) radius:12 interactive:YES];
@@ -2024,7 +2082,7 @@ static NSString *messageStatus(NSDictionary *msg) {
         OTChatSurface *group = [self controlGroup:NSMakeRect(x+pad,bottom,44,44) radius:OTActionRadius interactive:YES];
         OTChatButton *attach = (OTChatButton *)[self button:group frame:NSMakeRect(0,0,44,44) title:@"Attachments and options" icon:@"paperclip" event:nil];
         attach.hoverCircle = YES;
-        attach.image = OTMonoSymbol(@"paperclip",16.5,NSFontWeightMedium,@"Attachments and options");
+        attach.image = OTMonoSymbol(@"paperclip",14.5,NSFontWeightMedium,@"Attachments and options");
         attach.contentTintColor = OTSecondary();
         attach.action = @selector(showMenu:);
         attach.menu = menu;
@@ -2034,7 +2092,7 @@ static NSString *messageStatus(NSDictionary *msg) {
             attach.toolTip = attach.accessibilityLabel = [@"Attachments and options · " stringByAppendingString:title];
             CGFloat textW = textSpan(title,11.5,NSFontWeightSemibold)+8;
             CGFloat pillW = 24+textW+22;
-            OTChatSurface *pill = surface(_chrome,NSMakeRect(x+pad,y-29,pillW,24),[tone colorWithAlphaComponent:OTIsDarkAppearance(self.effectiveAppearance) ? 0.18 : 0.14],12);
+            OTChatSurface *pill = surface(_chrome,NSMakeRect(left,y-29,pillW,24),[tone colorWithAlphaComponent:OTIsDarkAppearance(self.effectiveAppearance) ? 0.18 : 0.14],12);
             if (pill) { pill.stroke = [tone colorWithAlphaComponent:0.32]; pill.strokeWidth = 0.5; }
             NSImageView *pIcon = pill ? [pill reuse:NSImageView.class] : nil;
             if (pill && !pIcon) {
@@ -2151,13 +2209,15 @@ static NSString *messageStatus(NSDictionary *msg) {
     }
     [_chrome finish];
     NSRect visible = self.activeScroll.frame;
-    _latest.frame = NSMakeRect(NSMaxX(visible)-44,NSMaxY(visible)-40,32,32);
+    _latest.frame = NSMakeRect(NSMaxX(visible)-44,NSMaxY(visible)-52,32,32);
+    _latest.image = OTMonoSymbol(@"chevron.down",13.5,NSFontWeightSemibold,@"Latest message");
     _latest.contentTintColor = NSColor.labelColor;
+    BOOL liveGlass = [self useGlass] && NSApp.activationPolicy != NSApplicationActivationPolicyProhibited;
     OTStyleCircle(_latest,[self useGlass]);
-    if (![self useGlass]) {
+    if (!liveGlass) {
         _latest.layer.shadowColor = NSColor.blackColor.CGColor;
-        _latest.layer.shadowOpacity = OTIsDarkAppearance(self.effectiveAppearance) ? 0.36 : 0.16;
-        _latest.layer.shadowRadius = 6;
+        _latest.layer.shadowOpacity = OTIsDarkAppearance(self.effectiveAppearance) ? 0.52 : 0.24;
+        _latest.layer.shadowRadius = 8;
         _latest.layer.shadowOffset = NSMakeSize(0,-2);
         _latest.layer.masksToBounds = NO;
     }

@@ -1709,6 +1709,7 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                                 sender_id: own_id.clone()
                                 reply_to_id: parent_remote.clone()
                                 reply_to_sender: parent_sender.clone()
+                                reply_to_excerpt: teams.excerpt_for(parent_preview)
                                 initials: own_initials(s)
                                 time: "Now"
                                 arrival_ms: now_ms

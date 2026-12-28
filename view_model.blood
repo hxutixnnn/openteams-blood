@@ -30,6 +30,7 @@ struct ReplyRow {
     deleted: bool
     delivery_state: u8
     reply_to_sender: str
+    reply_to_excerpt: str = ""
     file_attachments: Vec<teams.FileAttachment>
     attachments: Vec<str>
 }
@@ -130,6 +131,7 @@ priv fn message_row(m: teams.Message, read_through: i64) -> MessageRow {
             deleted: r.deleted
             delivery_state: r.delivery_state
             reply_to_sender: r.reply_to_sender.clone()
+            reply_to_excerpt: r.reply_to_excerpt.clone()
             file_attachments: r.file_attachments.clone()
             attachments: r.attachments.clone()
         })
@@ -242,6 +244,7 @@ struct DesktopView {
     room_channel: bool = false
     room_typing: str = ""
     room_presence: str = ""
+    room_status_note: str = ""
     room_loaded: bool = false
     room_members: Vec<str> = Vec.new<str>()
     show_undo: bool = false
@@ -327,6 +330,7 @@ priv fn populate_rooms(mut model: DesktopView, s: State) {
     model.room_channel = room.kind == .Channel
     model.room_typing = room.typing_who.clone()
     model.room_presence = room.availability.clone()
+    model.room_status_note = if room.kind == .Channel { "" } else { room.status_note.clone() }
     model.room_loaded = room.messages_loaded
     model.room_members = room.member_names.clone()
     model.show_undo = current_message(s, s.deleted_undo_chat, s.deleted_undo_remote).is_some()

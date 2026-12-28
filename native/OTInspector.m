@@ -572,7 +572,23 @@ static const CGFloat OTInset = 16;
     }
 }
 
+- (NSDictionary<NSString *, NSString *> *)presenceByName {
+    NSMutableDictionary<NSString *, NSString *> *map = [NSMutableDictionary dictionary];
+    for (NSDictionary *room in _state[@"rooms"]) {
+        if (![room isKindOfClass:NSDictionary.class] || [room[@"channel"] boolValue]) continue;
+        NSString *title = room[@"title"];
+        NSString *avail = room[@"availability"];
+        if ([title isKindOfClass:NSString.class] && title.length && [avail isKindOfClass:NSString.class] && avail.length)
+            map[title] = avail;
+    }
+    return map;
+}
+
 - (void)identity:(NSString *)name details:(NSArray<NSString *> *)details channel:(BOOL)channel actions:(NSArray<OTInspectorButton *> *)actions {
+    [self identity:name details:details channel:channel actions:actions presence:nil];
+}
+
+- (void)identity:(NSString *)name details:(NSArray<NSString *> *)details channel:(BOOL)channel actions:(NSArray<OTInspectorButton *> *)actions presence:(NSString *)presence {
     details = OTNonempty(details);
     CGFloat size = actions.count ? 38 : 46;
     CGFloat x = self.bodyInset+size+8;
@@ -581,6 +597,14 @@ static const CGFloat OTInset = 16;
     OTAvatar *avatar = [[OTAvatar alloc] initWithFrame:NSMakeRect(self.bodyInset,start,size,size)];
     [avatar configure:name initials:nil channel:channel];
     [_body addSubview:avatar];
+    if (!channel && [presence isKindOfClass:NSString.class] && presence.length && ![@[@"Offline",@""] containsObject:presence]) {
+        CGFloat bs = size >= 44 ? 15 : 13;
+        OTPresenceBadge *badge = [[OTPresenceBadge alloc] initWithFrame:NSMakeRect(self.bodyInset+size-bs+2,start+size-bs+2,bs,bs)];
+        badge.availability = presence;
+        badge.ringColor = OTSidebarColor();
+        badge.accessibilityLabel = presence;
+        [_body addSubview:badge];
+    }
     NSTextField *title = [NSTextField wrappingLabelWithString:name ?: @""];
     title.font = [NSFont systemFontOfSize:actions.count ? 14 : 16 weight:NSFontWeightSemibold];
     title.selectable = YES;
@@ -960,17 +984,18 @@ static const CGFloat OTInset = 16;
 
 - (void)people {
     [self actionRow:[self button:@"Find people" event:@"OpenNewChat"] symbol:@"magnifyingglass" disclosure:YES];
-    _y += 6;
+    [self separator];
     [self field:@"Guest email" key:@"invite_email_field" event:@"InviteEmailChange" submit:@"InviteGuest" title:@"Invite"];
     NSDictionary *invite = _state[@"last_invitation"];
     if ([invite[@"email"] length]) {
         [self detail:[@"Invited " stringByAppendingString:invite[@"email"]]];
         [self links:invite[@"redeem_url"] title:@"Open invitation"];
     }
+    NSDictionary<NSString *, NSString *> *presenceMap = [self presenceByName];
     NSDictionary *profile = _state[@"selected_profile"];
     if ([profile[@"display_name"] length] || [profile[@"email"] length]) {
         [self separator];
-        [self identity:profile[@"display_name"] details:@[profile[@"email"] ?: @""] channel:NO actions:nil];
+        [self identity:profile[@"display_name"] details:@[profile[@"email"] ?: @""] channel:NO actions:nil presence:presenceMap[profile[@"display_name"]]];
         [self detail:OTJoined(@[profile[@"job_title"] ?: @"", profile[@"department"] ?: @"",
                                 profile[@"company"] ?: @"", profile[@"office"] ?: @""])];
         for (NSString *phone in profile[@"phones"]) [self detail:phone];
@@ -984,7 +1009,7 @@ static const CGFloat OTInset = 16;
         OTInspectorButton *chat = [self button:@"Message" event:@"LookupPerson" value:[c[@"email"] length] ? c[@"email"] : c[@"display_name"]];
         chat.image = [NSImage imageWithSystemSymbolName:@"bubble.left" accessibilityDescription:nil];
         [self identity:c[@"display_name"] details:@[c[@"email"] ?: @"", c[@"job_title"] ?: @""]
-               channel:NO actions:@[info,chat]];
+               channel:NO actions:@[info,chat] presence:presenceMap[c[@"display_name"]]];
     }
 }
 
@@ -1207,22 +1232,69 @@ static const CGFloat OTInset = 16;
         [actions addObject:copy];
     }
     [actions addObject:jump];
-    [self actionRow:open symbol:file ? @"doc.text.fill" : @"link"];
+    NSString *symbol = @"link";
+    if (file) {
+        NSString *ext = name.pathExtension.lowercaseString;
+        if ([@[@"png",@"jpg",@"jpeg",@"gif",@"webp",@"heic"] containsObject:ext]) symbol = @"photo";
+        else if ([@[@"zip",@"tar",@"gz",@"tgz"] containsObject:ext]) symbol = @"doc.zipper";
+        else symbol = @"doc.text.fill";
+    }
+    [self actionRow:open symbol:symbol];
     [open setFrameSize:NSMakeSize(MAX(1,_bodyWidth-32*actions.count),34)];
     [self placeActions:actions at:NSMinY(open.frame)+1 context:title];
 }
 
 - (void)info {
     BOOL channel = [_state[@"room_channel"] boolValue];
-    [self identity:_state[@"room_title"] details:@[_state[@"room_topic"] ?: @""] channel:channel actions:nil];
+    NSArray *members = _state[@"room_members"];
+    BOOL isDirect = !channel && members.count <= 2;
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    NSString *topic = _state[@"room_topic"];
+    if ([topic isKindOfClass:NSString.class] && topic.length) [parts addObject:topic];
+    if ([_state[@"room_pinned"] boolValue]) [parts addObject:@"Pinned"];
+    if ([_state[@"room_muted"] boolValue]) [parts addObject:@"Muted"];
+    NSMutableArray<NSString *> *details = [NSMutableArray array];
+    if (parts.count) [details addObject:[parts componentsJoinedByString:@"  ·  "]];
+    [self identity:_state[@"room_title"] details:details channel:channel actions:nil
+          presence:isDirect ? _state[@"room_presence"] : nil];
+    NSString *note = _state[@"room_status_note"];
+    if (isDirect && [note isKindOfClass:NSString.class] && note.length) {
+        NSString *lowNote = note.lowercaseString;
+        BOOL oof = [lowNote containsString:@"out of office"] || [lowNote containsString:@"ooo"] || [lowNote containsString:@"pto"];
+        NSBox *pill = [NSBox new];
+        pill.boxType = NSBoxCustom;
+        pill.borderWidth = 0;
+        pill.cornerRadius = 8;
+        pill.contentViewMargins = NSZeroSize;
+        pill.fillColor = oof ? OTColor(0xF1E8F5,0x2B2133) : OTColor(0xEAEFF8,0x212738);
+        NSImageView *icon = [NSImageView new];
+        icon.image = [[NSImage imageWithSystemSymbolName:oof ? @"moon.zzz.fill" : @"quote.bubble.fill" accessibilityDescription:nil]
+            imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:11 weight:NSFontWeightMedium]];
+        icon.contentTintColor = oof ? OTColor(0x8A3B99,0xD39CE0) : OTAccent();
+        [pill.contentView addSubview:icon];
+        NSTextField *noteLabel = [NSTextField wrappingLabelWithString:note];
+        noteLabel.font = [NSFont systemFontOfSize:12];
+        noteLabel.textColor = OTSecondary();
+        noteLabel.selectable = YES;
+        CGFloat textW = MAX(1,_bodyWidth-36);
+        CGFloat textH = ceil([noteLabel.cell cellSizeForBounds:NSMakeRect(0,0,textW,CGFLOAT_MAX)].height);
+        CGFloat pillH = MAX(28,textH+12);
+        noteLabel.frame = NSMakeRect(28,6,textW,textH);
+        icon.frame = NSMakeRect(8,floor((pillH-14)/2),14,14);
+        [pill.contentView addSubview:noteLabel];
+        pill.frame = NSMakeRect(self.bodyInset,_y,_bodyWidth,pillH);
+        [_body addSubview:pill];
+        _y += NSHeight(pill.frame)+12;
+    }
     [self actionRow:[self button:@"Find in chat" event:@"Find"] symbol:@"magnifyingglass"];
+    [self separator];
     [self actionRow:[self button:@"Manage" event:@"ToggleManagePanel"] symbol:@"slider.horizontal.3" disclosure:YES];
     if (!channel) {
         [self actionRow:[self button:@"Chat tabs" event:@"ToggleTabsPanel"] symbol:@"rectangle.split.3x1" disclosure:YES];
         [self actionRow:[self button:@"Scheduled" event:@"ToggleSchedulePanel"] symbol:@"clock" disclosure:YES];
     }
-    NSArray *members = _state[@"room_members"];
     if (members.count) {
+        NSDictionary<NSString *, NSString *> *presenceMap = [self presenceByName];
         [self separator];
         [self title:[NSString stringWithFormat:@"Members (%lu)", (unsigned long)members.count]];
         NSUInteger shown = MIN(members.count, 20u);
@@ -1232,6 +1304,14 @@ static const CGFloat OTInset = 16;
             OTAvatar *face = [[OTAvatar alloc] initWithFrame:NSMakeRect(self.bodyInset, _y + 2, 24, 24)];
             [face configure:member initials:nil channel:NO];
             [_body addSubview:face];
+            NSString *avail = presenceMap[member];
+            if ([avail isKindOfClass:NSString.class] && avail.length && ![@[@"Offline",@""] containsObject:avail]) {
+                OTPresenceBadge *badge = [[OTPresenceBadge alloc] initWithFrame:NSMakeRect(self.bodyInset+17,_y+17,10,10)];
+                badge.availability = avail;
+                badge.ringColor = OTSidebarColor();
+                badge.accessibilityLabel = avail;
+                [_body addSubview:badge];
+            }
             NSTextField *name = [NSTextField labelWithString:member];
             name.font = [NSFont systemFontOfSize:13];
             name.textColor = NSColor.labelColor;
@@ -1244,23 +1324,23 @@ static const CGFloat OTInset = 16;
             [self detail:[NSString stringWithFormat:@"+%lu more", (unsigned long)(members.count - shown)]];
     }
     for (NSString *section in @[@"Files",@"Links"]) {
-        [self separator];
-        [self title:section];
-        BOOL found = NO;
+        NSMutableArray<NSDictionary *> *items = [NSMutableArray array];
         for (NSDictionary *message in [_state[@"messages"] reverseObjectEnumerator]) {
             if ([message[@"deleted"] boolValue]) continue;
             if ([section isEqual:@"Files"]) {
                 for (NSDictionary *file in message[@"file_attachments"]) {
                     if (![file[@"url"] length]) continue;
-                    [self reference:file[@"name"] ?: @"" url:file[@"url"] message:message[@"id"]];
-                    found = YES;
+                    [items addObject:@{@"name":file[@"name"] ?: @"", @"url":file[@"url"], @"id":message[@"id"]}];
                 }
             } else if ([message[@"url"] length]) {
-                [self reference:nil url:message[@"url"] message:message[@"id"]];
-                found = YES;
+                [items addObject:@{@"url":message[@"url"], @"id":message[@"id"]}];
             }
         }
-        if (!found) [self detail:[section isEqual:@"Files"] ? @"No files shared yet" : @"No links shared yet"];
+        [self separator];
+        [self title:items.count ? [NSString stringWithFormat:@"%@ (%lu)", section, (unsigned long)items.count] : section];
+        for (NSDictionary *item in items)
+            [self reference:item[@"name"] url:item[@"url"] message:item[@"id"]];
+        if (!items.count) [self detail:[section isEqual:@"Files"] ? @"No files shared yet" : @"No links shared yet"];
     }
 }
 
@@ -1327,10 +1407,10 @@ static const CGFloat OTInset = 16;
         return;
     }
     NSDictionary *keys = @{
-        @"info": @[@"messages",@"room_topic",@"room_members"],
+        @"info": @[@"messages",@"room_topic",@"room_members",@"room_pinned",@"room_muted",@"room_presence",@"room_status_note",@"rooms"],
         @"search": @[@"rooms", @"server_search", @"search_tab", @"search_complete", @"search_hits", @"people_hits"],
         @"status": @[@"recovering", @"reconnect", @"account_label", @"status_detail", @"signed_out", @"dark_mode", @"own_availability", @"work_location"],
-        @"people": @[@"last_invitation", @"contacts_list", @"selected_profile"],
+        @"people": @[@"last_invitation", @"contacts_list", @"selected_profile", @"rooms"],
         @"meetings": @[@"last_meeting", @"calendar_events"],
         @"tabs": @[@"chat_tabs"],
         @"forward": @[@"rooms", @"selected_room"],
