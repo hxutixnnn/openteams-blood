@@ -97,7 +97,15 @@ clang -fobjc-arc -Wall -Werror -framework AppKit -framework QuartzCore -I native
 build/render_workspace build/previews
 ```
 
-Check both appearances and include the window width in your report. The previews capture the content view. Check the window buttons and glass effects in a running window as well.
+Check both appearances and include the window width in your report. The previews show an inactive window with gray window buttons. Round buttons such as Back use a solid background in offline renders. Check the colors, hover symbols, click targets and glass effects in a running window.
+
+Hide the sidebar before entering full screen. Back should use the left margin as soon as the window expands and stay there through a theme change. When you leave full screen, Back should clear the green button as soon as it appears. Repeat with the sidebar visible and hide it after entering full screen. Also try starting with a window that already fills the screen.
+
+Open Saved Messages with a 270-point sidebar. Enter and leave full screen without changing the sidebar width. The heading should recenter when the window buttons hide and clear the green button when they return. Repeat with an offline banner. Reconnect should line up with the window buttons with the sidebar open or closed.
+
+In a wide window, toggle the sidebar. The chat title, Find and Close thread should stay level with the window buttons. In a compact window, return to Chats and check that Search and the filters keep their side margins throughout the transition.
+
+In a compact Chats window, check the gap between the sidebar and the window edge. It should stay 5 points wide around all four corners. Scroll the list and open Account. The scroll bar should stay inside the outline and stop just above the tabs. Repeat with **Show scroll bars** set to **Always**.
 
 - Below 700 points, the window shows one destination at a time.
 - Below 671 points of conversation width, a thread replaces the chat.

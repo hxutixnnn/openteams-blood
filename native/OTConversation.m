@@ -367,7 +367,7 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
     NSMutableDictionary *_offsets;
     NSSearchField *_find;
     NSTextField *_count;
-    NSButton *_latest;
+    NSButton *_latest, *_back;
     NSView *_findBar;
     NSNumber *_pendingJump;
     NSScrollView *_jumpScroll;
@@ -403,6 +403,12 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
         _emit = [emit copy];
         _chrome = [OTChatSurface new];
         [self addSubview:_chrome];
+        _back = [NSButton new];
+        OTStyleBackButton(_back,YES);
+        _back.target = self;
+        _back.action = @selector(performAction:);
+        _back.hidden = YES;
+        [self addSubview:_back];
         _dayFormat = [NSDateFormatter new];
         _dayFormat.dateStyle = NSDateFormatterMediumStyle;
         _dayFormat.doesRelativeDateFormatting = YES;
@@ -1228,13 +1234,13 @@ static NSString *messageStatus(NSDictionary *msg) {
     return content;
 }
 
-- (CGFloat)header:(CGFloat)width {
+- (CGFloat)header:(CGFloat)width leading:(CGFloat)left {
     BOOL channel = [_model[@"room_channel"] boolValue];
     BOOL pinned = [_model[@"room_pinned"] boolValue];
     BOOL muted = [_model[@"room_muted"] boolValue];
-    CGFloat left = _sidebarHidden ? 132 : OTChatMargin;
+    CGFloat top = OTTitlebarHeight/2-OTActionRadius;
     CGFloat x = width-94;
-    OTChatSurface *group = [self controlGroup:NSMakeRect(x,8,84,44) radius:22 interactive:YES];
+    OTChatSurface *group = [self controlGroup:NSMakeRect(x,top,84,44) radius:OTActionRadius interactive:YES];
     [self button:group frame:NSMakeRect(2,2,40,40) title:@"Find in chat" icon:@"magnifyingglass" event:action(@"Find",nil,nil)];
     NSMenu *menu = [NSMenu new];
     NSArray *actions = @[
@@ -1264,11 +1270,15 @@ static NSString *messageStatus(NSDictionary *msg) {
     CGFloat titleLength = textSpan(_model[@"room_title"],titleSize,NSFontWeightSemibold);
     BOOL showAvatar = !compact || titleLength <= titleWidth-55;
     CGFloat start = showAvatar ? (compact ? 40 : 46) : 12;
-    CGFloat textWidth = titleWidth-start-11;
     NSString *subtitle = [details componentsJoinedByString:@"  ·  "];
-    NSFont *font = [NSFont systemFontOfSize:12];
-    if ([subtitle sizeWithAttributes:@{NSFontAttributeName:font}].width > textWidth-4) subtitle = details.firstObject;
-    OTChatSurface *title = [self controlGroup:NSMakeRect(left,8,titleWidth,44) radius:OTActionRadius interactive:NO];
+    CGFloat subtitleLength = textSpan(subtitle,12,NSFontWeightRegular);
+    if (subtitleLength > titleWidth-start-15) {
+        subtitle = details.firstObject;
+        subtitleLength = textSpan(subtitle,12,NSFontWeightRegular);
+    }
+    if (!compact) titleWidth = MIN(titleWidth,start+MAX(titleLength,subtitleLength)+18);
+    CGFloat textWidth = titleWidth-start-11;
+    OTChatSurface *title = [self controlGroup:NSMakeRect(left,top,titleWidth,44) radius:OTActionRadius interactive:NO];
     if (showAvatar)
         avatar(title,_room[@"initials"],_model[@"room_title"],compact ? NSMakeRect(6,7,30,30) : NSMakeRect(5,5,34,34),channel);
     label(title,_model[@"room_title"],NSMakeRect(start,4,textWidth,19),titleSize,NSFontWeightSemibold,NSColor.labelColor);
@@ -1438,7 +1448,9 @@ static NSString *messageStatus(NSDictionary *msg) {
     [super layout];
     CGFloat width = NSWidth(self.bounds), height = NSHeight(self.bounds);
     if (!_model || width < 200 || height < 280) return;
-    if (!_refresh && NSEqualRects(_chrome.frame,self.bounds)) return;
+    NSRect back = _sidebarHidden ? OTBackButtonFrame(self) : NSZeroRect;
+    if (!_refresh && NSEqualRects(_chrome.frame,self.bounds) &&
+        (!_sidebarHidden || NSEqualRects(_back.frame,back))) return;
     _refresh = NO;
     _chrome.frame = self.bounds;
 
@@ -1450,10 +1462,14 @@ static NSString *messageStatus(NSDictionary *msg) {
     _composer.enclosingScrollView.hidden = _mainScroll.hidden || editing;
     _edit.enclosingScrollView.hidden = _mainScroll.hidden || !editing;
     _reply.enclosingScrollView.hidden = _threadScroll.hidden;
+    CGFloat leading = OTChatMargin;
+    _back.hidden = !_sidebarHidden;
     if (_sidebarHidden) {
-        OTChatSurface *back = [self controlGroup:NSMakeRect(84,10,40,40) radius:20 interactive:YES];
-        [self button:back frame:NSMakeRect(0,0,40,40) title:threadOnly ? @"Close thread" : @"Show chats" icon:@"chevron.left"
-               event:action(threadOnly ? @"CloseThread" : @"ToggleSidebar",nil,nil)];
+        OTStyleCircle(_back,[self useGlass]);
+        _back.frame = back;
+        _back.accessibilityLabel = _back.toolTip = threadOnly ? @"Close thread" : @"Show chats";
+        _back.cell.representedObject = action(threadOnly ? @"CloseThread" : @"ToggleSidebar",nil,nil);
+        leading = NSMaxX(_back.frame)+8;
     }
     if (!_room) {
         _latest.hidden = YES;
@@ -1473,7 +1489,7 @@ static NSString *messageStatus(NSDictionary *msg) {
     }
     if (!threadOnly) {
         CGFloat mainWidth = NSWidth(frames.chat);
-        CGFloat top = [self header:mainWidth];
+        CGFloat top = [self header:mainWidth leading:leading];
         if (_findBar && !_parent) {
             _findBar.frame = NSMakeRect(12,top,mainWidth-24,38);
             top += 42;
@@ -1484,12 +1500,13 @@ static NSString *messageStatus(NSDictionary *msg) {
     if (_parent) {
         CGFloat x = NSMinX(frames.thread), threadWidth = NSWidth(frames.thread);
         BOOL hasBack = threadOnly && _sidebarHidden;
-        CGFloat left = hasBack ? 132 : x+10;
+        CGFloat left = hasBack ? leading : x+10;
+        CGFloat titleY = (OTTitlebarHeight-38)/2;
         CGFloat w = width-left-(hasBack ? 24 : 72);
-        label(_chrome,@"Thread",NSMakeRect(left+8,10,w,21),16,NSFontWeightSemibold,NSColor.labelColor);
-        label(_chrome,_model[@"room_title"],NSMakeRect(left+8,31,w,17),12,NSFontWeightRegular,NSColor.secondaryLabelColor);
+        label(_chrome,@"Thread",NSMakeRect(left+8,titleY,w,21),16,NSFontWeightSemibold,NSColor.labelColor);
+        label(_chrome,_model[@"room_title"],NSMakeRect(left+8,titleY+21,w,17),12,NSFontWeightRegular,NSColor.secondaryLabelColor);
         if (!hasBack) {
-            OTChatSurface *close = [self controlGroup:NSMakeRect(width-50,10,40,40) radius:20 interactive:YES];
+            OTChatSurface *close = [self controlGroup:NSMakeRect(width-50,(OTTitlebarHeight-40)/2,40,40) radius:20 interactive:YES];
             [self button:close frame:NSMakeRect(2,2,36,36) title:@"Close thread" icon:@"xmark" event:action(@"CloseThread",nil,nil)];
         }
         CGFloat bottom = [self compose:_reply x:x width:threadWidth];
@@ -1503,13 +1520,7 @@ static NSString *messageStatus(NSDictionary *msg) {
     [_chrome finish];
     NSRect visible = self.activeScroll.frame;
     _latest.frame = NSMakeRect(NSMaxX(visible)-55,NSMaxY(visible)-44,36,36);
-    _latest.bezelStyle = NSBezelStyleCircular;
-#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
-    if (@available(macOS 26.0,*)) {
-        if (OTUseGlass()) _latest.bezelStyle = NSBezelStyleGlass;
-        _latest.borderShape = NSControlBorderShapeCircle;
-    }
-#endif
+    OTStyleCircle(_latest,[self useGlass]);
     // Closing a thread and dismissing an inspector can take separate updates.
     if (_pendingJump && _jumpScroll == self.activeScroll && ![_model[@"panel"] length]) {
         [self highlight:_pendingJump in:_jumpScroll.documentView];

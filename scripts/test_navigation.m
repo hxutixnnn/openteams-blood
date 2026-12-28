@@ -49,6 +49,323 @@ static void present(OTApp *app, NSDictionary *state) {
     [app.window displayIfNeeded];
 }
 
+static NSRect buttonRect(NSButton *button) {
+    assert(button.window && button.enabled && !button.hiddenOrHasHiddenAncestor);
+    NSRect rect = [button convertRect:button.bounds toView:nil];
+    NSView *hit = [button.window.contentView.superview hitTest:NSMakePoint(NSMidX(rect),NSMidY(rect))];
+    assert([hit isDescendantOf:button]);
+    return rect;
+}
+
+static void checkSidebarFade(NSView *view) {
+    CAAnimation *motion = [view.layer animationForKey:@"ot.navigation"];
+    if (OTMotionEnabled()) {
+        assert([motion isKindOfClass:CAPropertyAnimation.class]);
+        assert([((CAPropertyAnimation *)motion).keyPath isEqual:@"opacity"]);
+    } else assert(!motion);
+}
+
+static void checkSidebarCorners(OTApp *app) {
+    NSMutableDictionary *state = sample();
+    state[@"panel"] = @"";
+    app.showList = YES;
+    for (NSNumber *width in @[@1160, @390]) {
+        [app.window setContentSize:NSMakeSize(width.doubleValue,600)];
+        [app arrange];
+        for (NSNumber *dark in @[@NO, @YES]) {
+            state[@"dark_mode"] = dark;
+            present(app,state);
+            NSView *view = app.sidebar;
+            NSTableView *list = control(view,NSTableView.class,@"Conversations");
+            NSRect viewport = [list.enclosingScrollView convertRect:list.enclosingScrollView.bounds toView:view];
+            assert(NSMinX(viewport) >= 6 && NSMaxX(viewport) <= NSWidth(view.bounds)-6);
+            NSButton *search = control(view,NSButton.class,@"Search Teams");
+            OTSegmentBar *filters = control(view,OTSegmentBar.class,nil);
+            assert(NSMidX(search.frame)==NSMidX(view.bounds) && NSMidX(filters.frame)==NSMidX(view.bounds));
+            NSBitmapImageRep *image = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+            [view cacheDisplayInRect:view.bounds toBitmapImageRep:image];
+            CGFloat scale = image.pixelsWide / NSWidth(view.bounds);
+            for (int i=0; i<4; i++) {
+                CGFloat (^shade)(NSInteger,NSInteger) = ^CGFloat(NSInteger x, NSInteger y) {
+                    NSInteger px = i&1 ? image.pixelsWide-1-x*scale : x*scale;
+                    NSInteger py = i&2 ? image.pixelsHigh-1-y*scale : y*scale;
+                    return [[image colorAtX:px y:py] colorUsingColorSpace:NSColorSpace.sRGBColorSpace].greenComponent;
+                };
+                CGFloat canvas = shade(2,34), panel = shade(12,34);
+                assert(fabs(panel-canvas) > .02);
+                assert(fabs(shade(4,34)-canvas) < .01 && fabs(shade(34,4)-canvas) < .01);
+                assert(fabs(shade(6,34)-panel) < .01 && fabs(shade(34,6)-panel) < .01);
+                // The 16 pt window corner crosses the diagonal near 4.7 pt.
+                // A parallel 5 pt inset puts the inner edge near 8.2 pt on each axis.
+                if (@available(macOS 26.0,*)) {
+                    assert(fabs(shade(7,7)-canvas) < .01);
+                    assert(fabs(shade(9,9)-panel) < .01);
+                }
+            }
+        }
+    }
+    puts("PASS sidebar follows all four window corners in light and dark, wide and compact");
+}
+
+static void checkWindowControls(OTApp *app) {
+    NSWindow *window = app.window;
+    NSMutableDictionary *state = sample();
+    state[@"panel"] = @"";
+    app.showList = NO;
+    for (NSNumber *width in @[@1160,@390,@1160]) {
+        [window setContentSize:NSMakeSize(width.doubleValue,600)];
+        [app arrange];
+        present(app,state);
+        NSRect red = buttonRect([window standardWindowButton:NSWindowCloseButton]);
+        NSRect yellow = buttonRect([window standardWindowButton:NSWindowMiniaturizeButton]);
+        NSRect green = buttonRect([window standardWindowButton:NSWindowZoomButton]);
+        assert(NSMidY(red)==NSMidY(yellow) && NSMidY(yellow)==NSMidY(green));
+        BOOL compact = width.intValue==390;
+        NSRect neighbor = buttonRect(control(app.split,NSButton.class,compact ? @"Show chats" : @"New Chat"));
+        if (@available(macOS 26.0,*)) {
+            assert(fabs(NSMidY(green)-NSMidY(neighbor)) <= 1);
+            assert(fabs(NSMidX(red)-26) <= 1);
+            assert(fabs((NSMidX(yellow)-NSMidX(red))-23) <= 1);
+            assert(fabs((NSMidX(green)-NSMidX(yellow))-23) <= 1);
+            assert(fabs(NSMidX(red)-(NSHeight(window.frame)-NSMidY(red))) <= 1);
+        }
+        assert(NSMinX(neighbor)-NSMaxX(green) >= 10);
+        for (NSString *label in @[@"Conversation info",@"Find in chat",@"Conversation options"])
+            assert(NSMidY(buttonRect(control(app.split,NSButton.class,label))) == NSMidY(neighbor));
+        if (!compact) {
+            state[@"panel"] = @"info";
+            present(app,state);
+            assert(NSMidY(buttonRect(control(app.inspector,NSButton.class,@"Close inspector"))) == NSMidY(neighbor));
+            state[@"panel"] = @"";
+            present(app,state);
+        }
+        state[@"status_banner"] = @"Offline";
+        for (NSNumber *retry in @[@YES, @NO]) {
+            state[@"reconnect"] = retry;
+            present(app,state);
+            NSRect banner = [app.banner convertRect:app.banner.bounds toView:nil];
+            assert(NSMinY(green) >= NSMaxY(app.conversation.frame));
+            assert(NSMinX(banner) > NSMaxX(green));
+            if (!compact) assert(NSMinX(app.banner.frame)==12);
+            if (retry.boolValue) {
+                NSRect reconnect = buttonRect(app.reconnect);
+                assert(NSMidY(reconnect)==NSMidY(neighbor));
+                assert(NSMaxX(banner)<=NSMinX(reconnect));
+            }
+            assert(fabs(NSMidY(banner)-NSMidY(neighbor)) <= 1);
+        }
+        state[@"status_banner"] = @"";
+    }
+    NSApplicationPresentationOptions proposed = NSApplicationPresentationFullScreen|NSApplicationPresentationAutoHideDock;
+    NSApplicationPresentationOptions options = [window.delegate window:window willUseFullScreenPresentationOptions:proposed];
+    assert((options & proposed) == proposed && (options & NSApplicationPresentationAutoHideToolbar));
+    puts("PASS native window buttons align with chat actions and offline controls and hide in full screen");
+}
+
+// AppKit only lets the window server set the full-screen bit. Model the first
+// layout, when the buttons can still be attached to the original window.
+@interface OTTransitionWindow : NSWindow
+@property BOOL entering;
+@property NSButton *detachedZoom;
+@end
+
+@implementation OTTransitionWindow
+- (NSWindowStyleMask)styleMask {
+    return [super styleMask] | (_entering ? NSWindowStyleMaskFullScreen : 0);
+}
+- (NSButton *)standardWindowButton:(NSWindowButton)button {
+    if (button == NSWindowZoomButton && _detachedZoom) return _detachedZoom;
+    return [super standardWindowButton:button];
+}
+@end
+
+static void checkTransitionInset(void) {
+    OTTransitionWindow *window = [[OTTransitionWindow alloc] initWithContentRect:NSMakeRect(0,0,700,520)
+        styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskResizable|NSWindowStyleMaskClosable|NSWindowStyleMaskFullSizeContentView
+        backing:NSBackingStoreBuffered defer:NO];
+    [window.contentView.superview layoutSubtreeIfNeeded];
+    CGFloat inset = OTWindowControlsInset(window.contentView);
+    assert(inset > 0);
+    window.entering = YES;
+    assert(OTWindowControlsInset(window.contentView)==0);
+    window.entering = NO;
+    window.detachedZoom = [[NSButton alloc] initWithFrame:NSMakeRect(65,490,14,14)];
+    assert(OTWindowControlsInset(window.contentView)==0);
+    window.detachedZoom = nil;
+    assert(OTWindowControlsInset(window.contentView)==inset);
+    puts("PASS full-screen style and detached zoom release the inset before any resize");
+}
+
+static void setWindowControls(OTApp *app, BOOL visible, NSNotificationName name) {
+    for (NSNumber *type in @[@(NSWindowCloseButton),@(NSWindowMiniaturizeButton),@(NSWindowZoomButton)])
+        [app.window standardWindowButton:type.integerValue].hidden = !visible;
+    [NSNotificationCenter.defaultCenter postNotificationName:name object:app.window];
+}
+
+static void checkFixedPaneInsets(OTApp *app) {
+    NSWindow *window = app.window;
+    NSMutableDictionary *state = sample();
+    state[@"sidebar_visible"] = @NO;
+    app.showList = NO;
+    for (NSString *panel in @[@"",@"info"]) {
+        [window setContentSize:panel.length ? NSMakeSize(390,520) : NSMakeSize(1160,760)];
+        state[@"panel"] = panel;
+        present(app,state);
+        NSButton *back = control(app.split,NSButton.class,panel.length ? @"Close inspector" : @"Show chats");
+        NSRect pane = back.superview.bounds;
+        NSRect original = buttonRect(back);
+        NSRect green = buttonRect([window standardWindowButton:NSWindowZoomButton]);
+        assert(NSMinX(original) >= NSMaxX(green)+10);
+        setWindowControls(app,NO,NSWindowDidEnterFullScreenNotification);
+        assert(NSEqualRects(pane,back.superview.bounds));
+        assert(NSMinX(buttonRect(back))==10);
+        state[@"dark_mode"] = @(![state[@"dark_mode"] boolValue]);
+        present(app,state);
+        assert(NSMinX(buttonRect(back))==10);
+        setWindowControls(app,YES,NSWindowDidExitFullScreenNotification);
+        assert(NSEqualRects(pane,back.superview.bounds));
+        assert(NSEqualRects(buttonRect(back),original));
+        // Hit-test immediately, before either full-screen completion callback.
+        setWindowControls(app,NO,NSWindowDidEndLiveResizeNotification);
+        assert(NSMinX(buttonRect(back))==10);
+        setWindowControls(app,YES,NSWindowDidEndLiveResizeNotification);
+        assert(NSEqualRects(buttonRect(back),original));
+    }
+    state[@"panel"] = @"saved";
+    state[@"sidebar_visible"] = @YES;
+    state[@"status_banner"] = @"Offline · Saved chats";
+    state[@"reconnect"] = @YES;
+    for (NSNumber *width in @[@270,@300]) {
+        [window setContentSize:NSMakeSize(1260,760)];
+        present(app,state);
+        [app.split setPosition:width.doubleValue ofDividerAtIndex:0];
+        [app.split layoutSubtreeIfNeeded];
+        NSTextField *title = control(app.sidebar.page,NSTextField.class,nil);
+        assert([title.stringValue isEqual:@"Saved Messages"]);
+        NSRect pane = app.sidebar.page.bounds, original = title.frame;
+        CGFloat retryY = NSMidY(buttonRect(app.reconnect));
+        assert(NSWidth(pane)==width.doubleValue);
+        setWindowControls(app,NO,NSWindowDidEnterFullScreenNotification);
+        assert(fabs(NSMidX(title.frame)-NSMidX(pane)) <= 1);
+        assert(NSMidY(buttonRect(app.reconnect)) > retryY);
+        [window setContentSize:NSMakeSize(1160,760)];
+        setWindowControls(app,YES,NSWindowDidExitFullScreenNotification);
+        assert(NSEqualRects(pane,app.sidebar.page.bounds));
+        assert(NSEqualRects(title.frame,original));
+        assert(NSMidY(buttonRect(app.reconnect))==retryY);
+        NSRect green = buttonRect([window standardWindowButton:NSWindowZoomButton]);
+        assert(NSMinX([title convertRect:title.bounds toView:nil]) >= NSMaxX(green)+10);
+    }
+    puts("PASS Back hit targets and Saved Messages release and restore clearance without resizing their pane");
+}
+
+static void checkSplitThreadHeader(OTApp *app) {
+    NSMutableDictionary *state = sample();
+    state[@"panel"] = @"";
+    state[@"open_thread_msg_id"] = @1;
+    for (NSNumber *width in @[@671,@699,@1160,@1260]) {
+        [app.window setContentSize:NSMakeSize(width.doubleValue,660)];
+        state[@"sidebar_visible"] = @(width.intValue==1260);
+        [app arrange];
+        present(app,state);
+        NSRect find = buttonRect(control(app.split,NSButton.class,@"Find in chat"));
+        NSRect close = buttonRect(control(app.split,NSButton.class,@"Close thread"));
+        assert(NSMidY(find)==NSMidY(close));
+        if (!app.sidebar.superview) {
+            NSRect back = buttonRect(control(app.split,NSButton.class,@"Show chats"));
+            assert(NSMidY(back)==NSMidY(close));
+        }
+    }
+    puts("PASS split thread actions share a center line with chat actions with or without the sidebar");
+}
+
+static void checkImmediateBackTarget(OTApp *app) {
+    NSMutableDictionary *state = sample();
+    state[@"panel"] = @"";
+    state[@"sidebar_visible"] = @NO;
+    app.showList = NO;
+    [app.window setContentSize:NSMakeSize(390,520)];
+    present(app,state);
+    NSRect original = buttonRect(control(app.conversation,NSButton.class,@"Show chats"));
+    for (NSNumber *thread in @[@1,@0]) {
+        state[@"open_thread_msg_id"] = thread;
+        [app apply:[state copy]];
+        NSString *label = thread.boolValue ? @"Close thread" : @"Show chats";
+        assert(NSEqualRects(buttonRect(control(app.conversation,NSButton.class,label)),original));
+    }
+    // An input event can already be queued. Don't let present() force layout before hit-testing.
+    for (NSString *panel in @[@"info",@""]) {
+        state[@"panel"] = panel;
+        NSString *label = panel.length ? @"Close inspector" : @"Show chats";
+        [app apply:[state copy]];
+        NSButton *back = control(app.split,NSButton.class,label);
+        assert(NSEqualRects(buttonRect(back),original));
+        state[@"status_banner"] = @"Offline";
+        state[@"reconnect"] = @YES;
+        [app apply:[state copy]];
+        assert(NSMaxY(buttonRect(back)) < NSMinY(buttonRect(app.reconnect)));
+        state[@"status_banner"] = @"";
+        state[@"reconnect"] = @NO;
+        [app apply:[state copy]];
+        assert(NSEqualRects(buttonRect(back),original));
+    }
+    state[@"status_banner"] = @"Offline";
+    present(app,state);
+    [app enqueue:@"ToggleSidebar" number:0 value:nil extra:nil];
+    assert(!app.detail.superview);
+    state[@"reconnect"] = @YES;
+    [app apply:[state copy]];
+    buttonRect(control(app.sidebar,NSButton.class,@"Reconnect"));
+    assert(control(app.sidebar,NSTextField.class,@"Status"));
+    state[@"status_banner"] = @"";
+    state[@"reconnect"] = @NO;
+    [app apply:[state copy]];
+    buttonRect(control(app.sidebar,NSButton.class,@"New Chat"));
+    assert(!control(app.sidebar,NSTextField.class,@"Status"));
+    [app enqueue:@"SelectRoom" number:1 value:nil extra:nil];
+    assert(NSEqualRects(buttonRect(control(app.conversation,NSButton.class,@"Show chats")),original));
+    puts("PASS Back receives the next click in a thread, in Info and after clearing a warning");
+}
+
+static void checkTitlebarNavigation(OTApp *app) {
+    NSMutableDictionary *state = sample();
+    state[@"panel"] = @"";
+    app.showList = NO;
+    for (NSNumber *width in @[@390,@699,@1160]) {
+        [app.window setContentSize:NSMakeSize(width.doubleValue,520)];
+        [app arrange];
+        present(app,state);
+        NSRect title = buttonRect(control(app.conversation,NSButton.class,@"Conversation info"));
+        if (!app.compact) {
+            NSPoint middle = [app.conversation convertPoint:NSMakePoint(NSMidX(app.conversation.bounds),30) toView:nil];
+            NSView *hit = [app.window.contentView.superview hitTest:middle];
+            assert(NSMaxX(title) < middle.x && ![hit isKindOfClass:NSControl.class]);
+            continue;
+        }
+        NSRect back = buttonRect(control(app.conversation,NSButton.class,@"Show chats"));
+        assert(NSMaxX(back) < NSMinX(title));
+        app.shown = YES;
+        [app enqueue:@"ToggleSidebar" number:0 value:nil extra:nil];
+        assert(app.sidebar.superview && ![app.sidebar.layer animationForKey:@"ot.navigation"]);
+        checkSidebarFade(app.sidebar.currentContent);
+        [app enqueue:@"ToggleSidebar" number:0 value:nil extra:nil];
+        assert(app.detail.superview && ![app.detail.layer animationForKey:@"ot.navigation"]);
+        state[@"panel"] = @"info";
+        present(app,state);
+        assert(NSEqualRects(app.inspector.frame,app.detail.bounds));
+        assert(![app.inspector.layer animationForKey:@"ot.navigation"]);
+        assert(NSEqualRects(back,buttonRect(control(app.inspector,NSButton.class,@"Close inspector"))));
+        state[@"panel"] = @"";
+        state[@"open_thread_msg_id"] = @1;
+        present(app,state);
+        if (width.intValue==390)
+            assert(NSEqualRects(back,buttonRect(control(app.conversation,NSButton.class,@"Close thread"))));
+        state[@"open_thread_msg_id"] = @0;
+        app.shown = NO;
+    }
+    puts("PASS blank space for dragging the wide title bar and a stable Back button in single-pane views");
+}
+
 // A visible editor can still be painted over by a sibling during a full repaint.
 static void checkConversationTitle(OTApp *app) {
     NSView *root = app.split;
@@ -101,6 +418,13 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
         BOOL left = [@[@"search",@"people",@"status",@"meetings",@"saved"] containsObject:panels[i]];
         assert(app.sidebar.superview && app.inspector.hidden==left && app.sidebar.page.hidden!=left);
         assert((control(app.sidebar,NSTableView.class,@"Conversations")==nil)==left);
+        NSScrollView *scroll = control(app.sidebar.currentContent,NSScrollView.class,nil);
+        NSScroller *bar = scroll.verticalScroller;
+        NSRect track = [bar convertRect:bar.bounds toView:app.sidebar];
+        assert(bar && !NSIsEmptyRect(track) && NSMaxX(track) <= NSWidth(app.sidebar.bounds)-6);
+        NSRect clip = [scroll.contentView convertRect:scroll.contentView.bounds toView:app.sidebar];
+        assert(NSMinX(clip)>=6 && NSMaxX(clip)<=NSWidth(app.sidebar.bounds)-6);
+        if (scroll.scrollerStyle == NSScrollerStyleLegacy) assert(!NSIntersectsRect(clip,track));
         if (i==0) checkConversationTitle(app);
         if ([panels[i] isEqual:@"people"]) {
             NSButton *contact = control(app.sidebar.page,NSButton.class,@"View profile");
@@ -140,6 +464,9 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
     NSView *nav = chats.superview;
     NSTableView *list = control(app.sidebar,NSTableView.class,@"Conversations");
     assert(list && list.enclosingScrollView.contentInsets.bottom >= NSHeight(nav.frame)+OTTabInset);
+    NSScroller *bar = list.enclosingScrollView.verticalScroller;
+    NSRect track = [bar convertRect:bar.bounds toView:app.sidebar];
+    assert(NSMaxY(track) <= NSMinY(nav.frame) && NSMinY(nav.frame)-NSMaxY(track) <= OTEdgeFade);
     assert(NSIntersectsRect(list.enclosingScrollView.frame,nav.frame));
     NSSize originalSize = app.window.contentView.frame.size;
     [app.window setContentSize:NSMakeSize(originalSize.width,550)];
@@ -174,7 +501,7 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
         assert(tab.isAccessibilitySelected);
         NSView *content = index == 1 ? list.enclosingScrollView.superview : app.sidebar.page;
         assert(![app.sidebar.layer animationForKey:@"ot.navigation"] && ![nav.layer animationForKey:@"ot.navigation"]);
-        assert(([content.layer animationForKey:@"ot.navigation"] != nil) == OTMotionEnabled());
+        checkSidebarFade(content);
     }
     OTApplyMotion(app.conversation,10,NO,NO);
     assert(![app.conversation.layer animationForKey:@"ot.navigation"]);
@@ -881,14 +1208,27 @@ static void checkRoutes(OTApp *app, NSMutableDictionary *state) {
     NSTableView *matches = control(app.sidebar.page,NSTableView.class,@"Matching chats");
     assert(matches && matches.numberOfRows==1);
     assert(NSWidth(matches.frame)==NSWidth(matches.superview.bounds));
-    assert(matches.tableColumns.firstObject.width==NSWidth(app.sidebar.frame));
+    assert(matches.tableColumns.firstObject.width==matches.enclosingScrollView.contentSize.width);
     NSView *cell = [matches viewAtColumn:0 row:0 makeIfNecessary:YES];
     NSView *avatar = control(cell,OTAvatar.class,nil);
     NSSearchField *query = control(app.sidebar.page,NSSearchField.class,@"Search chats");
     NSRect face = [avatar convertRect:avatar.bounds toView:app.sidebar];
     NSRect searchBox = [query convertRect:query.bounds toView:app.sidebar];
     assert(avatar && query && NSMinX(face)>=NSMinX(searchBox) && NSMinX(face)<=NSMinX(searchBox)+4);
+    NSRect selected = [matches convertRect:[matches rectOfRow:0] toView:app.sidebar];
+    NSRect strip = NSMakeRect(0,floor(NSMidY(selected)),NSWidth(app.sidebar.bounds),1);
+    NSBitmapImageRep *before = [app.sidebar bitmapImageRepForCachingDisplayInRect:strip];
+    NSBitmapImageRep *after = [app.sidebar bitmapImageRepForCachingDisplayInRect:strip];
+    [app.sidebar cacheDisplayInRect:strip toBitmapImageRep:before];
     [matches selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+    [app.sidebar cacheDisplayInRect:strip toBitmapImageRep:after];
+    NSInteger margin = before.pixelsWide * 6 / NSWidth(strip);
+    for (NSInteger x=0; x<margin; x++) {
+        NSInteger right = before.pixelsWide-1-x;
+        assert([[before colorAtX:x y:0] isEqual:[after colorAtX:x y:0]]);
+        assert([[before colorAtX:right y:0] isEqual:[after colorAtX:right y:0]]);
+    }
+    assert(NSMinX(selected)>=6 && NSMaxX(selected)<=NSWidth(app.sidebar.bounds)-6);
     assert([takeEvent(app,@"SelectRoom")[@"number"] isEqual:@4]);
     state[@"panel"] = @"";
     state[@"room_id"] = @4;
@@ -1049,6 +1389,13 @@ int main(void) {
         checkSearchRefresh(app);
         checkThreadJumps(app);
         checkRecovery(app,sample());
+        checkWindowControls(app);
+        checkTitlebarNavigation(app);
+        checkTransitionInset();
+        checkFixedPaneInsets(app);
+        checkSplitThreadHeader(app);
+        checkImmediateBackTarget(app);
+        checkSidebarCorners(app);
         return 0;
     }
 }

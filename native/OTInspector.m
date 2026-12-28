@@ -151,26 +151,24 @@ static const CGFloat OTInset = 16;
     [self addSubview:edge];
     _heading = [NSTextField labelWithString:@""];
     _heading.font = [NSFont systemFontOfSize:OTTitleSize weight:NSFontWeightSemibold];
-    _heading.frame = NSMakeRect(50,18,240,22);
     _heading.alignment = NSTextAlignmentCenter;
     [self addSubview:_heading];
 
     NSButton *close = _close = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"chevron.left"
                                                      accessibilityDescription:@"Close inspector"]
                                         target:self action:@selector(closePanel:)];
-    close.frame = NSMakeRect(14, 13, 32, 32);
     close.bordered = NO;
     close.contentTintColor = OTAccent();
     close.accessibilityLabel = @"Close inspector";
     close.toolTip = @"Back (Esc)";
     [self addSubview:close];
 
-    NSBox *line = _line = [[NSBox alloc] initWithFrame:NSMakeRect(OTInset, 57, 340 - 2 * OTInset, 1)];
+    NSBox *line = _line = [[NSBox alloc] initWithFrame:NSZeroRect];
     line.boxType = NSBoxSeparator;
     line.autoresizingMask = NSViewWidthSizable;
     [self addSubview:line];
 
-    _scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(8, 58, 332, NSHeight(self.bounds) - 58 - 16)];
+    _scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(8, OTTitlebarHeight, 332, NSHeight(self.bounds) - OTTitlebarHeight - 16)];
     _scroll.automaticallyAdjustsContentInsets = NO;
     _searchHeader = [OTInspectorDocument new];
     [self addSubview:_searchHeader];
@@ -183,10 +181,13 @@ static const CGFloat OTInset = 16;
     return self;
 }
 
+- (NSView *)transitionView { return _compact ? _scroll : self; }
 - (void)setCompact:(BOOL)compact {
     if (_compact == compact) return;
+    [self.transitionView.layer removeAnimationForKey:@"ot.navigation"];
     _compact = compact;
     _edge.hidden = compact || _inSidebar;
+    if (!_inSidebar) OTStyleBackButton(_close,compact);
     self.needsLayout = YES;
 }
 - (void)setInSidebar:(BOOL)inSidebar {
@@ -202,24 +203,31 @@ static const CGFloat OTInset = 16;
     _close.image = [NSImage imageWithSystemSymbolName:showsChild ? @"chevron.left" : @"xmark" accessibilityDescription:nil];
     _close.accessibilityLabel = showsChild ? @"Back" : @"Close sidebar page";
 }
+- (CGFloat)bodyInset {
+    return _inSidebar ? OTInset - (OTSidebarInset+1) : OTInset;
+}
 - (void)layout {
     [super layout];
     CGFloat width = NSWidth(self.bounds);
-    CGFloat top = _inSidebar ? 50 : 58;
-    CGFloat leading = _inSidebar ? 80 : 50;
-    CGFloat titleWidth = MIN(MAX(1,width-leading-50),ceil(_heading.intrinsicContentSize.width)+6);
-    _heading.frame = NSMakeRect(MAX(leading,floor((width-titleWidth)/2)),(top-22)/2,titleWidth,22);
-    _close.frame = NSMakeRect(_inSidebar ? width-44 : 14,(top-32)/2,32,32);
+    CGFloat top = OTTitlebarHeight;
+    if (_compact && !_inSidebar) OTStyleCircle(_close,OTUseGlass());
+    _close.frame = _inSidebar ? NSMakeRect(width-44,(top-32)/2,32,32)
+        : _compact ? OTBackButtonFrame(self) : NSMakeRect(14,(top-32)/2,32,32);
+    CGFloat leading = _inSidebar ? MAX(14,OTWindowControlsInset(self)) : NSMaxX(_close.frame)+8;
+    CGFloat trailing = _inSidebar ? 50 : 14;
+    CGFloat titleWidth = MIN(MAX(1,width-leading-trailing),ceil(_heading.intrinsicContentSize.width)+6);
+    _heading.frame = NSMakeRect(MAX(leading,floor((width-titleWidth)/2)),(top-22)/2+2,titleWidth,22);
     _line.frame = NSMakeRect(OTInset,top-1,MAX(1,width-2*OTInset),1);
     BOOL search = [_state[@"panel"] isEqual:@"search"];
     _line.hidden = search;
     _searchHeader.hidden = !search;
-    _searchHeader.frame = NSMakeRect(0,top,width,OTFilterHeight+42);
+    CGFloat edge = _inSidebar ? OTSidebarInset+1 : 0;
+    _searchHeader.frame = NSMakeRect(edge,top,MAX(1,width-2*edge),OTFilterHeight+42);
     if (search) top += NSHeight(_searchHeader.frame);
     CGFloat inset = _inSidebar ? 0 : 8;
-    _scroll.frame = NSMakeRect(inset,top,MAX(1,width-inset),MAX(1,NSHeight(self.bounds)-top-2*inset));
+    _scroll.frame = NSMakeRect(inset+edge,top,MAX(1,width-inset-2*edge),MAX(1,NSHeight(self.bounds)-top-2*inset));
     if (_inSidebar) OTScrollEdges(_scroll,0,_compact ? 8 : 0,0);
-    CGFloat available = MAX(1,MIN(width-2*inset,_scroll.contentSize.width)-2*OTInset);
+    CGFloat available = MAX(1,MIN(width-2*inset,_scroll.contentSize.width)-2*self.bodyInset);
     if (_bodyWidth != available) {
         _bodyWidth = available;
         if (_state) [self renderBody];
@@ -291,11 +299,11 @@ static const CGFloat OTInset = 16;
 }
 
 - (void)buttons:(NSArray<OTInspectorButton *> *)buttons {
-    CGFloat x = OTInset;
+    CGFloat x = self.bodyInset;
     for (OTInspectorButton *button in buttons) {
         CGFloat width = MIN(_bodyWidth, ceil(button.intrinsicContentSize.width) + 4);
-        if (x + width > OTInset + _bodyWidth) {
-            x = OTInset;
+        if (x + width > self.bodyInset + _bodyWidth) {
+            x = self.bodyInset;
             _y += 32;
         }
         button.frame = NSMakeRect(x, _y, width, 32);
@@ -306,7 +314,7 @@ static const CGFloat OTInset = 16;
 }
 
 - (void)actionRow:(OTInspectorButton *)button symbol:(NSString *)symbol {
-    button.frame = NSMakeRect(OTInset,_y,_bodyWidth,34);
+    button.frame = NSMakeRect(self.bodyInset,_y,_bodyWidth,34);
     button.bordered = NO;
     button.alignment = NSTextAlignmentLeft;
     button.imagePosition = NSImageLeading;
@@ -319,7 +327,7 @@ static const CGFloat OTInset = 16;
 }
 
 - (void)placeActions:(NSArray<OTInspectorButton *> *)actions at:(CGFloat)y context:(NSString *)name {
-    CGFloat right = OTInset+_bodyWidth;
+    CGFloat right = self.bodyInset+_bodyWidth;
     for (OTInspectorButton *button in actions.reverseObjectEnumerator) {
         right -= 32;
         button.frame = NSMakeRect(right,y,32,32);
@@ -335,10 +343,10 @@ static const CGFloat OTInset = 16;
 - (void)identity:(NSString *)name details:(NSArray<NSString *> *)details channel:(BOOL)channel actions:(NSArray<OTInspectorButton *> *)actions {
     details = OTNonempty(details);
     CGFloat size = actions.count ? 38 : 46;
-    CGFloat x = OTInset+size+8;
+    CGFloat x = self.bodyInset+size+8;
     CGFloat w = MAX(1,_bodyWidth-size-10-actions.count*32);
     CGFloat start = _y;
-    OTAvatar *avatar = [[OTAvatar alloc] initWithFrame:NSMakeRect(OTInset,start,size,size)];
+    OTAvatar *avatar = [[OTAvatar alloc] initWithFrame:NSMakeRect(self.bodyInset,start,size,size)];
     [avatar configure:name initials:nil channel:channel];
     [_body addSubview:avatar];
     NSTextField *title = [NSTextField wrappingLabelWithString:name ?: @""];
@@ -382,7 +390,7 @@ static const CGFloat OTInset = 16;
     label.lineBreakMode = NSLineBreakByWordWrapping;
     label.preferredMaxLayoutWidth = _bodyWidth;
     CGFloat height = ceil([label.cell cellSizeForBounds:NSMakeRect(0, 0, _bodyWidth, CGFLOAT_MAX)].height);
-    label.frame = NSMakeRect(OTInset, _y, _bodyWidth, height + 2);
+    label.frame = NSMakeRect(self.bodyInset, _y, _bodyWidth, height + 2);
     if (!label.superview) [_body addSubview:label];
     _y += height + 7;
     return label;
@@ -392,7 +400,7 @@ static const CGFloat OTInset = 16;
 - (void)detail:(NSString *)text { [self label:text heading:NO reusing:nil]; }
 
 - (void)separator {
-    NSBox *line = [[NSBox alloc] initWithFrame:NSMakeRect(OTInset, _y + 4, _bodyWidth, 1)];
+    NSBox *line = [[NSBox alloc] initWithFrame:NSMakeRect(self.bodyInset, _y + 4, _bodyWidth, 1)];
     line.boxType = NSBoxSeparator;
     [_body addSubview:line];
     _y += 18;
@@ -423,9 +431,9 @@ static const CGFloat OTInset = 16;
     if (title.length) {
         CGFloat w = ceil(_fieldButton.intrinsicContentSize.width) + 4;
         width -= w + 6;
-        _fieldButton.frame = NSMakeRect(OTInset + width + 6, _y - 2, w, 32);
+        _fieldButton.frame = NSMakeRect(self.bodyInset + width + 6, _y - 2, w, 32);
     }
-    _field.frame = NSMakeRect(OTInset, _y, width, 28);
+    _field.frame = NSMakeRect(self.bodyInset, _y, width, 28);
     _y += 40;
 }
 
@@ -485,7 +493,7 @@ static const CGFloat OTInset = 16;
         NSString *identifier = item[saved ? @"message_id" : @"id"];
         NSString *action = identifier.length ? @"Go to message" : @"Open conversation";
         CGFloat offset = _bodyWidth >= 258 ? 44 : 0;
-        OTMessageResult *jump = [[OTMessageResult alloc] initWithFrame:NSMakeRect(OTInset,_y,_bodyWidth,64)];
+        OTMessageResult *jump = [[OTMessageResult alloc] initWithFrame:NSMakeRect(self.bodyInset,_y,_bodyWidth,64)];
         jump.textInset = offset;
         if (offset) {
             OTAvatar *avatar = [[OTAvatar alloc] initWithFrame:NSMakeRect(0,14,36,36)];
@@ -519,7 +527,7 @@ static const CGFloat OTInset = 16;
         jump.attributedTitle = text;
         [_body addSubview:jump];
         _y += 64;
-        NSBox *line = [[NSBox alloc] initWithFrame:NSMakeRect(OTInset+offset,_y,_bodyWidth-offset,1)];
+        NSBox *line = [[NSBox alloc] initWithFrame:NSMakeRect(self.bodyInset+offset,_y,_bodyWidth-offset,1)];
         line.boxType = NSBoxSeparator;
         [_body addSubview:line];
         _y++;
@@ -532,7 +540,7 @@ static const CGFloat OTInset = 16;
     if (!cell) {
         cell = [[OTRoomCell alloc] initWithFrame:NSMakeRect(0,0,_bodyWidth,OTRoomHeight)];
         cell.identifier = @"result";
-        cell.contentInset = OTInset;
+        cell.contentInset = self.bodyInset;
     }
     [cell configure:_matches[row]];
     return cell;
@@ -560,7 +568,7 @@ static const CGFloat OTInset = 16;
     [self field:mode == 2 ? @"Search chats" : directory ? @"Search people" : @"Search messages"
             key:@"server_search" event:@"ServerSearchChange"
          submit:mode == 2 ? @"SelectRoom" : @"RunServerSearch" title:mode == 2 ? nil : @"Search"];
-    _tabs.frame = NSMakeRect(OTInset,34,_bodyWidth,OTFilterHeight);
+    _tabs.frame = NSMakeRect(self.bodyInset,34,_bodyWidth,OTFilterHeight);
     _y = 0;
     BOOL showHint = mode != 2 && ![_state[@"search_complete"] boolValue];
     _searchHint.hidden = !showHint;
@@ -581,7 +589,7 @@ static const CGFloat OTInset = 16;
         }
         _matches = matches;
         if (matches.count) {
-            NSTableView *list = [[NSTableView alloc] initWithFrame:NSMakeRect(0,_y,_bodyWidth+2*OTInset,OTRoomHeight*matches.count)];
+            NSTableView *list = [[NSTableView alloc] initWithFrame:NSMakeRect(0,_y,_bodyWidth+2*self.bodyInset,OTRoomHeight*matches.count)];
             list.headerView = nil;
             list.style = NSTableViewStylePlain;
             list.rowHeight = OTRoomHeight;
@@ -590,7 +598,7 @@ static const CGFloat OTInset = 16;
             list.accessibilityLabel = @"Matching chats";
             NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:@"chat"];
             column.resizingMask = NSTableColumnNoResizing;
-            column.width = _bodyWidth + 2 * OTInset;
+            column.width = _bodyWidth + 2 * self.bodyInset;
             list.columnAutoresizingStyle = NSTableViewNoColumnAutoresizing;
             [list addTableColumn:column];
             list.delegate = self;
@@ -630,7 +638,7 @@ static const CGFloat OTInset = 16;
 - (void)options:(NSString *)label titles:(NSArray *)titles values:(NSArray *)values
          active:(NSString *)active event:(NSString *)event {
     [self title:label];
-    NSPopUpButton *menu = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(OTInset, _y, _bodyWidth, 28) pullsDown:NO];
+    NSPopUpButton *menu = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(self.bodyInset, _y, _bodyWidth, 28) pullsDown:NO];
     [menu setAccessibilityLabel:label];
     [menu addItemsWithTitles:titles];
     for (NSUInteger i = 0; i < values.count; i++) [menu itemAtIndex:i].representedObject = values[i];
@@ -906,7 +914,7 @@ static const CGFloat OTInset = 16;
     if ([panel isEqual:@"file"]) [self file];
     if ([panel isEqual:@"saved"]) [self messages:state[@"saved_entries"] saved:YES];
     if ([state[@"loading"] boolValue] && ![panel isEqual:@"search"]) [self detail:@"Loading…"];
-    [_body setFrameSize:NSMakeSize(_bodyWidth + 2 * OTInset, _y + 16)];
+    [_body setFrameSize:NSMakeSize(_bodyWidth + 2 * self.bodyInset, _y + 16)];
 }
 
 - (void)apply:(NSDictionary *)model {

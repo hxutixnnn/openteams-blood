@@ -5,9 +5,26 @@ static const CGFloat OTFilterHeight = 28;
 static const CGFloat OTRoomHeight = 60;
 static const CGFloat OTTabHeight = 56;
 static const CGFloat OTTabInset = 12;
+static const CGFloat OTSidebarInset = 5;
 static const CGFloat OTEdgeFade = 18;
 static const CGFloat OTTitleSize = 16;
+static const CGFloat OTTitlebarHeight = 52;
 static const CGFloat OTActionRadius = 22;
+static const CGFloat OTChatMargin = 10;
+
+static inline CGFloat OTWindowControlsInset(NSView *view) {
+    if (view.window.styleMask & NSWindowStyleMaskFullScreen) return 0;
+    NSButton *zoom = [view.window standardWindowButton:NSWindowZoomButton];
+    if (!zoom || zoom.window != view.window || zoom.hiddenOrHasHiddenAncestor) return 0;
+    NSRect button = [view convertRect:zoom.bounds fromView:zoom];
+    return NSIntersectsRect(button,view.bounds) ? NSMaxX(button)+OTChatMargin : 0;
+}
+
+static inline NSRect OTBackButtonFrame(NSView *view) {
+    CGFloat left = MAX(OTChatMargin,OTWindowControlsInset(view));
+    return NSMakeRect(left,(OTTitlebarHeight-40)/2,40,40);
+}
+
 static inline NSColor *OTRGB(unsigned rgb) {
     return [NSColor colorWithSRGBRed:(rgb>>16)/255. green:((rgb>>8)&255)/255. blue:(rgb&255)/255. alpha:1];
 }
@@ -39,27 +56,31 @@ static inline void OTApplyMotion(NSView *view, CGFloat distance, BOOL selection,
         return;
     }
     view.wantsLayer = YES;
+    CAMediaTimingFunction *curve = [CAMediaTimingFunction functionWithControlPoints:0.2 :0.8 :0.2 :1];
+    CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    fade.fromValue = @0.88;
+    fade.toValue = @1;
+    fade.duration = 0.13;
+    if (!selection && distance == 0) {
+        fade.timingFunction = curve;
+        [view.layer addAnimation:fade forKey:@"ot.navigation"];
+        return;
+    }
     CABasicAnimation *slide = [CABasicAnimation animationWithKeyPath:@"transform.translation.x"];
     slide.additive = YES;
     slide.fromValue = @(selection ? distance : distance * .4);
     slide.toValue = @0;
     slide.duration = selection ? 0.16 : 0.17;
-    CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
-    fade.fromValue = @0.88;
-    fade.toValue = @1;
-    fade.duration = 0.13;
     CAAnimationGroup *group = [CAAnimationGroup animation];
     group.animations = selection ? @[slide] : @[slide,fade];
     group.duration = slide.duration;
-    group.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.2 :0.8 :0.2 :1];
+    group.timingFunction = curve;
     [view.layer addAnimation:group forKey:@"ot.navigation"];
 }
 
 static inline void OTTransition(NSView *view, CGFloat distance, BOOL selection) {
     OTApplyMotion(view,distance,selection,OTMotionEnabled());
 }
-
-static const CGFloat OTChatMargin = 10;
 
 @interface OTGlassBackground : NSView
 @end
@@ -76,6 +97,26 @@ static inline BOOL OTUseGlass(void) {
     }
 #endif
     return NO;
+}
+
+static inline void OTStyleCircle(NSButton *button, BOOL glass) {
+    NSBezelStyle style = NSBezelStyleCircular;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if (@available(macOS 26.0,*)) {
+        if (glass && NSApp.activationPolicy != NSApplicationActivationPolicyProhibited) style = NSBezelStyleGlass;
+        if (button.borderShape != NSControlBorderShapeCircle) button.borderShape = NSControlBorderShapeCircle;
+    }
+#endif
+    if (button.bezelStyle != style) button.bezelStyle = style;
+}
+
+static inline void OTStyleBackButton(NSButton *button, BOOL prominent) {
+    NSImage *icon = [NSImage imageWithSystemSymbolName:@"chevron.left" accessibilityDescription:nil];
+    if (prominent) icon = [icon imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:18 weight:NSFontWeightRegular]];
+    button.image = icon;
+    button.imagePosition = NSImageOnly;
+    button.contentTintColor = prominent ? NSColor.labelColor : OTAccent();
+    button.bordered = prominent;
 }
 
 static inline void OTDrawPane(NSView *view, NSColor *color, CGFloat alpha) {
@@ -122,6 +163,7 @@ typedef void (^OTEmit)(NSString *action, unsigned long long number, NSString *va
 @end
 
 @interface OTConversation : NSView
+@property(readonly) NSScrollView *activeScroll;
 - (instancetype)initWithEmit:(OTEmit)emit;
 - (void)apply:(NSDictionary *)model;
 - (void)focusComposer;
@@ -137,6 +179,7 @@ static inline BOOL OTInSidebar(NSString *panel) {
 }
 
 @interface OTInspector : NSView
+@property(readonly) NSView *transitionView;
 @property(readonly) NSArray *matchingChats;
 @property(nonatomic) BOOL compact;
 @property(nonatomic) BOOL inSidebar, showsChild;
