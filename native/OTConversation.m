@@ -929,9 +929,135 @@ static NSTextField *label(OTChatSurface *parent, NSString *text, NSRect frame, C
     return field;
 }
 
+static NSAttributedStringKey const OTInlineLinkURLAttribute = @"OTInlineLinkURL";
+static NSAttributedStringKey const OTInlineCodeBgAttribute = @"OTInlineCodeBg";
+
 @interface OTParagraph : NSTextField
+@property(copy) void (^onOpenURL)(NSString *url);
 @end
+
 @implementation OTParagraph
+- (void)drawRect:(NSRect)dirty {
+    NSAttributedString *attr = self.attributedStringValue;
+    if (attr.length && self.tag == 9001) {
+        __block BOOL hasCodeBg = NO;
+        [attr enumerateAttribute:OTInlineCodeBgAttribute inRange:NSMakeRange(0, attr.length) options:0 usingBlock:^(id value, NSRange range, BOOL *stop) {
+            if ([value isKindOfClass:NSColor.class]) {
+                hasCodeBg = YES;
+                *stop = YES;
+            }
+        }];
+        if (hasCodeBg) {
+            NSRect textRect = [self.cell titleRectForBounds:self.bounds];
+            NSTextStorage *storage = [[NSTextStorage alloc] initWithAttributedString:attr];
+            NSLayoutManager *lm = [NSLayoutManager new];
+            NSTextContainer *tc = [[NSTextContainer alloc] initWithContainerSize:NSMakeSize(MAX(1, NSWidth(textRect)), CGFLOAT_MAX)];
+            tc.lineFragmentPadding = 2.0;
+            [lm addTextContainer:tc];
+            [storage addLayoutManager:lm];
+            [lm ensureLayoutForTextContainer:tc];
+            [attr enumerateAttribute:OTInlineCodeBgAttribute inRange:NSMakeRange(0, attr.length) options:0 usingBlock:^(id value, NSRange range, BOOL *stop) {
+                if (![value isKindOfClass:NSColor.class]) return;
+                NSRange glyphRange = [lm glyphRangeForCharacterRange:range actualCharacterRange:NULL];
+                [lm enumerateEnclosingRectsForGlyphRange:glyphRange withinSelectedGlyphRange:NSMakeRange(NSNotFound, 0) inTextContainer:tc usingBlock:^(NSRect rect, BOOL *innerStop) {
+                    NSRect pill = NSOffsetRect(rect, NSMinX(textRect), NSMinY(textRect));
+                    pill = NSInsetRect(pill, -2.5, 1.0);
+                    pill = NSIntersectionRect(pill, NSInsetRect(self.bounds, 0, 0.5));
+                    if (NSWidth(pill) > 1 && NSHeight(pill) > 1) {
+                        [(NSColor *)value setFill];
+                        [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:4 yRadius:4] fill];
+                    }
+                }];
+            }];
+        }
+    }
+    [super drawRect:dirty];
+}
+
+- (NSString *)linkURLAtPoint:(NSPoint)point {
+    NSAttributedString *attr = self.attributedStringValue;
+    if (!attr.length) return nil;
+    __block BOOL hasLink = NO;
+    [attr enumerateAttribute:OTInlineLinkURLAttribute inRange:NSMakeRange(0, attr.length) options:0 usingBlock:^(id value, NSRange range, BOOL *stop) {
+        if ([value isKindOfClass:NSString.class] && [(NSString *)value length]) {
+            hasLink = YES;
+            *stop = YES;
+        }
+    }];
+    if (!hasLink) return nil;
+    NSRect textRect = [self.cell titleRectForBounds:self.bounds];
+    if (!NSPointInRect(point, textRect)) return nil;
+    NSTextStorage *storage = [[NSTextStorage alloc] initWithAttributedString:attr];
+    NSLayoutManager *lm = [NSLayoutManager new];
+    NSTextContainer *tc = [[NSTextContainer alloc] initWithContainerSize:NSMakeSize(MAX(1, NSWidth(textRect)), CGFLOAT_MAX)];
+    tc.lineFragmentPadding = 2.0;
+    [lm addTextContainer:tc];
+    [storage addLayoutManager:lm];
+    [lm ensureLayoutForTextContainer:tc];
+    NSPoint p = NSMakePoint(point.x - NSMinX(textRect), point.y - NSMinY(textRect));
+    NSUInteger glyphIdx = [lm glyphIndexForPoint:p inTextContainer:tc];
+    if (glyphIdx >= lm.numberOfGlyphs) return nil;
+    NSRect glyphRect = [lm boundingRectForGlyphRange:NSMakeRange(glyphIdx, 1) inTextContainer:tc];
+    if (!NSPointInRect(p, glyphRect)) return nil;
+    NSUInteger charIdx = [lm characterIndexForGlyphAtIndex:glyphIdx];
+    if (charIdx >= attr.length) return nil;
+    id val = [attr attribute:OTInlineLinkURLAttribute atIndex:charIdx effectiveRange:NULL];
+    return [val isKindOfClass:NSString.class] && [(NSString *)val length] ? val : nil;
+}
+
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    NSAttributedString *attr = self.attributedStringValue;
+    if (!attr.length) return;
+    NSRect textRect = [self.cell titleRectForBounds:self.bounds];
+    NSTextStorage *storage = [[NSTextStorage alloc] initWithAttributedString:attr];
+    NSLayoutManager *lm = [NSLayoutManager new];
+    NSTextContainer *tc = [[NSTextContainer alloc] initWithContainerSize:NSMakeSize(MAX(1, NSWidth(textRect)), CGFLOAT_MAX)];
+    tc.lineFragmentPadding = 2.0;
+    [lm addTextContainer:tc];
+    [storage addLayoutManager:lm];
+    [lm ensureLayoutForTextContainer:tc];
+    [attr enumerateAttribute:OTInlineLinkURLAttribute inRange:NSMakeRange(0, attr.length) options:0 usingBlock:^(id value, NSRange range, BOOL *stop) {
+        if (![value isKindOfClass:NSString.class] || ![(NSString *)value length]) return;
+        NSRange glyphRange = [lm glyphRangeForCharacterRange:range actualCharacterRange:NULL];
+        [lm enumerateEnclosingRectsForGlyphRange:glyphRange withinSelectedGlyphRange:NSMakeRange(NSNotFound, 0) inTextContainer:tc usingBlock:^(NSRect rect, BOOL *innerStop) {
+            NSRect target = NSOffsetRect(rect, NSMinX(textRect), NSMinY(textRect));
+            [self addCursorRect:NSIntersectionRect(target, self.bounds) cursor:NSCursor.pointingHandCursor];
+        }];
+    }];
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint down = [self convertPoint:event.locationInWindow fromView:nil];
+    NSString *url = _onOpenURL ? [self linkURLAtPoint:down] : nil;
+    if (!url) {
+        [super mouseDown:event];
+        return;
+    }
+    if (NSApp.activationPolicy == NSApplicationActivationPolicyProhibited) {
+        _onOpenURL(url);
+        return;
+    }
+    BOOL dragged = NO;
+    while (YES) {
+        NSEvent *next = [self.window nextEventMatchingMask:(NSEventMaskLeftMouseUp | NSEventMaskLeftMouseDragged)];
+        if (!next) break;
+        NSPoint pt = [self convertPoint:next.locationInWindow fromView:nil];
+        if (next.type == NSEventTypeLeftMouseDragged) {
+            if (hypot(pt.x - down.x, pt.y - down.y) > 4.0) {
+                dragged = YES;
+                break;
+            }
+        } else {
+            if (!dragged) {
+                NSString *upURL = [self linkURLAtPoint:pt];
+                if ([upURL isEqualToString:url]) _onOpenURL(url);
+            }
+            return;
+        }
+    }
+    [super mouseDown:event];
+}
 @end
 
 static NSDataDetector *OTLinkDetector(void) {
@@ -955,24 +1081,140 @@ static BOOL OTIsMentionBoundaryAfter(NSString *text, NSUInteger idx) {
     return ![NSCharacterSet.alphanumericCharacterSet characterIsMember:c] && c != '_';
 }
 
-static NSAttributedString *OTStyledMessageBody(NSString *value, CGFloat size, NSColor *color,
+static BOOL OTIsMarkdownWordChar(unichar c) {
+    return [NSCharacterSet.alphanumericCharacterSet characterIsMember:c] || c == '_';
+}
+
+static void OTParseInlineMarkdown(NSString *input, NSString **outPlain, NSArray<NSDictionary *> **outSpans) {
+    NSMutableString *plain = [NSMutableString stringWithCapacity:input.length];
+    NSMutableArray<NSDictionary *> *spans = [NSMutableArray array];
+    NSUInteger len = input.length;
+    NSUInteger i = 0;
+    while (i < len) {
+        unichar c = [input characterAtIndex:i];
+        if (c == '`') {
+            NSRange search = NSMakeRange(i + 1, len - (i + 1));
+            NSRange close = [input rangeOfString:@"`" options:0 range:search];
+            NSRange nl = [input rangeOfString:@"\n" options:0 range:search];
+            if (close.location != NSNotFound && (nl.location == NSNotFound || close.location < nl.location) && close.location > i + 1) {
+                NSString *inner = [input substringWithRange:NSMakeRange(i + 1, close.location - (i + 1))];
+                NSUInteger start = plain.length;
+                [plain appendString:inner];
+                [spans addObject:@{@"kind": @"code", @"loc": @(start), @"len": @(inner.length)}];
+                i = close.location + 1;
+                continue;
+            }
+        } else if ((c == '*' || c == '~') && i + 1 < len && [input characterAtIndex:i + 1] == c) {
+            NSString *delim = (c == '*') ? @"**" : @"~~";
+            NSString *kind = (c == '*') ? @"bold" : @"strike";
+            if (i + 2 < len && ![NSCharacterSet.whitespaceAndNewlineCharacterSet characterIsMember:[input characterAtIndex:i + 2]]) {
+                NSRange search = NSMakeRange(i + 2, len - (i + 2));
+                NSRange close = [input rangeOfString:delim options:0 range:search];
+                NSRange nl = [input rangeOfString:@"\n" options:0 range:search];
+                if (close.location != NSNotFound && (nl.location == NSNotFound || close.location < nl.location) && close.location > i + 2) {
+                    unichar prevClose = [input characterAtIndex:close.location - 1];
+                    if (![NSCharacterSet.whitespaceAndNewlineCharacterSet characterIsMember:prevClose]) {
+                        NSString *inner = [input substringWithRange:NSMakeRange(i + 2, close.location - (i + 2))];
+                        NSUInteger start = plain.length;
+                        [plain appendString:inner];
+                        [spans addObject:@{@"kind": kind, @"loc": @(start), @"len": @(inner.length)}];
+                        i = close.location + 2;
+                        continue;
+                    }
+                }
+            }
+        } else if (c == '*' && i + 1 < len) {
+            unichar next = [input characterAtIndex:i + 1];
+            BOOL okBefore = (i == 0) || !OTIsMarkdownWordChar([input characterAtIndex:i - 1]);
+            BOOL okAfterOpen = next != '*' && ![NSCharacterSet.whitespaceAndNewlineCharacterSet characterIsMember:next];
+            if (okBefore && okAfterOpen) {
+                NSUInteger j = i + 1;
+                NSUInteger closeIdx = NSNotFound;
+                while (j < len) {
+                    unichar ch = [input characterAtIndex:j];
+                    if (ch == '\n') break;
+                    if (ch == '*') {
+                        BOOL doubleStar = (j + 1 < len && [input characterAtIndex:j + 1] == '*');
+                        BOOL prevIsWS = [NSCharacterSet.whitespaceAndNewlineCharacterSet characterIsMember:[input characterAtIndex:j - 1]];
+                        BOOL okAfterClose = (j + 1 == len) || !OTIsMarkdownWordChar([input characterAtIndex:j + 1]);
+                        if (!doubleStar && !prevIsWS && okAfterClose && j > i + 1) {
+                            closeIdx = j;
+                            break;
+                        }
+                    }
+                    j++;
+                }
+                if (closeIdx != NSNotFound) {
+                    NSString *inner = [input substringWithRange:NSMakeRange(i + 1, closeIdx - (i + 1))];
+                    NSUInteger start = plain.length;
+                    [plain appendString:inner];
+                    [spans addObject:@{@"kind": @"italic", @"loc": @(start), @"len": @(inner.length)}];
+                    i = closeIdx + 1;
+                    continue;
+                }
+            }
+        }
+        [plain appendString:[input substringWithRange:NSMakeRange(i, 1)]];
+        i++;
+    }
+    *outPlain = plain;
+    *outSpans = spans;
+}
+
+static NSAttributedString *OTStyledMessageBody(NSString *rawValue, CGFloat size, NSColor *color,
                                                NSArray<NSString *> *mentionNames, NSString *accountLabel,
                                                BOOL outgoingBubble, NSString *highlightQuery) {
+    NSString *value = rawValue;
+    NSArray<NSDictionary *> *spans = @[];
+    if ([rawValue containsString:@"`"] || [rawValue containsString:@"*"] || [rawValue containsString:@"~~"]) {
+        OTParseInlineMarkdown(rawValue, &value, &spans);
+    }
     NSFont *base = [NSFont systemFontOfSize:size];
     NSMutableParagraphStyle *ps = [NSMutableParagraphStyle new];
     ps.lineSpacing = 1.5;
     NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] initWithString:value attributes:@{
         NSFontAttributeName:base, NSForegroundColorAttributeName:color, NSParagraphStyleAttributeName:ps
     }];
+    NSMutableIndexSet *codeRanges = [NSMutableIndexSet indexSet];
+    NSFont *boldFont = [NSFont systemFontOfSize:size weight:NSFontWeightBold];
+    NSFont *italicFont = [NSFontManager.sharedFontManager convertFont:base toHaveTrait:NSItalicFontMask];
+    NSFont *codeFont = [NSFont monospacedSystemFontOfSize:MAX(11.5, size - 1.0) weight:NSFontWeightRegular];
+    NSColor *codeBg = outgoingBubble ? OTColor(0xC2CEF5, 0x263560) : OTColor(0xE8ECF5, 0x1A2030);
+    NSColor *codeFg = outgoingBubble ? OTColor(0x16224F, 0xE8EEFF) : OTColor(0x1E2538, 0xDCE3F5);
+    for (NSDictionary *span in spans) {
+        NSRange r = NSMakeRange([span[@"loc"] unsignedIntegerValue], [span[@"len"] unsignedIntegerValue]);
+        if (NSMaxRange(r) > value.length || r.length == 0) continue;
+        NSString *kind = span[@"kind"];
+        if ([kind isEqual:@"code"]) {
+            [attr addAttributes:@{
+                NSFontAttributeName:codeFont,
+                OTInlineCodeBgAttribute:codeBg,
+                NSForegroundColorAttributeName:codeFg
+            } range:r];
+            [codeRanges addIndexesInRange:r];
+        } else if ([kind isEqual:@"bold"]) {
+            [attr addAttribute:NSFontAttributeName value:boldFont range:r];
+        } else if ([kind isEqual:@"italic"]) {
+            [attr addAttribute:NSFontAttributeName value:italicFont range:r];
+        } else if ([kind isEqual:@"strike"]) {
+            [attr addAttributes:@{
+                NSStrikethroughStyleAttributeName:@(NSUnderlineStyleSingle),
+                NSForegroundColorAttributeName:[color colorWithAlphaComponent:0.78]
+            } range:r];
+        }
+    }
     if ([value containsString:@":"]) {
         NSArray<NSTextCheckingResult *> *matches = [OTLinkDetector() matchesInString:value options:0 range:NSMakeRange(0,value.length)];
         NSColor *linkColor = outgoingBubble ? OTColor(0x233587,0xDCE5FF) : OTColor(0x2F44AD,0xA8BCFF);
         for (NSTextCheckingResult *match in matches) {
+            if ([codeRanges intersectsIndexesInRange:match.range]) continue;
             NSString *scheme = match.URL.scheme.lowercaseString;
             if ([scheme isEqual:@"http"] || [scheme isEqual:@"https"]) {
+                NSString *urlString = match.URL.absoluteString ?: [value substringWithRange:match.range];
                 [attr addAttributes:@{
                     NSForegroundColorAttributeName:linkColor,
-                    NSUnderlineStyleAttributeName:@(NSUnderlineStyleSingle)
+                    NSUnderlineStyleAttributeName:@(NSUnderlineStyleSingle),
+                    OTInlineLinkURLAttribute:urlString
                 } range:match.range];
             }
         }
@@ -992,7 +1234,7 @@ static NSAttributedString *OTStyledMessageBody(NSString *value, CGFloat size, NS
             if (a.length != b.length) return a.length > b.length ? NSOrderedAscending : NSOrderedDescending;
             return [a localizedCaseInsensitiveCompare:b];
         }];
-        NSMutableIndexSet *used = [NSMutableIndexSet indexSet];
+        NSMutableIndexSet *used = [codeRanges mutableCopy];
         NSColor *mentionColor = outgoingBubble ? OTColor(0x1E2E73,0xE6ECFF) : OTAccent();
         NSColor *selfColor = outgoingBubble ? OTColor(0x142266,0xF2F5FF) : OTColor(0x2F40C2,0xC6CFFF);
         NSFont *mentionFont = [NSFont systemFontOfSize:size weight:NSFontWeightSemibold];
@@ -1037,10 +1279,10 @@ static NSAttributedString *OTStyledMessageBody(NSString *value, CGFloat size, NS
     return attr;
 }
 
-static CGFloat paragraphRich(OTChatSurface *parent, NSString *text, CGFloat x, CGFloat y, CGFloat width,
-                             CGFloat size, NSColor *color, BOOL italic, NSString *highlightQuery,
-                             NSArray<NSString *> *mentionNames, NSString *accountLabel,
-                             BOOL outgoingBubble) {
+static CGFloat paragraphRichEx(OTChatSurface *parent, NSString *text, CGFloat x, CGFloat y, CGFloat width,
+                               CGFloat size, NSColor *color, BOOL italic, NSString *highlightQuery,
+                               NSArray<NSString *> *mentionNames, NSString *accountLabel,
+                               BOOL outgoingBubble, void (^onOpenURL)(NSString *url)) {
     static NSTextFieldCell *sizing;
     if (!sizing) sizing = [[OTParagraph wrappingLabelWithString:@""].cell copy];
     OTParagraph *field = [parent reuse:OTParagraph.class];
@@ -1053,25 +1295,29 @@ static CGFloat paragraphRich(OTChatSurface *parent, NSString *text, CGFloat x, C
     NSFont *base = [NSFont systemFontOfSize:size];
     NSFont *font = italic ? [NSFontManager.sharedFontManager convertFont:base toHaveTrait:NSItalicFontMask] : base;
     NSString *value = text ?: @"";
-    BOOL styled = !italic && value.length && (highlightQuery.length || [value containsString:@"@"] || [value containsString:@":"]);
+    BOOL styled = !italic && value.length && (highlightQuery.length || [value containsString:@"@"] || [value containsString:@":"] || [value containsString:@"`"] || [value containsString:@"*"] || [value containsString:@"~~"]);
     if (styled) {
         NSAttributedString *attr = OTStyledMessageBody(value,size,color,mentionNames,accountLabel,outgoingBubble,highlightQuery);
         if (field) {
+            field.onOpenURL = onOpenURL;
             if (field.preferredMaxLayoutWidth != width) field.preferredMaxLayoutWidth = width;
             if (field.tag != 9001 || ![field.attributedStringValue isEqualToAttributedString:attr]) {
                 field.attributedStringValue = attr;
                 field.tag = 9001;
+                [field.window invalidateCursorRectsForView:field];
             }
         } else {
             cell.attributedStringValue = attr;
         }
     } else if (field) {
+        field.onOpenURL = nil;
         if (![field.font isEqual:font]) field.font = font;
         if (![field.textColor isEqual:color]) field.textColor = color;
         if (field.preferredMaxLayoutWidth != width) field.preferredMaxLayoutWidth = width;
         if (field.tag == 9001 || ![field.stringValue isEqual:value] || field.attributedStringValue.length != value.length) {
             field.stringValue = value;
             field.tag = 0;
+            [field.window invalidateCursorRectsForView:field];
         }
     } else {
         cell.font = font;
@@ -1085,7 +1331,168 @@ static CGFloat paragraphRich(OTChatSurface *parent, NSString *text, CGFloat x, C
 
 static CGFloat paragraph(OTChatSurface *parent, NSString *text, CGFloat x, CGFloat y, CGFloat width,
                          CGFloat size, NSColor *color) {
-    return paragraphRich(parent, text, x, y, width, size, color, NO, nil, nil, nil, NO);
+    return paragraphRichEx(parent, text, x, y, width, size, color, NO, nil, nil, nil, NO, nil);
+}
+
+static CGFloat codeParagraph(OTChatSurface *parent, NSString *code, CGFloat x, CGFloat y, CGFloat width,
+                             NSColor *color, NSString *highlightQuery) {
+    static NSTextFieldCell *sizing;
+    if (!sizing) sizing = [[OTParagraph wrappingLabelWithString:@""].cell copy];
+    OTParagraph *field = [parent reuse:OTParagraph.class];
+    if (parent && !field) {
+        field = [OTParagraph wrappingLabelWithString:@""];
+        field.selectable = YES;
+        [parent addSubview:field];
+    }
+    NSTextFieldCell *cell = field ? field.cell : sizing;
+    NSString *value = code ?: @"";
+    NSFont *font = [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular];
+    NSMutableParagraphStyle *ps = [NSMutableParagraphStyle new];
+    ps.lineSpacing = 1.5;
+    ps.lineBreakMode = NSLineBreakByCharWrapping;
+    NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] initWithString:value attributes:@{
+        NSFontAttributeName:font, NSForegroundColorAttributeName:color, NSParagraphStyleAttributeName:ps
+    }];
+    if (highlightQuery.length && value.length) {
+        NSRange searchRange = NSMakeRange(0, value.length);
+        NSColor *markBg = OTColor(0xFFE58F, 0xF5C242);
+        NSColor *markFg = OTColor(0x161B26, 0x161B26);
+        while (searchRange.location < value.length) {
+            NSRange hit = [value rangeOfString:highlightQuery options:NSCaseInsensitiveSearch range:searchRange];
+            if (hit.location == NSNotFound || hit.length == 0) break;
+            [attr addAttributes:@{
+                NSBackgroundColorAttributeName:markBg,
+                NSForegroundColorAttributeName:markFg
+            } range:hit];
+            searchRange = NSMakeRange(NSMaxRange(hit), value.length - NSMaxRange(hit));
+        }
+    }
+    if (field) {
+        field.onOpenURL = nil;
+        if (field.preferredMaxLayoutWidth != width) field.preferredMaxLayoutWidth = width;
+        if (field.tag != 9002 || ![field.attributedStringValue isEqualToAttributedString:attr]) {
+            field.attributedStringValue = attr;
+            field.tag = 9002;
+        }
+    } else {
+        cell.attributedStringValue = attr;
+    }
+    CGFloat height = ceil([cell cellSizeForBounds:NSMakeRect(0, 0, width, CGFLOAT_MAX)].height);
+    if (!field) cell.stringValue = @"";
+    field.frame = NSMakeRect(x, y, width, height);
+    return y + height;
+}
+
+static CGFloat headlineParagraph(OTChatSurface *parent, NSString *subject, CGFloat x, CGFloat y, CGFloat width,
+                                 NSColor *color, NSString *highlightQuery) {
+    static NSTextFieldCell *sizing;
+    if (!sizing) sizing = [[OTParagraph wrappingLabelWithString:@""].cell copy];
+    OTParagraph *field = [parent reuse:OTParagraph.class];
+    if (parent && !field) {
+        field = [OTParagraph wrappingLabelWithString:@""];
+        field.selectable = YES;
+        [parent addSubview:field];
+    }
+    NSTextFieldCell *cell = field ? field.cell : sizing;
+    NSString *value = subject ?: @"";
+    NSFont *font = [NSFont systemFontOfSize:16 weight:NSFontWeightBold];
+    NSMutableParagraphStyle *ps = [NSMutableParagraphStyle new];
+    ps.lineSpacing = 1.0;
+    NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] initWithString:value attributes:@{
+        NSFontAttributeName:font, NSForegroundColorAttributeName:color, NSParagraphStyleAttributeName:ps
+    }];
+    if (highlightQuery.length && value.length) {
+        NSRange searchRange = NSMakeRange(0, value.length);
+        NSColor *markBg = OTColor(0xFFE58F, 0xF5C242);
+        NSColor *markFg = OTColor(0x161B26, 0x161B26);
+        while (searchRange.location < value.length) {
+            NSRange hit = [value rangeOfString:highlightQuery options:NSCaseInsensitiveSearch range:searchRange];
+            if (hit.location == NSNotFound || hit.length == 0) break;
+            [attr addAttributes:@{
+                NSBackgroundColorAttributeName:markBg,
+                NSForegroundColorAttributeName:markFg
+            } range:hit];
+            searchRange = NSMakeRange(NSMaxRange(hit), value.length - NSMaxRange(hit));
+        }
+    }
+    if (field) {
+        field.onOpenURL = nil;
+        if (field.preferredMaxLayoutWidth != width) field.preferredMaxLayoutWidth = width;
+        if (field.tag != 9003 || ![field.attributedStringValue isEqualToAttributedString:attr]) {
+            field.attributedStringValue = attr;
+            field.tag = 9003;
+        }
+    } else {
+        cell.attributedStringValue = attr;
+    }
+    CGFloat height = ceil([cell cellSizeForBounds:NSMakeRect(0, 0, width, CGFLOAT_MAX)].height);
+    if (!field) cell.stringValue = @"";
+    field.frame = NSMakeRect(x, y, width, height);
+    return y + height;
+}
+
+static BOOL OTMessageHasRichBlocks(NSString *body) {
+    if (![body isKindOfClass:NSString.class] || !body.length) return NO;
+    return [body containsString:@"```"] || [body hasPrefix:@"> "] || [body containsString:@"\n> "]
+        || [body isEqual:@">"] || [body containsString:@"\n>"];
+}
+
+static NSArray<NSDictionary *> *OTSplitMessageBlocks(NSString *body) {
+    if (![body isKindOfClass:NSString.class] || !body.length) return @[];
+    NSArray<NSString *> *lines = [body componentsSeparatedByString:@"\n"];
+    NSMutableArray<NSDictionary *> *blocks = [NSMutableArray array];
+    NSUInteger i = 0;
+    while (i < lines.count) {
+        NSString *line = lines[i];
+        NSString *trimmed = [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        if ([trimmed hasPrefix:@"```"]) {
+            NSString *lang = [[trimmed substringFromIndex:3] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+            i++;
+            NSMutableArray<NSString *> *codeLines = [NSMutableArray array];
+            while (i < lines.count) {
+                NSString *cl = lines[i];
+                NSString *ct = [cl stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+                if ([ct hasPrefix:@"```"]) {
+                    i++;
+                    break;
+                }
+                [codeLines addObject:cl];
+                i++;
+            }
+            [blocks addObject:@{@"kind": @1, @"lang": lang ?: @"", @"text": [codeLines componentsJoinedByString:@"\n"]}];
+            continue;
+        }
+        if ([line hasPrefix:@"> "] || [line isEqual:@">"]) {
+            NSMutableArray<NSString *> *qLines = [NSMutableArray array];
+            while (i < lines.count) {
+                NSString *ql = lines[i];
+                if ([ql hasPrefix:@"> "]) [qLines addObject:[ql substringFromIndex:2]];
+                else if ([ql isEqual:@">"]) [qLines addObject:@""];
+                else break;
+                i++;
+            }
+            [blocks addObject:@{@"kind": @2, @"text": [qLines componentsJoinedByString:@"\n"]}];
+            continue;
+        }
+        NSMutableArray<NSString *> *tLines = [NSMutableArray array];
+        while (i < lines.count) {
+            NSString *tl = lines[i];
+            NSString *tt = [tl stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+            if ([tt hasPrefix:@"```"] || [tl hasPrefix:@"> "] || [tl isEqual:@">"]) break;
+            [tLines addObject:tl];
+            i++;
+        }
+        while (tLines.count && ![tLines.firstObject stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].length) {
+            [tLines removeObjectAtIndex:0];
+        }
+        while (tLines.count && ![tLines.lastObject stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].length) {
+            [tLines removeLastObject];
+        }
+        if (tLines.count) {
+            [blocks addObject:@{@"kind": @0, @"text": [tLines componentsJoinedByString:@"\n"]}];
+        }
+    }
+    return blocks;
 }
 
 static void avatar(OTChatSurface *parent, NSString *initials, NSString *name, NSRect frame, BOOL channel) {
@@ -1129,10 +1536,32 @@ static NSString *messageTime(NSDictionary *msg) {
     return [NSDateFormatter localizedStringFromDate:date dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterShortStyle];
 }
 
+static NSString *OTStripMarkdownSummary(NSString *raw) {
+    if (![raw isKindOfClass:NSString.class] || !raw.length) return @"";
+    NSArray<NSString *> *lines = [raw componentsSeparatedByString:@"\n"];
+    NSMutableArray<NSString *> *cleanLines = [NSMutableArray array];
+    for (NSString *line in lines) {
+        NSString *t = [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        if (!t.length || [t hasPrefix:@"```"]) continue;
+        if ([t hasPrefix:@"> "]) t = [t substringFromIndex:2];
+        [cleanLines addObject:t];
+    }
+    NSString *joined = [cleanLines componentsJoinedByString:@" "];
+    NSString *plain = joined;
+    NSArray<NSDictionary *> *spans = @[];
+    if ([joined containsString:@"`"] || [joined containsString:@"*"] || [joined containsString:@"~~"]) {
+        OTParseInlineMarkdown(joined, &plain, &spans);
+    }
+    return [plain stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+}
+
 static NSString *messageExcerpt(NSDictionary *message) {
     if ([message[@"deleted"] boolValue]) return @"Message deleted";
-    NSString *text = [message[@"body"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (!text.length) text = [message[@"file_attachments"] firstObject][@"name"];
+    NSString *subject = [message[@"subject"] isKindOfClass:NSString.class]
+        ? [message[@"subject"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : @"";
+    if (subject.length) return [subject stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+    NSString *text = OTStripMarkdownSummary(message[@"body"]);
+    if (!text.length || [text isEqual:@"[Attachment]"]) text = [message[@"file_attachments"] firstObject][@"name"];
     if (!text.length) text = message[@"link_preview"][@"title"];
     if (!text.length) text = message[@"url"];
     if (!text.length) text = [message[@"attachments"] firstObject];
@@ -1506,7 +1935,7 @@ static NSSize OTInlineImageBoxSize(NSString *url, CGFloat maxWidth, BOOL multi) 
         }
         return NSMakeSize(cellW, 128);
     }
-    CGFloat maxW = MIN(maxWidth, 300);
+    CGFloat maxW = maxWidth <= 360 ? maxWidth : MIN(maxWidth, 300);
     if (hasSize) {
         CGFloat iw = cached.size.width, ih = cached.size.height;
         CGFloat scale = MIN(maxW / iw, 240.0 / ih);
@@ -2955,6 +3384,103 @@ static NSString *messageStatus(NSDictionary *msg) {
     return [tags componentsJoinedByString:@"  ·  "];
 }
 
+static NSString *OTFormatCodeLanguage(NSString *lang) {
+    if (![lang isKindOfClass:NSString.class] || !lang.length) return @"Code";
+    NSString *low = lang.lowercaseString;
+    NSDictionary *names = @{
+        @"swift": @"Swift", @"json": @"JSON", @"js": @"JavaScript", @"javascript": @"JavaScript",
+        @"ts": @"TypeScript", @"typescript": @"TypeScript", @"py": @"Python", @"python": @"Python",
+        @"sh": @"Shell", @"bash": @"Shell", @"zsh": @"Shell", @"html": @"HTML", @"css": @"CSS",
+        @"sql": @"SQL", @"xml": @"XML", @"yaml": @"YAML", @"yml": @"YAML", @"md": @"Markdown",
+        @"objc": @"Objective-C", @"c": @"C", @"cpp": @"C++", @"rs": @"Rust", @"rust": @"Rust",
+        @"go": @"Go", @"blood": @"Blood"
+    };
+    return names[low] ?: lang;
+}
+
+- (CGFloat)renderMessageBody:(NSString *)body
+                          in:(OTChatSurface *)card
+                           x:(CGFloat)x
+                           y:(CGFloat)y
+                       width:(CGFloat)width
+                     deleted:(BOOL)deleted
+              outgoingBubble:(BOOL)outgoingBubble
+                   findQuery:(NSString *)findQuery
+                    mentions:(NSArray<NSString *> *)mentions {
+    __weak OTConversation *weakSelf = self;
+    void (^openURL)(NSString *) = ^(NSString *url) {
+        __strong OTConversation *strongSelf = weakSelf;
+        if (strongSelf && strongSelf->_emit && url.length) {
+            strongSelf->_emit(@"OpenMsgUrl", 0, url, @"");
+        }
+    };
+    if (deleted || !OTMessageHasRichBlocks(body)) {
+        return paragraphRichEx(card, body, x, y, width, deleted ? 13 : 14,
+                               deleted ? OTSecondary() : NSColor.labelColor,
+                               deleted, findQuery, mentions, _model[@"account_label"], outgoingBubble,
+                               deleted ? nil : openURL);
+    }
+    NSArray<NSDictionary *> *blocks = OTSplitMessageBlocks(body);
+    BOOL dark = OTIsDarkAppearance(self.effectiveAppearance);
+    NSColor *codeFill = outgoingBubble ? OTColor(0xF0F3FC, 0x1A2238) : OTColor(0xF4F6FB, 0x161B26);
+    NSColor *codeHeaderFill = outgoingBubble ? OTColor(0xE2E8F7, 0x222D4A) : OTColor(0xE8ECF5, 0x1F2636);
+    NSColor *codeDivider = outgoingBubble ? OTColor(0xBFCBE8, 0x3C4B73) : OTColor(0xCBD3E4, 0x343E57);
+    NSColor *codeBorder = outgoingBubble ? OTColor(0xB4C1E2, 0x3B4A70) : OTControlStroke();
+    NSColor *codeInk = outgoingBubble ? OTColor(0x16224F, 0xE8EEFF) : OTColor(0x1D2436, 0xDCE3F5);
+    NSColor *headerInk = outgoingBubble ? OTColor(0x36497A, 0xB8C5E8) : OTSecondary();
+    NSColor *quoteFill = outgoingBubble
+        ? [OTColor(0x1D2D5C, 0x162040) colorWithAlphaComponent:dark ? 0.42 : 0.08]
+        : [OTColor(0x1D2742, 0xE6ECFF) colorWithAlphaComponent:dark ? 0.08 : 0.05];
+    NSColor *quoteInk = outgoingBubble ? OTColor(0x283A73, 0xCBD6F5) : OTSecondary();
+    NSColor *quoteStripe = outgoingBubble ? OTColor(0x3D52A6, 0x9BB2FF) : OTAccent();
+    for (NSUInteger i = 0; i < blocks.count; i++) {
+        NSDictionary *block = blocks[i];
+        NSInteger kind = [block[@"kind"] integerValue];
+        NSString *text = block[@"text"] ?: @"";
+        if (i > 0) {
+            NSInteger prevKind = [blocks[i - 1][@"kind"] integerValue];
+            y += (kind == 1 || prevKind == 1 || kind == 2 || prevKind == 2) ? 8 : 6;
+        }
+        if (kind == 1) {
+            NSString *header = OTFormatCodeLanguage(block[@"lang"]);
+            CGFloat textW = MAX(1, width - 20);
+            CGFloat codeH = codeParagraph(nil, text, 0, 0, textW, codeInk, findQuery);
+            CGFloat cardH = 26 + 8 + codeH + 9;
+            OTChatSurface *codeCard = surface(card, NSMakeRect(x, y, width, cardH), codeFill, 8);
+            if (codeCard) {
+                codeCard.wantsLayer = YES;
+                codeCard.layer.cornerRadius = 8;
+                codeCard.layer.masksToBounds = YES;
+                codeCard.stroke = codeBorder;
+                codeCard.strokeWidth = 0.5;
+                OTChatSurface *band = surface(codeCard, NSMakeRect(0.5, 0.5, MAX(1, width - 1), 24.5), codeHeaderFill, 0);
+                label(band, header, NSMakeRect(10, 4.5, MAX(1, width - 70), 15), 11, NSFontWeightSemibold, headerInk);
+                OTChatButton *copyBtn = (OTChatButton *)[self button:band frame:NSMakeRect(width - 56, 2, 50, 20.5)
+                                                               title:@"Copy" icon:nil event:action(@"CopyText", nil, text)];
+                copyBtn.pillTint = OTAccent();
+                copyBtn.accessibilityLabel = @"Copy code";
+                copyBtn.toolTip = @"Copy code";
+                surface(codeCard, NSMakeRect(0.5, 25, MAX(1, width - 1), 1), codeDivider, 0);
+                codeParagraph(codeCard, text, 10, 34, textW, codeInk, findQuery);
+            }
+            y += cardH;
+        } else if (kind == 2) {
+            CGFloat textW = MAX(1, width - 22);
+            CGFloat qH = paragraphRichEx(nil, text, 0, 0, textW, 13, quoteInk, NO, findQuery, mentions, _model[@"account_label"], outgoingBubble, nil);
+            CGFloat cardH = 6 + qH + 6;
+            OTChatSurface *qCard = surface(card, NSMakeRect(x, y, width, cardH), quoteFill, 8);
+            if (qCard) {
+                qCard.accentStripeColor = quoteStripe;
+                paragraphRichEx(qCard, text, 13, 6, textW, 13, quoteInk, NO, findQuery, mentions, _model[@"account_label"], outgoingBubble, openURL);
+            }
+            y += cardH;
+        } else {
+            y = paragraphRichEx(card, text, x, y, width, 14, NSColor.labelColor, NO, findQuery, mentions, _model[@"account_label"], outgoingBubble, openURL);
+        }
+    }
+    return y;
+}
+
 - (CGFloat)message:(NSDictionary *)msg in:(OTMessageRow *)doc width:(CGFloat)roomWidth at:(CGFloat)y thread:(BOOL)thread parent:(BOOL)parent continued:(BOOL)continued continues:(BOOL)continues {
     NSNumber *mid = msg[@"id"];
     BOOL mine = [msg[@"from_me"] boolValue];
@@ -2997,15 +3523,20 @@ static NSString *messageStatus(NSDictionary *msg) {
     NSString *rawExcerpt = deleted ? nil : msg[@"reply_to_excerpt"];
     NSString *replyExcerpt = [rawExcerpt isKindOfClass:NSString.class] && rawExcerpt.length ? rawExcerpt : nil;
     CGFloat actionWidth = retry ? 54 : acknowledge ? 96 : 0;
+    BOOL hasRichBlocks = !deleted && OTMessageHasRichBlocks(msg[@"body"]);
+    NSString *subject = deleted ? nil : msg[@"subject"];
+    BOOL hasSubject = [subject isKindOfClass:NSString.class] && subject.length > 0;
     BOOL inlineTime = NO;
     if (bubble) {
         CGFloat natural = textSpan(msg[@"body"],14,NSFontWeightRegular);
         width = MIN(width-30,MIN(570,floor(roomWidth*.82)));
         CGFloat padded = natural + 30;
-        inlineTime = !files && !preview && !hasFooter && padded+timeWidth+8 <= width && ![msg[@"body"] containsString:@"\n"];
+        inlineTime = !files && !preview && !hasFooter && !hasRichBlocks && !hasSubject && padded+timeWidth+8 <= width && ![msg[@"body"] containsString:@"\n"];
         if (inlineTime) padded += timeWidth+8;
         CGFloat senderWidth = mine || continued ? 0 : textSpan(msg[@"sender"],13,NSFontWeightSemibold);
         CGFloat minimum = (hasLinkCard || hasTranslation) ? 390 : MAX(78,MIN(360,senderWidth+30));
+        if (hasRichBlocks) minimum = MAX(minimum, MIN(width, 380));
+        if (hasSubject) minimum = MAX(minimum, MIN(width, 320));
         if (inlineImages.count == 1) {
             NSSize box = OTInlineImageBoxSize(inlineImages.firstObject, MIN(width-28,300), NO);
             minimum = MAX(minimum, MIN(width, box.width + 28));
@@ -3147,13 +3678,18 @@ static NSString *messageStatus(NSDictionary *msg) {
     }
     CGFloat bodyWidth = inner - (inlineTime ? timeWidth+6 : 0);
     NSString *findQuery = !deleted && _find && _find.stringValue.length ? _find.stringValue : nil;
+    if (hasSubject) {
+        if (status.length) top += 4;
+        top = headlineParagraph(card, subject, bodyX, top, inner, NSColor.labelColor, findQuery) + 7;
+    }
     BOOL hideBody = !deleted && inlineImages.count > 0 && [msg[@"body"] isEqual:@"[Attachment]"];
     if (!hideBody && ([msg[@"body"] length] || deleted || !(files || preview || inlineImages.count))) {
         NSMutableArray<NSString *> *mentions = [NSMutableArray array];
         if ([_model[@"mention_names"] isKindOfClass:NSArray.class]) [mentions addObjectsFromArray:_model[@"mention_names"]];
         if ([_model[@"room_members"] isKindOfClass:NSArray.class]) [mentions addObjectsFromArray:_model[@"room_members"]];
-        top = paragraphRich(card,msg[@"body"],bodyX,top,bodyWidth,deleted ? 13 : 14,deleted ? OTSecondary() : NSColor.labelColor,
-                            deleted,findQuery,mentions,_model[@"account_label"],bubble && mine && !deleted && !failed);
+        top = [self renderMessageBody:msg[@"body"] in:card x:bodyX y:top width:bodyWidth
+                              deleted:deleted outgoingBubble:bubble && mine && !deleted && !failed
+                            findQuery:findQuery mentions:mentions];
     } else top -= 4;
     CGFloat bodyBottom = top;
     if (!deleted && !thread && [msg[@"translated_body"] length]) {
@@ -3187,8 +3723,8 @@ static NSString *messageStatus(NSDictionary *msg) {
     if (!deleted) top = [self attachments:msg in:card x:bodyX y:top width:inner];
     BOOL footerTime = bubble && !inlineTime;
     BOOL shareLine = footerTime && hasFooter && !deleted && inner-timeWidth >= 106;
-    CGFloat metaY = footerTime ? top+(shareLine ? 8 : 3) : inlineTime ? bodyBottom-15 : 9;
-    if (footerTime && !shareLine) top += 16;
+    CGFloat metaY = footerTime ? top+(shareLine ? 8 : 6) : inlineTime ? bodyBottom-15 : 9;
+    if (footerTime && !shareLine) top += 20;
     CGFloat trailing = thread && !parent && !channel ? 34 : bubble ? 4 : menuWidth;
     NSColor *metadata = sent ? OTColor(0x3C5292,0xD0DBFF) : OTSecondary();
     NSTextField *time = label(card,stamp,NSMakeRect(width-timeWidth-trailing-8,metaY,timeWidth,16),11,
@@ -3515,7 +4051,9 @@ static NSString *messageStatus(NSDictionary *msg) {
     NSString *query = _find.stringValue;
     if (query.length) for (id item in table.rows) {
         if ([item isKindOfClass:NSDictionary.class] && ![item[@"deleted"] boolValue] &&
-            [item[@"body"] localizedCaseInsensitiveContainsString:query]) [matches addObject:item[@"id"]];
+            ([item[@"body"] localizedCaseInsensitiveContainsString:query] ||
+             ([item[@"subject"] isKindOfClass:NSString.class] && [item[@"subject"] localizedCaseInsensitiveContainsString:query])))
+            [matches addObject:item[@"id"]];
     }
     NSInteger count = matches.count;
     _match = count ? (step ? (_match+step+count)%count : count-1) : 0;

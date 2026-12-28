@@ -153,7 +153,12 @@ pub fn ChannelSync.start_create_reply(mut s: ChannelSync, sess: openteams_blood.
     begin(mut s, sess, .CreateReply, "${messages_path(c)}/${openteams_blood.teams.url_encode(parent)}/replies", post_body(html, ""))
 }
 
-priv fn read_entry(item: std.json.Cursor, id: u64, account: str) -> openteams_blood.teams.Reply fails { std.json.Bad } {
+priv struct ParsedEntry {
+    reply: openteams_blood.teams.Reply
+    subject: str
+}
+
+priv fn read_entry(item: std.json.Cursor, id: u64, account: str) -> ParsedEntry fails { std.json.Bad } {
     let sender = "Unknown"
     let sender_id = ""
     if item.opt_field("from")? is .Some(author) {
@@ -168,23 +173,30 @@ priv fn read_entry(item: std.json.Cursor, id: u64, account: str) -> openteams_bl
         }
     }
     let ms = openteams_blood.teams.parse_arrival_ms(item.str_or("createdDateTime", "")?)
-    let text = ""
+    let parsed = openteams_blood.teams.HtmlResult { text: "", reply_parent_id: "" }
     if item.opt_field("body")? is .Some(body) {
         if body.kind()? == .Object {
-            text = openteams_blood.teams.parse_html_content(body.str_or("content", "")?).text
+            parsed = openteams_blood.teams.parse_html_content(body.str_or("content", "")?)
         }
     }
+    let text = if parsed.text.is_empty() && !parsed.media.is_empty() { "[Attachment]" } else { parsed.text.clone() }
     let subject = item.str_or("subject", "")?
-    openteams_blood.teams.Reply {
-        id: id
-        remote_id: item.str_or("id", "")?
-        sender: sender.clone()
-        sender_id: sender_id.clone()
-        initials: openteams_blood.teams.initials_for(sender)
-        time: openteams_blood.teams.format_time_label(ms)
-        arrival_ms: ms
-        body: if subject.is_empty() { text.clone() } else { "${subject}\n${text}" }
-        from_me: !account.is_empty() && account == sender_id
+    ParsedEntry {
+        reply: openteams_blood.teams.Reply {
+            id: id
+            remote_id: item.str_or("id", "")?
+            sender: sender.clone()
+            sender_id: sender_id.clone()
+            initials: openteams_blood.teams.initials_for(sender)
+            time: openteams_blood.teams.format_time_label(ms)
+            arrival_ms: ms
+            body: if subject.is_empty() { text.clone() } else { "${subject}\n${text}" }
+            href: parsed.href.clone()
+            image_urls: parsed.image_urls.clone()
+            attachments: parsed.media.clone()
+            from_me: !account.is_empty() && account == sender_id
+        }
+        subject: subject
     }
 }
 
@@ -194,7 +206,8 @@ priv fn read_posts(items: std.json.Cursor, account: str) -> Vec<openteams_blood.
     let id = 1u64
     loop {
         let .Some(item) = rows.next_elem()? else { break }
-        let p = read_entry(item, id, account)?
+        let entry = read_entry(item, id, account)?
+        let p = entry.reply
         if p.remote_id.is_empty() { continue }
         id += 1
         let replies = Vec.with_capacity<openteams_blood.teams.Reply>(0)
@@ -202,7 +215,8 @@ priv fn read_posts(items: std.json.Cursor, account: str) -> Vec<openteams_blood.
             let children = array
             loop {
                 let .Some(child) = children.next_elem()? else { break }
-                let reply = read_entry(child, id, account)?
+                let child_entry = read_entry(child, id, account)?
+                let reply = child_entry.reply
                 if reply.remote_id.is_empty() { continue }
                 replies.push(move reply)
                 id += 1
@@ -217,6 +231,10 @@ priv fn read_posts(items: std.json.Cursor, account: str) -> Vec<openteams_blood.
             time: p.time.clone()
             arrival_ms: p.arrival_ms
             body: p.body.clone()
+            subject: entry.subject.clone()
+            href: p.href.clone()
+            image_urls: p.image_urls.clone()
+            attachments: p.attachments.clone()
             from_me: p.from_me
             likes: 0
             liked_by_me: false

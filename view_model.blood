@@ -53,6 +53,7 @@ struct MessageRow {
     time: str
     arrival_ms: i64
     body: str
+    subject: str = ""
     from_me: bool
     edited: bool
     deleted: bool
@@ -141,13 +142,21 @@ priv fn message_row(m: teams.Message, read_through: i64) -> MessageRow {
             attachments: r.attachments.clone()
         })
     }
+    let subject = if m.deleted { "" } else { m.subject.clone() }
+    let prefix = if subject.is_empty() { "" } else { "${subject}\n" }
+    let body = if !prefix.is_empty() && m.body.starts_with(prefix) {
+        m.body[prefix.len()..m.body.len()].clone()
+    } else {
+        m.body.clone()
+    }
     MessageRow {
         id: m.id
         sender: m.sender.clone()
         initials: m.initials.clone()
         time: if m.arrival_ms > 0 { "" } else { m.time.clone() }
         arrival_ms: m.arrival_ms
-        body: m.body.clone()
+        body: body
+        subject: subject
         from_me: m.from_me
         edited: m.edited
         deleted: m.deleted
@@ -294,6 +303,8 @@ struct DesktopView {
     forward_note: str
     forward_msg_sender: str = ""
     forward_msg_excerpt: str = ""
+    forward_msg_image_url: str = ""
+    forward_msg_image_count: u64 = 0
     schedule_field: str
     rename_field: str
     gif_query_field: str
@@ -306,6 +317,11 @@ struct DesktopView {
     preview_file_error: str
     preview_file_image_b64: str = ""
     loading: bool
+}
+
+priv fn is_image_filename(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg") || low.ends_with(".gif") || low.ends_with(".webp")
 }
 
 priv fn populate_rooms(mut model: DesktopView, s: State) {
@@ -369,6 +385,24 @@ priv fn populate_rooms(mut model: DesktopView, s: State) {
                     fm.attachments[0].clone()
                 } else {
                     "Attachment"
+                }
+                if !fm.deleted {
+                    if !fm.image_urls.is_empty() {
+                        model.forward_msg_image_url = fm.image_urls[0].clone()
+                        model.forward_msg_image_count = fm.image_urls.len()
+                    } else {
+                        let count = 0u64
+                        for fi in 0..fm.file_attachments.len() {
+                            let fa = fm.file_attachments[fi]
+                            if !fa.url.is_empty() && is_image_filename(fa.name) {
+                                if count == 0u64 {
+                                    model.forward_msg_image_url = fa.url.clone()
+                                }
+                                count += 1u64
+                            }
+                        }
+                        model.forward_msg_image_count = count
+                    }
                 }
                 break
             }

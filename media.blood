@@ -252,6 +252,15 @@ pub fn run_e2e_media(base: str) -> u8 needs { openteams_blood.auth.MacNative, st
     if reply_threads.len() != 1 || reply_threads[0].replies.len() != 1 { return 16u8 }
     let first_reply = reply_threads[0].replies[0]
     if openteams_blood.teams.reply_url(first_reply) != "https://eu.asm.skype.com/v1/objects/r/views/imgo" || first_reply.image_urls.len() != 1 { return 17u8 }
+    let parsed_quote = openteams_blood.teams.parse_html_content("<blockquote><p>Design note</p></blockquote><p>Agreed</p>")
+    if !parsed_quote.reply_parent_id.is_empty() || parsed_quote.text != "> Design note\nAgreed" { return 18u8 }
+    let parsed_code = openteams_blood.teams.parse_html_content("<p>Run <code>swift build</code> now<code></code></p>")
+    if parsed_code.text != "Run `swift build` now" { return 19u8 }
+    let parsed_pre = openteams_blood.teams.parse_html_content("<pre><code>fn hi() {\n    let x = 1\n}</code></pre>")
+    if parsed_pre.text != "```\nfn hi() {\n    let x = 1\n}\n```" { return 20u8 }
+    let subj_raw = openteams_blood.teams.parse_messages_json(r#"{"messages":[{"id":"s1","subject":"Release v2.4","content":"<p>Shipped</p>"}]}"#, "")
+    let subj_threads = openteams_blood.teams.project_threads(subj_raw)
+    if subj_threads.len() != 1 || subj_threads[0].subject != "Release v2.4" { return 21u8 }
     openteams_blood.auth.write_line("media ok")
     0u8
 }

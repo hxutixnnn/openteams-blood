@@ -1523,6 +1523,30 @@ int main(void) {
         }
         assert(sawMediaHeader && !sawRawAmsLink);
         puts("PASS Conversation Info shows Media grid and keeps AMS URLs out of Links");
+
+        NSMutableDictionary *fwdMediaState = sample();
+        fwdMediaState[@"panel"] = @"forward";
+        fwdMediaState[@"forward_msg_sender"] = @"Avery Kim";
+        fwdMediaState[@"forward_msg_excerpt"] = @"Theme comparison shots.";
+        fwdMediaState[@"forward_msg_image_url"] = amsURL;
+        fwdMediaState[@"forward_msg_image_count"] = @3;
+        present(app, fwdMediaState);
+        NSView *thumbView = nil;
+        NSTextField *excerptField = nil;
+        Class thumbCls = NSClassFromString(@"OTForwardThumbView");
+        queue = [NSMutableArray arrayWithObject:app.inspector];
+        while (queue.count) {
+            NSView *v = queue.firstObject;
+            [queue removeObjectAtIndex:0];
+            if ([v isKindOfClass:thumbCls]) thumbView = v;
+            if ([v isKindOfClass:NSTextField.class] && [((NSTextField *)v).stringValue isEqual:@"Theme comparison shots."]) {
+                excerptField = (NSTextField *)v;
+            }
+            [queue addObjectsFromArray:v.subviews];
+        }
+        assert(thumbView && [[thumbView valueForKey:@"extraCount"] unsignedIntegerValue] == 2 && excerptField);
+        assert(!NSIntersectsRect(thumbView.frame, excerptField.frame));
+        puts("PASS forward inspector renders media thumbnail badge without overlapping excerpt");
         return 0;
     }
 }

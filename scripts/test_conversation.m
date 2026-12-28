@@ -499,6 +499,104 @@ static void checkInlineMediaUI(OTConversation *view) {
     puts("PASS inline AMS images, multi-image grid, thread reply media, Retry placeholder, and lightbox");
 }
 
+static void checkRichFormattingAndLinks(NSWindow *window, TestConversation *restoreView) {
+    __block NSString *emittedName = nil;
+    __block NSString *emittedValue = nil;
+    TestConversation *view = [[TestConversation alloc] initWithEmit:^(NSString *name, unsigned long long mid, NSString *value, NSString *extra) {
+        (void)mid;
+        (void)extra;
+        emittedName = name;
+        emittedValue = value;
+    }];
+    window.contentView = view;
+    NSString *code = @"fn hi() {\n    let x = 1\n}";
+    NSString *fenced = [NSString stringWithFormat:@"Check this:\n```swift\n%@\n```\nLooks good.", code];
+    NSSize original = view.bounds.size;
+    for (NSNumber *w in @[@360, @680, @930]) {
+        [window setContentSize:NSMakeSize(w.doubleValue, 700)];
+        render(view, model(31, @[message(910, fenced)]));
+        NSTableView *list = find(view, NSTableView.class, nil);
+        NSView *row = [list viewAtColumn:0 row:1 makeIfNecessary:YES];
+        NSButton *copyBtn = find(row, NSButton.class, @"Copy");
+        assert(copyBtn && find(row, NSTextField.class, @"Swift"));
+        NSView *codeCard = copyBtn.superview;
+        assert(NSContainsRect(codeCard.superview.bounds, codeCard.frame));
+        emittedName = emittedValue = nil;
+        [copyBtn performClick:nil];
+        assert([emittedName isEqual:@"CopyText"] && [emittedValue isEqual:code]);
+    }
+    [window setContentSize:original];
+
+    NSString *md = @"Make **bold**, *italic*, `swift build`, ~~strike~~, keep 2 * 3 * 4";
+    render(view, model(32, @[message(911, md)]));
+    NSView *mdRow = [find(view, NSTableView.class, nil) viewAtColumn:0 row:1 makeIfNecessary:YES];
+    NSTextField *mdField = find(mdRow, NSTextField.class, @"Make bold, italic, swift build, strike, keep 2 * 3 * 4");
+    assert(mdField);
+    NSAttributedString *attr = mdField.attributedStringValue;
+    NSRange rBold = [attr.string rangeOfString:@"bold"];
+    NSRange rItalic = [attr.string rangeOfString:@"italic"];
+    NSRange rCode = [attr.string rangeOfString:@"swift build"];
+    NSRange rStrike = [attr.string rangeOfString:@"strike"];
+    NSFont *fBold = [attr attribute:NSFontAttributeName atIndex:rBold.location effectiveRange:NULL];
+    NSFont *fItalic = [attr attribute:NSFontAttributeName atIndex:rItalic.location effectiveRange:NULL];
+    NSFont *fCode = [attr attribute:NSFontAttributeName atIndex:rCode.location effectiveRange:NULL];
+    NSNumber *strike = [attr attribute:NSStrikethroughStyleAttributeName atIndex:rStrike.location effectiveRange:NULL];
+    assert([NSFontManager.sharedFontManager traitsOfFont:fBold] & NSBoldFontMask);
+    assert([NSFontManager.sharedFontManager traitsOfFont:fItalic] & NSItalicFontMask);
+    assert(fCode.isFixedPitch);
+    assert(strike.integerValue == NSUnderlineStyleSingle);
+
+    render(view, model(33, @[message(912, @"> Quoted passage\nFollow-up line")]));
+    NSView *qRow = [find(view, NSTableView.class, nil) viewAtColumn:0 row:1 makeIfNecessary:YES];
+    NSTextField *qText = find(qRow, NSTextField.class, @"Quoted passage");
+    NSTextField *afterText = find(qRow, NSTextField.class, @"Follow-up line");
+    assert(qText && afterText && NSMaxY([qText convertRect:qText.bounds toView:qRow]) < NSMinY([afterText convertRect:afterText.bounds toView:qRow]) + 20);
+
+    NSString *linksText = @"One https://example.org/first two https://example.org/second end";
+    render(view, model(34, @[message(913, linksText)]));
+    NSView *linkRow = [find(view, NSTableView.class, nil) viewAtColumn:0 row:1 makeIfNecessary:YES];
+    NSTextField *linkField = find(linkRow, NSTextField.class, linksText);
+    assert(linkField && [linkField isKindOfClass:NSClassFromString(@"OTParagraph")]);
+    NSAttributedString *linkAttr = linkField.attributedStringValue;
+    NSRange secondRange = [linkAttr.string rangeOfString:@"https://example.org/second"];
+    assert([[linkAttr attribute:@"OTInlineLinkURL" atIndex:secondRange.location effectiveRange:NULL] isEqual:@"https://example.org/second"]);
+    NSRect textRect = [linkField.cell titleRectForBounds:linkField.bounds];
+    NSTextStorage *storage = [[NSTextStorage alloc] initWithAttributedString:linkAttr];
+    NSLayoutManager *lm = [NSLayoutManager new];
+    NSTextContainer *tc = [[NSTextContainer alloc] initWithContainerSize:NSMakeSize(MAX(1, NSWidth(textRect)), CGFLOAT_MAX)];
+    tc.lineFragmentPadding = 2.0;
+    [lm addTextContainer:tc];
+    [storage addLayoutManager:lm];
+    [lm ensureLayoutForTextContainer:tc];
+    NSRange gr = [lm glyphRangeForCharacterRange:secondRange actualCharacterRange:NULL];
+    NSRect secondRect = [lm boundingRectForGlyphRange:gr inTextContainer:tc];
+    NSPoint localPt = NSMakePoint(NSMinX(textRect) + NSMidX(secondRect), NSMinY(textRect) + NSMidY(secondRect));
+    NSPoint winPt = [linkField convertPoint:localPt toView:nil];
+    NSEvent *click = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:winPt modifierFlags:0 timestamp:0
+                                    windowNumber:window.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1];
+    emittedName = emittedValue = nil;
+    [linkField mouseDown:click];
+    assert([emittedName isEqual:@"OpenMsgUrl"] && [emittedValue isEqual:@"https://example.org/second"]);
+
+    NSMutableDictionary *chanMsg = [message(914, @"Body copy for channel post") mutableCopy];
+    chanMsg[@"subject"] = @"Release v2.4 Headline";
+    NSMutableDictionary *chanState = [model(35, @[chanMsg]) mutableCopy];
+    chanState[@"room_channel"] = @YES;
+    for (NSNumber *w in @[@360, @680, @930]) {
+        [window setContentSize:NSMakeSize(w.doubleValue, 700)];
+        render(view, chanState);
+        NSView *cRow = [find(view, NSTableView.class, nil) viewAtColumn:0 row:1 makeIfNecessary:YES];
+        NSTextField *subjField = find(cRow, NSTextField.class, @"Release v2.4 Headline");
+        NSTextField *bodyField = find(cRow, NSTextField.class, @"Body copy for channel post");
+        assert(subjField && bodyField);
+        assert(NSMaxY([subjField convertRect:subjField.bounds toView:cRow]) <= NSMinY([bodyField convertRect:bodyField.bounds toView:cRow]) + 2);
+        assert(NSContainsRect(cRow.bounds, [subjField convertRect:subjField.bounds toView:cRow]));
+    }
+    [window setContentSize:original];
+    window.contentView = restoreView;
+    puts("PASS fenced code Copy, inline markdown, quote blocks, clickable inline URLs, and channel subject");
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -866,6 +964,7 @@ int main(void) {
 
         checkMediaURLHelpersAndStore();
         checkInlineMediaUI(view);
+        checkRichFormattingAndLinks(window, view);
         render(view,@{@"rooms":@[],@"composer":@"",@"thread_composer":@"",@"edit_field":@""});
         assert(!find(view,NSTableView.class,nil));
         puts("PASS conversation scrolling, reuse, menu actions, thread, resize and empty states");

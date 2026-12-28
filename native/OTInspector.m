@@ -322,6 +322,66 @@ static const CGFloat OTInset = 16;
 }
 @end
 
+@interface OTForwardThumbView : NSView
+@property(nonatomic, strong) NSImage *thumbImage;
+@property(nonatomic) NSUInteger extraCount;
+@end
+
+@implementation OTForwardThumbView
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    CGFloat bw = NSWidth(self.bounds), bh = NSHeight(self.bounds);
+    NSBezierPath *clip = [NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:8 yRadius:8];
+    [OTColor(0xDCE3F2, 0x262E44) setFill];
+    [clip fill];
+    if (_thumbImage && _thumbImage.isValid && _thumbImage.size.width > 0 && _thumbImage.size.height > 0) {
+        [NSGraphicsContext saveGraphicsState];
+        [clip addClip];
+        CGFloat iw = _thumbImage.size.width, ih = _thumbImage.size.height;
+        CGFloat scale = MAX(bw / iw, bh / ih);
+        CGFloat dw = iw * scale, dh = ih * scale;
+        [_thumbImage drawInRect:NSMakeRect((bw - dw) / 2.0, (bh - dh) / 2.0, dw, dh)
+                       fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:YES hints:nil];
+        [NSGraphicsContext restoreGraphicsState];
+    } else {
+        NSImage *raw = [[NSImage imageWithSystemSymbolName:@"photo" accessibilityDescription:nil]
+            imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:15 weight:NSFontWeightRegular]];
+        if (raw) {
+            NSSize isz = raw.size;
+            NSImage *tinted = [[NSImage alloc] initWithSize:isz];
+            [tinted lockFocusFlipped:NO];
+            [raw drawInRect:NSMakeRect(0, 0, isz.width, isz.height) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:NO hints:nil];
+            [OTSecondary() set];
+            NSRectFillUsingOperation(NSMakeRect(0, 0, isz.width, isz.height), NSCompositingOperationSourceAtop);
+            [tinted unlockFocus];
+            [tinted drawInRect:NSMakeRect(round((bw - isz.width) / 2), round((bh - isz.height) / 2), isz.width, isz.height)
+                      fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:YES hints:nil];
+        }
+    }
+    NSBezierPath *strokePath = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 0.5, 0.5) xRadius:7.5 yRadius:7.5];
+    strokePath.lineWidth = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast ? 1.0 : 0.5;
+    [OTControlStroke() setStroke];
+    [strokePath stroke];
+    if (_extraCount > 0) {
+        NSString *badge = [NSString stringWithFormat:@"+%lu", (unsigned long)_extraCount];
+        NSDictionary *attrs = @{
+            NSFontAttributeName: OTTabularFont(9.5, NSFontWeightBold),
+            NSForegroundColorAttributeName: NSColor.whiteColor
+        };
+        NSSize tsz = [badge sizeWithAttributes:attrs];
+        CGFloat pw = MAX(18, ceil(tsz.width) + 8), ph = 14;
+        NSRect pill = NSMakeRect(bw - pw - 3.5, bh - ph - 3.5, pw, ph);
+        [[NSColor colorWithSRGBRed:0.08 green:0.10 blue:0.16 alpha:0.84] setFill];
+        NSBezierPath *pillPath = [NSBezierPath bezierPathWithRoundedRect:pill xRadius:ph / 2 yRadius:ph / 2];
+        [pillPath fill];
+        [[NSColor.whiteColor colorWithAlphaComponent:0.25] setStroke];
+        pillPath.lineWidth = 0.5;
+        [pillPath stroke];
+        [badge drawAtPoint:NSMakePoint(round(NSMidX(pill) - tsz.width / 2), round(NSMidY(pill) - tsz.height / 2)) withAttributes:attrs];
+    }
+}
+@end
+
 @interface OTInspectorCodeBox : NSView
 @end
 @implementation OTInspectorCodeBox
@@ -469,7 +529,7 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
             self->_field.layer.borderColor = OTControlStroke().CGColor;
         } else {
             self->_field.layer.backgroundColor = OTColor(0xFFFFFF,0x181D2B).CGColor;
-            self->_field.layer.borderColor = OTControlStroke().CGColor;
+            self->_field.layer.borderColor = OTColor(0xD3DAE8,0x353E54).CGColor;
         }
     }];
 }
@@ -527,9 +587,17 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
 }
 
 - (void)mediaUpdated:(NSNotification *)note {
-    if (![_state[@"panel"] isEqual:@"info"]) return;
+    NSString *panel = _state[@"panel"];
     BOOL authChanged = [note.userInfo[@"authChanged"] boolValue];
     NSString *url = note.userInfo[@"url"];
+    if ([panel isEqual:@"forward"]) {
+        NSString *fwdURL = _state[@"forward_msg_image_url"];
+        if ([fwdURL isKindOfClass:NSString.class] && fwdURL.length && (authChanged || [url isEqual:fwdURL])) {
+            [self renderBody];
+        }
+        return;
+    }
+    if (![panel isEqual:@"info"]) return;
     for (NSDictionary *msg in _state[@"messages"]) {
         if ([msg[@"deleted"] boolValue]) continue;
         NSArray<NSString *> *images = OTMessageInlineImages(msg);
@@ -1358,11 +1426,14 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
 - (void)forward {
     NSString *qSender = _state[@"forward_msg_sender"];
     NSString *qExcerpt = _state[@"forward_msg_excerpt"];
-    if (([qSender isKindOfClass:NSString.class] && qSender.length) || ([qExcerpt isKindOfClass:NSString.class] && qExcerpt.length)) {
+    NSString *imgURL = _state[@"forward_msg_image_url"];
+    NSUInteger imgCount = [_state[@"forward_msg_image_count"] unsignedIntegerValue];
+    BOOL hasThumb = [imgURL isKindOfClass:NSString.class] && imgURL.length > 0;
+    if (([qSender isKindOfClass:NSString.class] && qSender.length) || ([qExcerpt isKindOfClass:NSString.class] && qExcerpt.length) || hasThumb) {
         OTInspectorQuoteCard *card = [OTInspectorQuoteCard new];
         CGFloat padX = 16;
         CGFloat padR = 12;
-        CGFloat textW = MAX(1,_bodyWidth-padX-padR);
+        CGFloat textW = MAX(1, _bodyWidth - padX - padR - (hasThumb ? 66 : 0));
         CGFloat cy = 9;
         NSImageView *icon = [[NSImageView alloc] initWithFrame:NSMakeRect(padX,cy+2,13,13)];
         icon.image = [[NSImage imageWithSystemSymbolName:@"quote.bubble.fill" accessibilityDescription:nil]
@@ -1388,9 +1459,20 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
             [card addSubview:excerpt];
             cy += eh + 2;
         }
-        card.frame = NSMakeRect(self.bodyInset,_y,_bodyWidth,cy+8);
+        CGFloat cardH = hasThumb ? MAX(64, cy + 8) : (cy + 8);
+        if (hasThumb) {
+            [OTMediaStore.shared loadURL:imgURL graphURL:OTSharePointGraphImageURL(qExcerpt, imgURL) forceRetry:NO];
+            OTForwardThumbView *thumbView = [[OTForwardThumbView alloc] initWithFrame:NSMakeRect(_bodyWidth - 66, round((cardH - 42) / 2), 56, 42)];
+            thumbView.thumbImage = [OTMediaStore.shared cachedImageForURL:imgURL];
+            thumbView.extraCount = imgCount > 1 ? imgCount - 1 : 0;
+            thumbView.accessibilityLabel = imgCount > 1
+                ? [NSString stringWithFormat:@"%lu attached images", (unsigned long)imgCount]
+                : @"Attached image";
+            [card addSubview:thumbView];
+        }
+        card.frame = NSMakeRect(self.bodyInset, _y, _bodyWidth, cardH);
         [_body addSubview:card];
-        _y += NSHeight(card.frame)+12;
+        _y += NSHeight(card.frame) + 12;
     }
     [self field:@"Optional note" key:@"forward_note" event:@"ForwardNoteChange" submit:nil title:nil];
     [self title:@"Send to"];
@@ -1835,7 +1917,7 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
         @"people": @[@"last_invitation", @"contacts_list", @"selected_profile", @"rooms"],
         @"meetings": @[@"last_meeting", @"calendar_events"],
         @"tabs": @[@"chat_tabs"],
-        @"forward": @[@"rooms", @"selected_room", @"forward_msg_sender", @"forward_msg_excerpt"],
+        @"forward": @[@"rooms", @"selected_room", @"forward_msg_sender", @"forward_msg_excerpt", @"forward_msg_image_url", @"forward_msg_image_count"],
         @"schedule": @[@"scheduled_drafts"],
         @"gif": @[@"gif_policy_label", @"gif_results"],
         @"file": @[@"preview_file_name", @"preview_file_url", @"preview_file_mime", @"preview_file_error",
