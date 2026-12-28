@@ -23,6 +23,7 @@ struct ReplyRow {
     sender: str
     initials: str
     time: str
+    arrival_ms: i64 = 0
     body: str
     from_me: bool
     edited: bool
@@ -75,6 +76,7 @@ struct MessageRow {
 struct DraftRow {
     id: str
     chat_id: str
+    room_title: str = ""
     send_at_ms: i64
     content: str
 }
@@ -120,7 +122,8 @@ priv fn message_row(m: teams.Message, read_through: i64) -> MessageRow {
             id: r.id
             sender: r.sender.clone()
             initials: r.initials.clone()
-            time: r.time.clone()
+            time: if r.arrival_ms > 0 { "" } else { r.time.clone() }
+            arrival_ms: r.arrival_ms
             body: r.body.clone()
             from_me: r.from_me
             edited: r.edited
@@ -135,7 +138,7 @@ priv fn message_row(m: teams.Message, read_through: i64) -> MessageRow {
         id: m.id
         sender: m.sender.clone()
         initials: m.initials.clone()
-        time: m.time.clone()
+        time: if m.arrival_ms > 0 { "" } else { m.time.clone() }
         arrival_ms: m.arrival_ms
         body: m.body.clone()
         from_me: m.from_me
@@ -191,6 +194,15 @@ priv fn panel_loading(s: State, panel: str) -> bool {
     false
 }
 
+priv fn room_title_for(s: State, chat_id: str) -> str {
+    for i in 0..s.rooms.len() {
+        if !chat_id.is_empty() && s.rooms[i].remote_id == chat_id {
+            return s.rooms[i].title.clone()
+        }
+    }
+    ""
+}
+
 priv fn location_label(s: State) -> str {
     if s.work_location == .Some(.Office) { return "Office" }
     if s.work_location == .Some(.Remote) { return "Remote" }
@@ -231,6 +243,7 @@ struct DesktopView {
     room_typing: str = ""
     room_presence: str = ""
     room_loaded: bool = false
+    room_members: Vec<str> = Vec.new<str>()
     show_undo: bool = false
     rooms: Vec<RoomRow>
     messages: Vec<MessageRow> = Vec.new<MessageRow>()
@@ -280,6 +293,7 @@ struct DesktopView {
     preview_file_text: str
     preview_file_bytes: u64
     preview_file_error: str
+    preview_file_image_b64: str = ""
     loading: bool
 }
 
@@ -314,6 +328,7 @@ priv fn populate_rooms(mut model: DesktopView, s: State) {
     model.room_typing = room.typing_who.clone()
     model.room_presence = room.availability.clone()
     model.room_loaded = room.messages_loaded
+    model.room_members = room.member_names.clone()
     model.show_undo = current_message(s, s.deleted_undo_chat, s.deleted_undo_remote).is_some()
     model.messages = Vec.with_capacity<MessageRow>(room.messages.len())
     for i in 0..room.messages.len() {
@@ -415,6 +430,7 @@ fn view_json(s: State) -> str {
         preview_file_text: s.preview_file_text.clone()
         preview_file_bytes: s.preview_file_bytes
         preview_file_error: s.preview_file_error.clone()
+        preview_file_image_b64: if panel == "file" { s.preview_file_image_b64.clone() } else { "" }
         loading: panel_loading(s, panel)
     }
     populate_rooms(mut model, s)
@@ -424,7 +440,7 @@ fn view_json(s: State) -> str {
     for item in s.custom_emojis { model.custom_emojis.push(CustomEmojiRow { display_name: item.display_name.clone() }) }
     for item in s.recent_emojis { model.recent_emojis.push(item.key.clone()) }
     for d in s.scheduled_drafts {
-        model.scheduled_drafts.push(DraftRow { id: d.id.clone(), chat_id: d.chat_id.clone(), content: d.content.clone(), send_at_ms: d.send_at_ms })
+        model.scheduled_drafts.push(DraftRow { id: d.id.clone(), chat_id: d.chat_id.clone(), room_title: room_title_for(s, d.chat_id), content: d.content.clone(), send_at_ms: d.send_at_ms })
     }
     for g in s.gif_results {
         model.gif_results.push(GifRow { title: g.title.clone(), preview: g.preview.clone(), src: g.src.clone(), width: g.width, height: g.height })
@@ -624,4 +640,58 @@ test "only nearby messages from the same known author continue a chat group" {
     state.rooms[0].kind = .Channel
     let channel = std.json.decode<DesktopView>(view_json(state))?
     for post in channel.messages { assert !post.continues_sender }
+}
+
+
+test "html parser preserves paragraphs, line breaks, lists and unicode entities" {
+    let parsed = teams.parse_html_content("<p>First&#8217;s line<br/>Second</p><P>Third</P><ul><li>One</li><li>Two</li></ul>")
+    assert parsed.text == "First’s line\nSecond\nThird\n• One\n• Two"
+    let emoji_ent = teams.parse_html_content("Hi &#x1F600; &#xD800; &mdash; &hellip;")
+    assert emoji_ent.text == "Hi 😀 — …"
+    let raw = teams.parse_message_content("Text", "a<br>b &amp; c")
+    assert raw.text == "a<br>b &amp; c"
+}
+
+test "view model exposes draft titles, reply timestamps, members and gates image preview bytes" {
+    let s = empty_state()
+    let members = Vec.new<str>()
+    members.push("Avery Kim")
+    members.push("Morgan Chen")
+    let replies = Vec.new<teams.Reply>()
+    replies.push(teams.Reply {
+        id: 2, sender: "Avery Kim", initials: "AK", time: "10:15", arrival_ms: 5000i64, body: "Reply", from_me: false
+    })
+    let messages = Vec.new<teams.Message>()
+    messages.push(teams.Message {
+        id: 1, sender: "Morgan Chen", initials: "MC", time: "10:14", arrival_ms: 4000i64, body: "Hello", from_me: false
+        likes: 0, liked_by_me: false, replies: move replies
+    })
+    s.rooms.push(teams.Room {
+        id: 11, remote_id: "19:design", title: "Design review", initials: "DR", topic: "", kind: .Direct, avatar_rgb: 0
+        unread: 0, member_names: move members, messages: move messages
+    })
+    s.scheduled_drafts.push(schedule.Draft {
+        id: "d1", chat_id: "19:design", client_id: "c1", send_at_ms: 9000i64, content: "Later"
+    })
+    s.preview_file_image_b64 = "iVBORw0KGgo="
+    let hidden = std.json.decode<DesktopView>(view_json(s))?
+    assert hidden.preview_file_image_b64.is_empty()
+    assert hidden.room_members.len() == 2 && hidden.room_members[0] == "Avery Kim"
+    assert hidden.scheduled_drafts[0].room_title == "Design review"
+    assert hidden.messages[0].time.is_empty() && hidden.messages[0].arrival_ms == 4000i64
+    assert hidden.messages[0].replies[0].time.is_empty() && hidden.messages[0].replies[0].arrival_ms == 5000i64
+    s.file_preview_panel_open = true
+    let shown = std.json.decode<DesktopView>(view_json(s))?
+    assert shown.preview_file_image_b64 == "iVBORw0KGgo="
+}
+
+test "own initials derive from account label with ME fallback" {
+    let s = empty_state()
+    assert own_initials(s) == "ME"
+    s.auth_ctrl.account_label = "Tien Nguyen"
+    assert own_initials(s) == "TN"
+    s.auth_ctrl.account_label = "  Jordan Lee  "
+    assert own_initials(s) == "JL"
+    s.auth_ctrl.account_label = "???"
+    assert own_initials(s) == "ME"
 }

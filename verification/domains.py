@@ -32,7 +32,7 @@ ALLOWED = {
 def event_cases(path):
     src = (path / "main.blood").read_text()
     variants = src.split("enum Msg {")[1].split("}")[0].strip().splitlines()
-    if len(variants) != 114:
+    if len(variants) != 115:
         raise ValueError("Msg changed, recheck the recovery policy")
     tests = ['test "audit recovery and native bridge" {']
     inputs = {
@@ -60,7 +60,7 @@ def event_cases(path):
             tests.append(f"    assert {call}.is_none()")
         else:
             tests.append(f"    assert {call} == .Some(.{name}{args})")
-    if not ALLOWED <= names or len(names) != 114:
+    if not ALLOWED <= names or len(names) != 115:
         raise ValueError("Msg policy drift")
     return "\n".join(tests + ["}", ""])
 

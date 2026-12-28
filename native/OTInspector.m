@@ -97,6 +97,38 @@ static NSString *OTJoined(NSArray<NSString *> *parts) {
     return [OTNonempty(parts) componentsJoinedByString:@" · "];
 }
 
+static NSString *OTFormatMeetingStart(NSDictionary *start) {
+    NSString *raw = start[@"date_time"] ?: @"";
+    NSString *tzName = start[@"time_zone"] ?: @"";
+    if (!raw.length) return @"";
+    NSString *clean = raw;
+    NSRange dot = [raw rangeOfString:@"."];
+    if (dot.location != NSNotFound) {
+        NSRange rest = NSMakeRange(NSMaxRange(dot), raw.length - NSMaxRange(dot));
+        NSRange end = [raw rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet options:0 range:rest];
+        clean = end.location == NSNotFound ? [raw substringToIndex:dot.location]
+            : [[raw substringToIndex:dot.location] stringByAppendingString:[raw substringFromIndex:end.location]];
+    }
+    NSDate *date = nil;
+    NSDateFormatter *parser = [NSDateFormatter new];
+    parser.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    NSTimeZone *tz = [tzName.uppercaseString isEqual:@"UTC"] ? [NSTimeZone timeZoneForSecondsFromGMT:0]
+        : (tzName.length ? [NSTimeZone timeZoneWithName:tzName] : nil);
+    if (tz) {
+        parser.timeZone = tz;
+        for (NSString *fmt in @[@"yyyy-MM-dd'T'HH:mm:ss", @"yyyy-MM-dd'T'HH:mm:ssZZZZZ", @"yyyy-MM-dd'T'HH:mm:ssX"]) {
+            parser.dateFormat = fmt;
+            date = [parser dateFromString:clean];
+            if (date) break;
+        }
+    } else {
+        NSISO8601DateFormatter *iso = [NSISO8601DateFormatter new];
+        date = [iso dateFromString:clean];
+    }
+    if (!date) return OTJoined(@[raw, tzName]);
+    return [NSDateFormatter localizedStringFromDate:date dateStyle:NSDateFormatterMediumStyle timeStyle:NSDateFormatterShortStyle];
+}
+
 static BOOL OTFileLink(NSString *link) {
     if (![link hasPrefix:@"https://"] || [link lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 8192) return NO;
     NSMutableCharacterSet *invalid = [NSCharacterSet.whitespaceAndNewlineCharacterSet mutableCopy];
@@ -133,6 +165,8 @@ static const CGFloat OTInset = 16;
     NSButton *_close;
     NSMutableDictionary *_positions;
     NSArray *_matches;
+    NSImage *_previewImage;
+    NSData *_previewImageData;
 }
 
 - (BOOL)isFlipped { return YES; }
@@ -719,7 +753,7 @@ static const CGFloat OTInset = 16;
     for (NSDictionary *ev in _state[@"calendar_events"]) {
         NSDictionary *start = ev[@"start"];
         [self title:ev[@"subject"]];
-        [self detail:OTJoined(@[start[@"date_time"] ?: @"", start[@"time_zone"] ?: @""])];
+        [self detail:OTFormatMeetingStart(start)];
         [self links:ev[@"join_url"] title:@"Join"];
     }
 }
@@ -769,7 +803,8 @@ static const CGFloat OTInset = 16;
         NSDate *date = [NSDate dateWithTimeIntervalSince1970:[draft[@"send_at_ms"] doubleValue] / 1000.0];
         NSString *when = [NSDateFormatter localizedStringFromDate:date dateStyle:NSDateFormatterMediumStyle
                                                         timeStyle:NSDateFormatterShortStyle];
-        [self detail:OTJoined(@[draft[@"room_title"] ?: draft[@"chat_id"] ?: @"", when])];
+        NSString *draftRoom = [draft[@"room_title"] length] ? draft[@"room_title"] : (draft[@"chat_id"] ?: @"");
+        [self detail:OTJoined(@[draftRoom, when])];
         [self buttons:@[[self danger:@"Delete" event:@"DeleteScheduledDraft" value:draft[@"id"]
                               prompt:@"Delete this scheduled message?"]]];
     }
@@ -803,6 +838,20 @@ static const CGFloat OTInset = 16;
             [self detail:[NSString stringWithFormat:@"%@ × %@", gif[@"width"], gif[@"height"]]];
         NSMutableArray *actions = [NSMutableArray array];
         NSString *url = [gif[@"preview"] length] ? gif[@"preview"] : gif[@"src"];
+        if (OTPublicMediaURL(url)) {
+            CGFloat gw = [gif[@"width"] doubleValue], gh = [gif[@"height"] doubleValue];
+            CGFloat h = (gw > 0 && gh > 0) ? MAX(90, MIN(180, round(_bodyWidth * gh / gw))) : 140;
+            NSImageView *thumb = [[NSImageView alloc] initWithFrame:NSMakeRect(self.bodyInset, _y, _bodyWidth, h)];
+            thumb.imageScaling = NSImageScaleProportionallyUpOrDown;
+            thumb.animates = OTMotionEnabled();
+            thumb.wantsLayer = YES;
+            thumb.layer.cornerRadius = 8;
+            thumb.layer.masksToBounds = YES;
+            thumb.accessibilityLabel = [gif[@"title"] length] ? gif[@"title"] : @"GIF";
+            OTLoadPublicImage(url, thumb);
+            [_body addSubview:thumb];
+            _y += h + 6;
+        }
         if (OTFileLink(url)) [actions addObject:[self button:@"Preview" event:@"OpenMsgUrl" value:url]];
         OTInspectorButton *send = [self button:@"Send" event:@"SendGif"];
         send.number = index++;
@@ -811,7 +860,27 @@ static const CGFloat OTInset = 16;
     }
 }
 
+- (void)performLocalImageAction:(NSButton *)sender {
+    if (sender.tag == 0) {
+        if (!_previewImage) return;
+        NSPasteboard *pb = NSPasteboard.generalPasteboard;
+        [pb clearContents];
+        [pb writeObjects:@[_previewImage]];
+        return;
+    }
+    if (!_previewImageData.length) return;
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    panel.nameFieldStringValue = [_state[@"preview_file_name"] length] ? _state[@"preview_file_name"] : @"image.png";
+    NSData *data = _previewImageData;
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
+        if (result == NSModalResponseOK && panel.URL)
+            [data writeToURL:panel.URL options:NSDataWritingAtomic error:nil];
+    }];
+}
+
 - (void)file {
+    _previewImage = nil;
+    _previewImageData = nil;
     [self title:_state[@"preview_file_name"]];
     NSString *mime = _state[@"preview_file_mime"];
     NSString *url = _state[@"preview_file_url"];
@@ -821,9 +890,10 @@ static const CGFloat OTInset = 16;
         [self detail:_state[@"preview_file_error"]];
         return;
     }
-    [self detail:mime];
-    NSString *bytes = [NSString stringWithFormat:@"%@ bytes", _state[@"preview_file_bytes"]];
+    long long byteCount = [_state[@"preview_file_bytes"] longLongValue];
+    NSString *bytes = [NSByteCountFormatter stringFromByteCount:byteCount countStyle:NSByteCountFormatterCountStyleFile];
     if ([mime isEqual:@"text/plain"]) {
+        [self detail:mime];
         NSString *text = _state[@"preview_file_text"] ?: @"";
         [self detail:[bytes stringByAppendingString:@" · UTF-8"]];
         [self buttons:@[[self button:@"Copy text" event:@"CopyText" value:text]]];
@@ -831,8 +901,41 @@ static const CGFloat OTInset = 16;
         [self detail:[text substringWithRange:range]];
         if (NSMaxRange(range) < text.length) [self detail:@"Preview shortened. Copy text includes the entire file."];
     } else if ([mime hasPrefix:@"image/"]) {
-        [self detail:[bytes stringByAppendingString:@" · Signature verified"]];
+        NSString *b64 = _state[@"preview_file_image_b64"];
+        NSData *data = b64.length ? [[NSData alloc] initWithBase64EncodedString:b64 options:0] : nil;
+        NSImage *image = data.length ? [[NSImage alloc] initWithData:data] : nil;
+        if (image && image.isValid && image.size.width > 0 && image.size.height > 0) {
+            _previewImage = image;
+            _previewImageData = data;
+            [self detail:[NSString stringWithFormat:@"%ld × %ld  ·  %@  ·  %@",
+                (long)llround(image.size.width), (long)llround(image.size.height), mime, bytes]];
+            CGFloat scale = MIN(1.0, MIN(_bodyWidth / image.size.width, 340.0 / image.size.height));
+            CGFloat w = MAX(1, round(image.size.width * scale));
+            CGFloat h = MAX(1, round(image.size.height * scale));
+            NSImageView *view = [[NSImageView alloc] initWithFrame:NSMakeRect(self.bodyInset, _y, w, h)];
+            view.image = image;
+            view.imageScaling = NSImageScaleProportionallyUpOrDown;
+            view.wantsLayer = YES;
+            view.layer.cornerRadius = 8;
+            view.layer.masksToBounds = YES;
+            view.accessibilityLabel = [_state[@"preview_file_name"] length] ? _state[@"preview_file_name"] : @"Image preview";
+            [_body addSubview:view];
+            _y += h + 10;
+            OTInspectorButton *copyButton = [self button:@"Copy image" event:@""];
+            copyButton.target = self;
+            copyButton.action = @selector(performLocalImageAction:);
+            copyButton.tag = 0;
+            OTInspectorButton *saveButton = [self button:@"Save as…" event:@""];
+            saveButton.target = self;
+            saveButton.action = @selector(performLocalImageAction:);
+            saveButton.tag = 1;
+            [self buttons:@[copyButton, saveButton]];
+        } else {
+            [self detail:mime];
+            [self detail:[bytes stringByAppendingString:@" · Signature verified"]];
+        }
     } else {
+        [self detail:mime];
         [self detail:@"Preview supports text and image files."];
     }
 }
@@ -869,6 +972,28 @@ static const CGFloat OTInset = 16;
     if (!channel) {
         [self actionRow:[self button:@"Chat tabs" event:@"ToggleTabsPanel"] symbol:@"rectangle.split.3x1"];
         [self actionRow:[self button:@"Scheduled" event:@"ToggleSchedulePanel"] symbol:@"clock"];
+    }
+    NSArray *members = _state[@"room_members"];
+    if (members.count) {
+        [self separator];
+        [self title:[NSString stringWithFormat:@"Members (%lu)", (unsigned long)members.count]];
+        NSUInteger shown = MIN(members.count, 20u);
+        for (NSUInteger i = 0; i < shown; i++) {
+            NSString *member = members[i];
+            if (![member isKindOfClass:NSString.class] || !member.length) continue;
+            OTAvatar *face = [[OTAvatar alloc] initWithFrame:NSMakeRect(self.bodyInset, _y + 2, 24, 24)];
+            [face configure:member initials:nil channel:NO];
+            [_body addSubview:face];
+            NSTextField *name = [NSTextField labelWithString:member];
+            name.font = [NSFont systemFontOfSize:13];
+            name.textColor = NSColor.labelColor;
+            name.lineBreakMode = NSLineBreakByTruncatingTail;
+            name.frame = NSMakeRect(self.bodyInset + 32, _y + 5, MAX(1, _bodyWidth - 32), 18);
+            [_body addSubview:name];
+            _y += 28;
+        }
+        if (members.count > shown)
+            [self detail:[NSString stringWithFormat:@"+%lu more", (unsigned long)(members.count - shown)]];
     }
     for (NSString *section in @[@"Files",@"Links"]) {
         [self separator];
@@ -939,6 +1064,8 @@ static const CGFloat OTInset = 16;
         _fieldButton = nil;
         _searchHint = nil;
         _matches = nil;
+        _previewImage = nil;
+        _previewImageData = nil;
         _field.delegate = nil;
         [_field removeFromSuperview];
         _field = nil;
@@ -952,7 +1079,7 @@ static const CGFloat OTInset = 16;
         return;
     }
     NSDictionary *keys = @{
-        @"info": @[@"messages",@"room_topic"],
+        @"info": @[@"messages",@"room_topic",@"room_members"],
         @"search": @[@"rooms", @"server_search", @"search_tab", @"search_complete", @"search_hits", @"people_hits"],
         @"status": @[@"recovering", @"reconnect", @"account_label", @"status_detail", @"signed_out", @"dark_mode", @"own_availability", @"work_location"],
         @"people": @[@"last_invitation", @"contacts_list", @"selected_profile"],
@@ -962,7 +1089,7 @@ static const CGFloat OTInset = 16;
         @"schedule": @[@"scheduled_drafts"],
         @"gif": @[@"gif_policy_label", @"gif_results"],
         @"file": @[@"preview_file_name", @"preview_file_url", @"preview_file_mime", @"preview_file_error",
-                   @"preview_file_bytes", @"preview_file_text"],
+                   @"preview_file_bytes", @"preview_file_text", @"preview_file_image_b64"],
         @"saved": @[@"saved_entries"]
     };
     NSMutableDictionary *state = [@{@"panel": panel, @"loading": model[@"loading"] ?: @NO} mutableCopy];

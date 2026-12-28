@@ -242,6 +242,15 @@ static NSString *replyCount(NSArray *replies) {
     return replies.count == 1 ? @"1 reply" : [NSString stringWithFormat:@"%lu replies", (unsigned long)replies.count];
 }
 
+static NSString *messageTime(NSDictionary *msg) {
+    NSString *existing = msg[@"time"];
+    if ([existing length]) return existing;
+    double ms = [msg[@"arrival_ms"] doubleValue];
+    if (ms <= 0) return @"";
+    NSDate *date = [NSDate dateWithTimeIntervalSince1970:ms / 1000.0];
+    return [NSDateFormatter localizedStringFromDate:date dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterShortStyle];
+}
+
 static NSString *messageExcerpt(NSDictionary *message) {
     if ([message[@"deleted"] boolValue]) return @"Message deleted";
     NSString *text = [message[@"body"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -257,11 +266,41 @@ static NSString *messageExcerpt(NSDictionary *message) {
 @property NSString *placeholder;
 @property NSString *change;
 @property NSString *submit;
+@property (copy) void (^onAttachFile)(NSString *path);
 @end
 
 @implementation OTChatInput
 - (BOOL)becomeFirstResponder { _tray.needsDisplay = YES; return [super becomeFirstResponder]; }
 - (BOOL)resignFirstResponder { _tray.needsDisplay = YES; return [super resignFirstResponder]; }
+- (void)paste:(id)sender {
+    if (_onAttachFile) {
+        NSPasteboard *pb = NSPasteboard.generalPasteboard;
+        if (![pb stringForType:NSPasteboardTypeString].length) {
+            NSArray<NSURL *> *urls = [pb readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
+            NSURL *fileURL = urls.firstObject;
+            BOOL isDir = NO;
+            if (fileURL.isFileURL && [NSFileManager.defaultManager fileExistsAtPath:fileURL.path isDirectory:&isDir] && !isDir) {
+                _onAttachFile(fileURL.path);
+                return;
+            }
+            if ([NSImage canInitWithPasteboard:pb]) {
+                NSImage *image = [[NSImage alloc] initWithPasteboard:pb];
+                NSData *tiff = image.TIFFRepresentation;
+                NSBitmapImageRep *rep = tiff ? [NSBitmapImageRep imageRepWithData:tiff] : nil;
+                NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+                if (png.length) {
+                    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                        [NSString stringWithFormat:@"openteams-blood-paste-%@.png", NSUUID.UUID.UUIDString]];
+                    if ([png writeToFile:path options:NSDataWritingAtomic error:nil]) {
+                        _onAttachFile(path);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    [super paste:sender];
+}
 - (void)drawRect:(NSRect)rect {
     [super drawRect:rect];
     if (!self.string.length) {
@@ -352,7 +391,7 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
     };
 }
 
-@interface OTConversation () <NSTextViewDelegate, NSTableViewDelegate, NSTableViewDataSource, NSMenuDelegate, NSSearchFieldDelegate>
+@interface OTConversation () <NSTextViewDelegate, NSTableViewDelegate, NSTableViewDataSource, NSMenuDelegate, NSSearchFieldDelegate, NSDraggingDestination>
 @end
 
 @implementation OTConversation {
@@ -372,6 +411,7 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
     NSNumber *_pendingJump;
     NSScrollView *_jumpScroll;
     NSInteger _match;
+    BOOL _draggingFile;
 }
 
 - (BOOL)isFlipped { return YES; }
@@ -426,12 +466,55 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
                 name:NSViewBoundsDidChangeNotification object:scroll.contentView];
         }
         _composer = [self input:@"Write a message" change:@"ComposerChange" submit:@"SendMessage"];
+        __weak OTConversation *weakSelf = self;
+        _composer.onAttachFile = ^(NSString *path) {
+            [weakSelf attachFileFromUser:path];
+        };
         _reply = [self input:@"Reply in thread" change:@"ThreadComposerChange" submit:@"SendThreadReply"];
         _edit = [self input:@"Edit message" change:@"EditFieldChange" submit:@"CommitEdit"];
+        [self registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
         [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(displayOptionsChanged:)
             name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
     }
     return self;
+}
+
+- (void)attachFileFromUser:(NSString *)path {
+    if (!path.length || !_room || [_model[@"room_channel"] boolValue] || [_model[@"recovering"] boolValue]) return;
+    _emit(@"AttachFile", 0, path, @"");
+}
+
+- (NSString *)draggedFilePath:(id<NSDraggingInfo>)sender {
+    if (!_room || [_model[@"room_channel"] boolValue] || [_model[@"recovering"] boolValue]) return nil;
+    NSArray<NSURL *> *urls = [sender.draggingPasteboard readObjectsForClasses:@[NSURL.class]
+        options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
+    NSURL *url = urls.firstObject;
+    BOOL isDir = NO;
+    if (url.isFileURL && [NSFileManager.defaultManager fileExistsAtPath:url.path isDirectory:&isDir] && !isDir)
+        return url.path;
+    return nil;
+}
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    BOOL ok = [self draggedFilePath:sender] != nil;
+    if (_draggingFile != ok) { _draggingFile = ok; self.needsDisplay = YES; }
+    return ok ? NSDragOperationCopy : NSDragOperationNone;
+}
+
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
+    return [self draggedFilePath:sender] != nil ? NSDragOperationCopy : NSDragOperationNone;
+}
+
+- (void)draggingExited:(id<NSDraggingInfo>)sender {
+    if (_draggingFile) { _draggingFile = NO; self.needsDisplay = YES; }
+}
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    NSString *path = [self draggedFilePath:sender];
+    if (_draggingFile) { _draggingFile = NO; self.needsDisplay = YES; }
+    if (!path) return NO;
+    [self attachFileFromUser:path];
+    return YES;
 }
 
 - (void)displayOptionsChanged:(NSNotification *)note {
@@ -456,6 +539,16 @@ static OTConversationFrames conversationFrames(NSRect bounds, BOOL threadOpen) {
         NSRectFillUsingOperation(thread,NSCompositingOperationSourceOver);
         [NSColor.separatorColor setFill];
         NSRectFillUsingOperation(NSMakeRect(NSMinX(thread)-1,0,1,NSHeight(thread)),NSCompositingOperationSourceOver);
+    }
+    if (_draggingFile) {
+        NSBezierPath *drop = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,6,6) xRadius:12 yRadius:12];
+        [[OTAccent() colorWithAlphaComponent:.08] setFill];
+        [drop fill];
+        CGFloat pattern[] = {6, 4};
+        [drop setLineDash:pattern count:2 phase:0];
+        drop.lineWidth = 2;
+        [[OTAccent() colorWithAlphaComponent:.7] setStroke];
+        [drop stroke];
     }
 }
 
@@ -680,12 +773,36 @@ static CGFloat fileWidth(NSString *name) {
     return textSpan(name,12,NSFontWeightMedium)+44;
 }
 
-- (CGFloat)attachments:(NSDictionary *)msg in:(OTChatSurface *)card y:(CGFloat)y width:(CGFloat)width {
+- (CGFloat)attachments:(NSDictionary *)msg in:(OTChatSurface *)card x:(CGFloat)x y:(CGFloat)y width:(CGFloat)width {
     NSDictionary *preview = msg[@"link_preview"];
     BOOL loaded = [preview[@"url"] length] > 0;
     NSString *url = loaded ? preview[@"url"] : msg[@"url"];
-    if (url.length) {
-        OTChatSurface *link = surface(card,NSMakeRect(12,y+6,width,30),[OTAccent() colorWithAlphaComponent:.07],7);
+    BOOL inlineMedia = !loaded && OTPublicMediaURL(url);
+    if (inlineMedia) {
+        CGFloat mediaW = MIN(width, 240);
+        CGFloat mediaH = 140;
+        OTChatSurface *mediaCard = surface(card, NSMakeRect(x, y + 6, mediaW, mediaH), [OTAccent() colorWithAlphaComponent:.06], 10);
+        if (mediaCard) {
+            NSImageView *img = [mediaCard reuse:NSImageView.class];
+            if (!img) {
+                img = [NSImageView new];
+                img.imageScaling = NSImageScaleProportionallyUpOrDown;
+                img.wantsLayer = YES;
+                img.layer.cornerRadius = 10;
+                img.layer.masksToBounds = YES;
+                [mediaCard addSubview:img];
+            }
+            img.frame = mediaCard.bounds;
+            img.animates = OTMotionEnabled();
+            img.accessibilityLabel = msg[@"body"] ?: @"Media";
+            OTLoadPublicImage(url, img);
+            NSButton *open = [self button:mediaCard frame:mediaCard.bounds title:@"" icon:nil event:action(@"OpenMsgUrl", nil, url)];
+            open.accessibilityLabel = @"Open media";
+            open.toolTip = url;
+        }
+        y += mediaH + 6;
+    } else if (url.length) {
+        OTChatSurface *link = surface(card,NSMakeRect(x,y+6,width,30),[OTAccent() colorWithAlphaComponent:.07],7);
         CGFloat top = 4;
         if ([preview[@"title"] length]) {
             label(link,preview[@"title"],NSMakeRect(8,top+2,width-16,17),13,NSFontWeightSemibold,NSColor.labelColor);
@@ -704,7 +821,7 @@ static CGFloat fileWidth(NSString *name) {
     for (NSDictionary *file in msg[@"file_attachments"]) {
         NSString *name = file[@"name"];
         CGFloat span = MIN(width,fileWidth(name));
-        OTChatSurface *tile = surface(card,NSMakeRect(12,y+6,span,36),[OTAccent() colorWithAlphaComponent:.09],10);
+        OTChatSurface *tile = surface(card,NSMakeRect(x,y+6,span,36),[OTAccent() colorWithAlphaComponent:.09],10);
         NSButton *button = [self button:tile frame:NSMakeRect(6,0,span-12,36) title:name
                                    icon:nil event:@[@"OpenFilePreview",@0,name,file[@"url"]]];
         NSImage *icon = [NSImage imageWithSystemSymbolName:@"doc.text.fill" accessibilityDescription:nil];
@@ -717,12 +834,13 @@ static CGFloat fileWidth(NSString *name) {
     }
     for (NSString *text in msg[@"attachments"]) {
         if ([msg[@"file_attachments"] count] && [text hasPrefix:@"File: "]) continue;
-        y = paragraph(card,text,12,y+4,width,12,NSColor.secondaryLabelColor);
+        if (inlineMedia && ([text isEqual:@"GIF"] || [text isEqual:@"Image"] || [text hasPrefix:@"GIF: "] || [text hasPrefix:@"Image: "])) continue;
+        y = paragraph(card,text,x,y+4,width,12,NSColor.secondaryLabelColor);
     }
     return y;
 }
 
-- (CGFloat)footer:(NSDictionary *)msg in:(OTChatSurface *)card y:(CGFloat)y width:(CGFloat)width {
+- (CGFloat)footer:(NSDictionary *)msg in:(OTChatSurface *)card x:(CGFloat)originX y:(CGFloat)y width:(CGFloat)width {
     NSMutableArray *reactions = [NSMutableArray arrayWithArray:msg[@"reactions"]];
     if ([msg[@"likes"] integerValue] && !findBy(reactions,@"key",@"like"))
         [reactions addObject:@{@"key":@"like",@"count":msg[@"likes"],@"by_me":msg[@"liked_by_me"] ?: @NO}];
@@ -736,7 +854,7 @@ static CGFloat fileWidth(NSString *name) {
         if (x+w > width) { x=0; y+=28; }
         BOOL mine = [entry[@"by_me"] boolValue];
         NSColor *fill = mine ? OTAccent() : [NSColor.labelColor colorWithAlphaComponent:.06];
-        OTChatSurface *chip = surface(card,NSMakeRect(12+x,y+5,w,24),fill,12);
+        OTChatSurface *chip = surface(card,NSMakeRect(originX+x,y+5,w,24),fill,12);
         NSButton *button = [self button:chip frame:chip.bounds title:text icon:nil event:action(@"React",msg[@"id"],key)];
         button.contentTintColor = mine ? OTColor(0xFFFFFF,0x232C51) : OTColor(0x48536D,0xCFD6EC);
         button.accessibilitySelected = mine;
@@ -747,7 +865,7 @@ static CGFloat fileWidth(NSString *name) {
     if ([msg[@"replies"] count]) {
         if (x+105 > width && x>0) { y+=28; x=0; }
         NSString *title = replyCount(msg[@"replies"]);
-        NSButton *button = [self button:card frame:NSMakeRect(12+x,y+5,MIN(width-x,105),24) title:title icon:nil event:action(@"OpenThread",msg[@"id"],nil)];
+        NSButton *button = [self button:card frame:NSMakeRect(originX+x,y+5,MIN(width-x,105),24) title:title icon:nil event:action(@"OpenThread",msg[@"id"],nil)];
         button.image = [NSImage imageWithSystemSymbolName:@"arrowshape.turn.up.left" accessibilityDescription:nil];
         button.imagePosition = NSImageLeading;
         button.alignment = NSTextAlignmentLeft;
@@ -784,10 +902,9 @@ static NSString *messageStatus(NSDictionary *msg) {
     if (bubble && !continued) y += 5;
     BOOL face = !thread && (!mine || channel) && roomWidth >= 400;
     CGFloat width = roomWidth-margin*2-(face?38:0);
-    NSString *stamp = msg[@"time"] ?: @"";
+    NSString *baseTime = messageTime(msg);
+    NSString *stamp = baseTime;
     BOOL sent = mine && bubble && !deleted && ![msg[@"delivery_state"] integerValue];
-    if (mine && channel && !thread && !deleted && ![msg[@"delivery_state"] integerValue])
-        stamp = [stamp stringByAppendingString:[msg[@"read"] boolValue] ? @"  Seen" : @"  Sent"];
     BOOL read = sent && [msg[@"read"] boolValue];
     if (sent) stamp = [stamp stringByAppendingString:read ? @"  ✓✓" : @"  ✓"];
     CGFloat timeWidth = MIN(112,textSpan(stamp,11,NSFontWeightRegular)+(read ? 1 : 5));
@@ -887,9 +1004,9 @@ static NSString *messageStatus(NSDictionary *msg) {
     CGFloat bodyBottom = top;
     if (!deleted && !thread && [msg[@"translated_body"] length]) {
         NSString *translation = [NSString stringWithFormat:@"Translated (%@)  %@",msg[@"translated_lang"],msg[@"translated_body"]];
-        top = paragraph(card,translation,12,top+6,inner,13,NSColor.secondaryLabelColor);
+        top = paragraph(card,translation,bodyX,top+6,inner,13,NSColor.secondaryLabelColor);
     }
-    if (!deleted) top = [self attachments:msg in:card y:top width:inner];
+    if (!deleted) top = [self attachments:msg in:card x:bodyX y:top width:inner];
     BOOL footerTime = bubble && !inlineTime && (mine || continued);
     BOOL shareLine = footerTime && hasFooter && !deleted && inner-timeWidth >= 120;
     CGFloat metaY = footerTime ? top+(shareLine ? 9 : 2) : inlineTime ? bodyBottom-15 : 9;
@@ -904,7 +1021,7 @@ static NSString *messageStatus(NSDictionary *msg) {
         [value addAttribute:NSKernAttributeName value:@(-4) range:NSMakeRange(stamp.length-2,1)];
         time.attributedStringValue = value;
     }
-    time.accessibilityLabel = sent ? [NSString stringWithFormat:@"%@, %@",msg[@"time"],[msg[@"read"] boolValue] ? @"Seen" : @"Sent"] : stamp;
+    time.accessibilityLabel = sent ? [NSString stringWithFormat:@"%@, %@",baseTime,[msg[@"read"] boolValue] ? @"Seen" : @"Sent"] : stamp;
     if (quickReply) {
         NSRect reply = NSMakeRect(width-58,NSMinY(postMenu),26,NSHeight(postMenu));
         [self button:card frame:reply title:@"Reply" icon:@"arrowshape.turn.up.left" event:action(@"OpenThread",mid,nil)];
@@ -924,8 +1041,15 @@ static NSString *messageStatus(NSDictionary *msg) {
         menu.delegate = self;
         more.menu = menu;
         card.menu = menu;
+    } else if (thread && !deleted && card) {
+        NSMenu *replyMenu = [NSMenu new];
+        if (!parent && !channel)
+            [self item:replyMenu title:@"Quote reply" icon:@"arrowshape.turn.up.left"
+                 event:action(@"SetThreadReplyTarget",target ? @0 : mid,nil)];
+        [self item:replyMenu title:@"Copy text" icon:@"doc.on.doc" event:action(@"CopyText",nil,msg[@"body"])];
+        card.menu = replyMenu;
     }
-    if (!deleted && !thread) top = [self footer:msg in:card y:top width:shareLine ? inner-timeWidth-6 : inner];
+    if (!deleted && !thread) top = [self footer:msg in:card x:bodyX y:top width:shareLine ? inner-timeWidth-6 : inner];
     if (shareLine) top = MAX(top,metaY+16);
     [card setFrameSize:NSMakeSize(width,top+8)];
     if (card && bubble) {

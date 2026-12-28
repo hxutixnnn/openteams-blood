@@ -1396,6 +1396,87 @@ int main(void) {
         checkSplitThreadHeader(app);
         checkImmediateBackTarget(app);
         checkSidebarCorners(app);
+
+        NSBitmapImageRep *tiny = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:4 pixelsHigh:4
+            bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
+            bytesPerRow:0 bitsPerPixel:0];
+        NSData *png = [tiny representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        NSMutableDictionary *fileState = sample();
+        fileState[@"panel"] = @"file";
+        fileState[@"preview_file_name"] = @"chart.png";
+        fileState[@"preview_file_url"] = @"https://example.org/chart.png";
+        fileState[@"preview_file_mime"] = @"image/png";
+        fileState[@"preview_file_bytes"] = @(png.length);
+        fileState[@"preview_file_image_b64"] = [png base64EncodedStringWithOptions:0];
+        fileState[@"preview_file_error"] = @"";
+        present(app,fileState);
+        assert(control(app.inspector,NSImageView.class,nil));
+        assert(control(app.inspector,NSButton.class,@"Copy image"));
+        assert(control(app.inspector,NSButton.class,@"Save as…"));
+        puts("PASS image file preview renders NSImageView with Copy image and Save as");
+
+        NSMutableDictionary *infoState = sample();
+        infoState[@"panel"] = @"info";
+        infoState[@"room_members"] = @[@"Avery Kim",@"Jordan Lee",@"Morgan Chen"];
+        present(app,infoState);
+        BOOL sawMembersHeader = NO, sawAvery = NO, sawMorgan = NO;
+        NSMutableArray<NSView *> *infoQueue = [NSMutableArray arrayWithObject:app.inspector];
+        while (infoQueue.count) {
+            NSView *v = infoQueue.firstObject;
+            [infoQueue removeObjectAtIndex:0];
+            if ([v isKindOfClass:NSTextField.class]) {
+                NSString *txt = ((NSTextField *)v).stringValue;
+                if ([txt isEqual:@"Members (3)"]) sawMembersHeader = YES;
+                if ([txt isEqual:@"Avery Kim"]) sawAvery = YES;
+                if ([txt isEqual:@"Morgan Chen"]) sawMorgan = YES;
+            }
+            [infoQueue addObjectsFromArray:v.subviews];
+        }
+        assert(sawMembersHeader && sawAvery && sawMorgan);
+        puts("PASS Conversation Info renders room members");
+
+        NSMutableDictionary *schedState = sample();
+        schedState[@"panel"] = @"schedule";
+        schedState[@"scheduled_drafts"] = @[
+            @{@"id":@"s1",@"chat_id":@"19:design",@"room_title":@"Design review",@"send_at_ms":@1798340400000,@"content":@"Check icons"},
+            @{@"id":@"s2",@"chat_id":@"19:fallback",@"room_title":@"",@"send_at_ms":@1798340400000,@"content":@"Fallback chat"}
+        ];
+        present(app,schedState);
+        BOOL sawTitle = NO, sawFallback = NO;
+        NSMutableArray<NSView *> *queue = [NSMutableArray arrayWithObject:app.inspector];
+        while (queue.count) {
+            NSView *v = queue.firstObject;
+            [queue removeObjectAtIndex:0];
+            if ([v isKindOfClass:NSTextField.class]) {
+                NSString *txt = ((NSTextField *)v).stringValue;
+                if ([txt containsString:@"Design review"]) sawTitle = YES;
+                if ([txt containsString:@"19:fallback"]) sawFallback = YES;
+            }
+            [queue addObjectsFromArray:v.subviews];
+        }
+        assert(sawTitle && sawFallback);
+        puts("PASS scheduled drafts display room_title with chat_id fallback");
+
+        NSMutableDictionary *meetState = sample();
+        meetState[@"panel"] = @"meetings";
+        meetState[@"calendar_events"] = @[
+            @{@"subject":@"Icon Sync",@"start":@{@"date_time":@"2026-12-28T14:30:00.0000000",@"time_zone":@"UTC"},@"join_url":@""}
+        ];
+        present(app,meetState);
+        BOOL sawRaw = NO, sawFormatted = NO;
+        queue = [NSMutableArray arrayWithObject:app.sidebar.page];
+        while (queue.count) {
+            NSView *v = queue.firstObject;
+            [queue removeObjectAtIndex:0];
+            if ([v isKindOfClass:NSTextField.class]) {
+                NSString *txt = ((NSTextField *)v).stringValue;
+                if ([txt containsString:@"2026-12-28T14:30:00"]) sawRaw = YES;
+                if ([txt containsString:@"2026"] && [txt containsString:@"Dec"] && ![txt containsString:@"T14:30"]) sawFormatted = YES;
+            }
+            [queue addObjectsFromArray:v.subviews];
+        }
+        assert(!sawRaw && sawFormatted);
+        puts("PASS meetings panel formats UTC ISO timestamps into local date and time");
         return 0;
     }
 }

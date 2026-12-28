@@ -116,6 +116,7 @@ enum Msg {
     OpenFilePreview(str, str)
     CloseFilePreview
     PickFile
+    AttachFile(str)
 }
 
 struct ReplyDraft {
@@ -260,6 +261,7 @@ struct State {
     preview_file_text: str = ""
     preview_file_bytes: u64 = 0
     preview_file_error: str = ""
+    preview_file_image_b64: str = ""
     pending_upload_room: Option<str> = .None
     pending_upload_name: str = ""
     next_id: u64 = 200
@@ -279,6 +281,13 @@ fn quote_index(replies: Vec<teams.Reply>, target: Option<u64>) -> Option<u64> {
         }
     }
     latest
+}
+
+priv fn own_initials(s: State) -> str {
+    let label = s.auth_ctrl.account_label.trim()
+    if label.is_empty() || label == "Not signed in" || label == "Sign-in window open" || label == "Restoring session" { return "ME" }
+    let init = teams.initials_for(label)
+    if init == "?" { "ME" } else { init }
 }
 
 fn empty_state() -> State {
@@ -907,6 +916,9 @@ fn merge_rooms(mut s: State, move incoming: Vec<teams.Room>) {
                 if room.peer_mri.is_empty() {
                     room.peer_mri = s.rooms[j].peer_mri.clone()
                 }
+                if room.member_names.is_empty() {
+                    room.member_names = s.rooms[j].member_names.clone()
+                }
                 room.availability = s.rooms[j].availability.clone()
                 room.status_note = s.rooms[j].status_note.clone()
                 room.typing_who = s.rooms[j].typing_who.clone()
@@ -1336,6 +1348,49 @@ fn send_custom_reaction(mut s: State, msg_id: u64, ce_idx: u64, move cmds: Timer
     move cmds
 }
 
+priv fn attach_file_path(mut s: State, path: str, move cmds: Timers) -> Timers needs { auth.MacNative, std.sys.Fs } {
+    if s.selected_room >= s.rooms.len() { return move cmds }
+    if s.auth_ctrl.tier != .Live || s.rooms[s.selected_room].remote_id.is_empty() || !s.rooms[s.selected_room].team_id.is_empty() {
+        s.status_banner = "Sign in to upload files"
+        return move cmds
+    }
+    if path.is_empty() { return move cmds }
+    let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => Vec.with_capacity<u8>(0) }
+    if path.contains("openteams-blood-paste-") && path.ends_with(".png") {
+        let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+    }
+    if bytes.is_empty() {
+        s.status_banner = "Could not read file"
+        return move cmds
+    }
+    if bytes.len() > files.MAX_CHAT_FILE_BYTES {
+        s.status_banner = "File exceeds 10 MiB limit"
+        return move cmds
+    }
+    let name = file_basename(path)
+    if s.auth_ctrl.session is .Some(sess) {
+        if files.kind_for(name) == .Image {
+            if s.media_sync.start_upload(sess, s.rooms[s.selected_room].remote_id.clone(), move bytes) {
+                s.pending_image_room = .Some(s.rooms[s.selected_room].remote_id.clone())
+                s.pending_image_name = name
+                s.status_banner = "Uploading image..."
+                return schedule_media(move cmds, 150u64)
+            }
+            s.status_banner = "Image upload busy or unavailable"
+            return move cmds
+        }
+        let members = s.rooms[s.selected_room].member_mris.clone()
+        if s.file_sync.start_chat_file(sess, members, name.clone(), move bytes) {
+            s.pending_upload_room = .Some(s.rooms[s.selected_room].remote_id.clone())
+            s.pending_upload_name = name
+            s.status_banner = "Uploading file..."
+            return schedule_files(move cmds, 150u64)
+        }
+        s.status_banner = "Cannot upload now. Check drive access and chat members, then retry."
+    }
+    move cmds
+}
+
 fn apply_preview(mut s: State, lp: preview.Preview) -> bool {
     if s.pending_preview_room.is_empty() { return false }
     if s.pending_preview_message is .Some(remote) {
@@ -1552,7 +1607,7 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                     client_message_id: cmid.clone()
                     sender: "You"
                     sender_id: own_id
-                    initials: "TN"
+                    initials: own_initials(s)
                     time: "Now"
                     arrival_ms: now_ms
                     body: body.clone()
@@ -1564,9 +1619,13 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                     liked_by_me: false
                     replies: Vec.with_capacity<teams.Reply>(0)
                 })
+                s.rooms[s.selected_room].preview = body.replace("\n", " ")
+                s.rooms[s.selected_room].last_arrival_ms = now_ms
+                s.rooms[s.selected_room].last_client_msg_id = cmid.clone()
                 s.rooms[s.selected_room].draft = ""
                 s.composer.set("")
                 s.composer_importance = 0u8
+                persist_cache(s)
                 let chat_id = s.rooms[s.selected_room].remote_id.clone()
                 let _ = s.outbox.enqueue(messaging.WriteJob {
                     job_id: 0
@@ -1650,7 +1709,7 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                                 sender_id: own_id.clone()
                                 reply_to_id: parent_remote.clone()
                                 reply_to_sender: parent_sender.clone()
-                                initials: "TN"
+                                initials: own_initials(s)
                                 time: "Now"
                                 arrival_ms: now_ms
                                 body: body.clone()
@@ -2591,7 +2650,7 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                                     client_message_id: cmid.clone()
                                     sender: "You"
                                     sender_id: own_id
-                                    initials: "TN"
+                                    initials: own_initials(s)
                                     time: "Now"
                                     arrival_ms: now_ms
                                     body: label.clone()
@@ -2602,6 +2661,9 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                                     liked_by_me: false
                                     replies: Vec.with_capacity<teams.Reply>(0)
                                 })
+                                s.rooms[rix].preview = label.clone()
+                                s.rooms[rix].last_arrival_ms = now_ms
+                                s.rooms[rix].last_client_msg_id = cmid.clone()
                                 let chat_id = s.rooms[rix].remote_id.clone()
                                 let _ = s.outbox.enqueue(messaging.WriteJob {
                                     job_id: 0
@@ -3082,7 +3144,7 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                 client_message_id: cmid.clone()
                 sender: "You"
                 sender_id: own_id
-                initials: "TN"
+                initials: own_initials(s)
                 time: "Now"
                 arrival_ms: now_ms
                 body: label.clone()
@@ -3093,6 +3155,9 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                 liked_by_me: false
                 replies: Vec.with_capacity<teams.Reply>(0)
             })
+            s.rooms[s.selected_room].preview = label.clone()
+            s.rooms[s.selected_room].last_arrival_ms = now_ms
+            s.rooms[s.selected_room].last_client_msg_id = cmid.clone()
             if is_chan {
                 if s.auth_ctrl.session is .Some(sess) {
                     let entry = channels.ChannelEntry { team_id: tid, team_name: "", id: cid, name: s.rooms[s.selected_room].title.clone() }
@@ -3186,6 +3251,7 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
             s.preview_file_text = ""
             s.preview_file_bytes = 0u64
             s.preview_file_error = ""
+            s.preview_file_image_b64 = ""
             if s.auth_ctrl.tier != .Live {
                 s.preview_file_error = "Sign in to preview files."
                 return move cmds
@@ -3203,6 +3269,7 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
         }
         .CloseFilePreview => {
             s.file_preview_panel_open = false
+            s.preview_file_image_b64 = ""
         }
         .PickFile => {
             if s.selected_room >= s.rooms.len() { return move cmds }
@@ -3214,37 +3281,10 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
             let n = auth.MacNative.pick_file(mut buf, 4096u64)
             if n <= 0 { return move cmds }
             let .Some(path) = auth.decode_buf_utf8(buf, n) else { return move cmds }
-            if path.is_empty() { return move cmds }
-            let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => Vec.with_capacity<u8>(0) }
-            if bytes.is_empty() {
-                s.status_banner = "Could not read file"
-                return move cmds
-            }
-            if bytes.len() > files.MAX_CHAT_FILE_BYTES {
-                s.status_banner = "File exceeds 10 MiB limit"
-                return move cmds
-            }
-            let name = file_basename(path)
-            if s.auth_ctrl.session is .Some(sess) {
-                if files.kind_for(name) == .Image {
-                    if s.media_sync.start_upload(sess, s.rooms[s.selected_room].remote_id.clone(), move bytes) {
-                        s.pending_image_room = .Some(s.rooms[s.selected_room].remote_id.clone())
-                        s.pending_image_name = name
-                        s.status_banner = "Uploading image..."
-                        return schedule_media(move cmds, 150u64)
-                    }
-                    s.status_banner = "Image upload busy or unavailable"
-                    return move cmds
-                }
-                let members = s.rooms[s.selected_room].member_mris.clone()
-                if s.file_sync.start_chat_file(sess, members, name.clone(), move bytes) {
-                    s.pending_upload_room = .Some(s.rooms[s.selected_room].remote_id.clone())
-                    s.pending_upload_name = name
-                    s.status_banner = "Uploading file..."
-                    return schedule_files(move cmds, 150u64)
-                }
-                s.status_banner = "Cannot upload now. Check drive access and chat members, then retry."
-            }
+            return attach_file_path(mut s, path, move cmds)
+        }
+        .AttachFile(path) => {
+            return attach_file_path(mut s, path, move cmds)
         }
         .FileTick => {
             let prev_phase = s.file_sync.phase
@@ -3264,8 +3304,14 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                         } else {
                             s.file_sync.image.len()
                         }
+                        s.preview_file_image_b64 = if s.file_sync.mime.starts_with("image/") && !s.file_sync.image.is_empty() {
+                            std.enc.base64_str(s.file_sync.image, .Standard)
+                        } else {
+                            ""
+                        }
                         s.preview_file_error = ""
                     } else {
+                        s.preview_file_image_b64 = ""
                         s.preview_file_error = "Could not load file preview (${s.file_sync.status})."
                     }
                 } else {
@@ -3294,7 +3340,7 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                                         client_message_id: cmid.clone()
                                         sender: "You"
                                         sender_id: own_id
-                                        initials: "TN"
+                                        initials: own_initials(s)
                                         time: "Now"
                                         arrival_ms: now_ms
                                         body: label.clone()
@@ -3305,6 +3351,9 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                                         liked_by_me: false
                                         replies: Vec.with_capacity<teams.Reply>(0)
                                     })
+                                    s.rooms[rix].preview = label.clone()
+                                    s.rooms[rix].last_arrival_ms = now_ms
+                                    s.rooms[rix].last_client_msg_id = cmid.clone()
                                     let _ = s.outbox.enqueue(messaging.WriteJob {
                                         job_id: 0
                                         kind: .SendRoot

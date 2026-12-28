@@ -492,6 +492,88 @@ int main(void) {
         loading[@"room_loaded"] = @NO;
         render(view,loading);
         assert(find(view,NSTextField.class,@"Loading messages…"));
+        NSMutableDictionary *localTime = [message(801,@"Local stamp") mutableCopy];
+        localTime[@"time"] = @"";
+        NSMutableDictionary *localReply = [message(802,@"Local reply") mutableCopy];
+        localReply[@"time"] = @"";
+        localTime[@"replies"] = @[localReply];
+        NSString *expectedLocal = [NSDateFormatter localizedStringFromDate:[NSDate dateWithTimeIntervalSince1970:1798340400]
+            dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterShortStyle];
+        NSMutableDictionary *localModel = [model(10,@[localTime]) mutableCopy];
+        localModel[@"open_thread_msg_id"] = @801;
+        render(view,[localModel copy]);
+        NSTableView *mainList = find(view,NSTableView.class,@"Messages") ?: find(view,NSTableView.class,nil);
+        assert(find(mainList,NSTextField.class,expectedLocal));
+        NSView *replyText = find(view,NSTextField.class,@"Local reply");
+        NSView *replyCard = replyText.superview;
+        assert(find(replyCard,NSTextField.class,expectedLocal));
+        assert(replyCard.menu && [replyCard.menu itemWithTitle:@"Copy text"] && [replyCard.menu itemWithTitle:@"Quote reply"]);
+        NSMenuItem *copyReply = [replyCard.menu itemWithTitle:@"Copy text"];
+        [NSApp sendAction:copyReply.action to:copyReply.target from:copyReply];
+        assert([action isEqual:@"CopyText"]);
+        localModel[@"room_channel"] = @YES;
+        render(view,[localModel copy]);
+        NSView *chanReplyCard = [find(view,NSTextField.class,@"Local reply") superview];
+        assert(chanReplyCard.menu && [chanReplyCard.menu itemWithTitle:@"Copy text"] && ![chanReplyCard.menu itemWithTitle:@"Quote reply"]);
+        puts("PASS local timestamps for messages and replies and thread reply context menus");
+
+        NSMutableDictionary *gifMsg = [message(810,@"Party time") mutableCopy];
+        gifMsg[@"url"] = @"https://media2.giphy.com/media/abc/giphy.gif";
+        gifMsg[@"attachments"] = @[@"GIF: Party"];
+        render(view,model(11,@[gifMsg]));
+        NSTableView *gifList = find(view,NSTableView.class,nil);
+        NSView *gifCard = [find(gifList,NSTextField.class,@"Party time") superview];
+        NSImageView *gifView = find(gifCard,NSImageView.class,nil);
+        assert(gifView && NSContainsRect(gifCard.bounds,[gifView convertRect:gifView.bounds toView:gifCard]));
+        assert(!find(gifCard,NSTextField.class,@"GIF: Party"));
+        NSButton *openMedia = find(gifCard,NSButton.class,@"");
+        assert(openMedia && [openMedia.accessibilityLabel isEqual:@"Open media"]);
+        puts("PASS public GIF renders rounded image container without redundant attachment label");
+
+        NSMutableArray<NSPasteboardItem *> *savedPB = [NSMutableArray array];
+        for (NSPasteboardItem *item in NSPasteboard.generalPasteboard.pasteboardItems) {
+            NSPasteboardItem *copy = [NSPasteboardItem new];
+            for (NSPasteboardType type in item.types) {
+                NSData *data = [item dataForType:type];
+                if (data) [copy setData:data forType:type];
+            }
+            [savedPB addObject:copy];
+        }
+        render(view,model(12,@[message(820,@"Paste room")]));
+        [view focusComposer];
+        NSTextView *pasteEditor = (NSTextView *)window.firstResponder;
+        assert([pasteEditor isKindOfClass:NSTextView.class]);
+        NSImage *sampleImg = [[NSImage alloc] initWithSize:NSMakeSize(2,2)];
+        [sampleImg lockFocus];
+        [NSColor.redColor setFill];
+        NSRectFill(NSMakeRect(0,0,2,2));
+        [sampleImg unlockFocus];
+        __block NSString *pastedPath = nil;
+        TestConversation *pasteView = [[TestConversation alloc] initWithEmit:^(NSString *name, unsigned long long mid, NSString *value, NSString *extra) {
+            action = name;
+            target = mid;
+            if ([name isEqual:@"AttachFile"]) pastedPath = value;
+        }];
+        window.contentView = pasteView;
+        render(pasteView,model(12,@[message(820,@"Paste room")]));
+        [pasteView focusComposer];
+        pasteEditor = (NSTextView *)window.firstResponder;
+        [NSPasteboard.generalPasteboard clearContents];
+        [NSPasteboard.generalPasteboard writeObjects:@[sampleImg]];
+        [pasteEditor paste:nil];
+        assert([action isEqual:@"AttachFile"] && pastedPath.length);
+        assert([NSFileManager.defaultManager fileExistsAtPath:pastedPath]);
+        [NSFileManager.defaultManager removeItemAtPath:pastedPath error:nil];
+        action = nil;
+        [NSPasteboard.generalPasteboard clearContents];
+        [NSPasteboard.generalPasteboard setString:@"Plain paste" forType:NSPasteboardTypeString];
+        [pasteEditor paste:nil];
+        assert([pasteEditor.string isEqual:@"Plain paste"]);
+        [NSPasteboard.generalPasteboard clearContents];
+        if (savedPB.count) [NSPasteboard.generalPasteboard writeObjects:savedPB];
+        window.contentView = view;
+        puts("PASS clipboard PNG paste emits AttachFile and plain text paste inserts text");
+
         render(view,@{@"rooms":@[],@"composer":@"",@"thread_composer":@"",@"edit_field":@""});
         assert(!find(view,NSTableView.class,nil));
         puts("PASS conversation scrolling, reuse, menu actions, thread, resize and empty states");

@@ -117,6 +117,7 @@ fn native_message(e: NativeEvent) -> Option<Msg> {
         "OpenFilePreview" => .Some(.OpenFilePreview(e.value.clone(), e.extra.clone()))
         "CloseFilePreview" => .Some(.CloseFilePreview)
         "PickFile" => .Some(.PickFile)
+        "AttachFile" => .Some(.AttachFile(e.value.clone()))
         _ => .None
     }
 }
