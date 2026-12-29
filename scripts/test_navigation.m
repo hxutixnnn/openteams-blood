@@ -467,7 +467,7 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
     NSArray *originalRooms = state[@"rooms"];
     NSMutableArray *roomsWithActivity = [originalRooms mutableCopy];
     for (NSArray *sample in @[@[@"Jordan Lee",@NO,@"Typing…"], @[@"Avery",@NO,@"Avery is typing…"],
-                              @[@"Avery",@YES,@"Draft"], @[@"",@NO,@"Ready"]]) {
+                              @[@"Avery",@YES,@"Draft · Ready"], @[@"",@NO,@"Ready"]]) {
         NSMutableDictionary *activity = [room(1,@"Jordan Lee",@"JL",@"Ready") mutableCopy];
         activity[@"typing_who"] = sample[0];
         activity[@"draft"] = sample[1];

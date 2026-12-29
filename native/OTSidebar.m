@@ -181,7 +181,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     _mute.contentTintColor = selected ? [NSColor.whiteColor colorWithAlphaComponent:.88] : OTSecondary();
     _time.textColor = selected ? [NSColor.whiteColor colorWithAlphaComponent:.88] : strongUnread ? OTColor(0x3647B8,0xC9D2FF) : OTSecondary();
     _detail.textColor = selected ? [NSColor.whiteColor colorWithAlphaComponent:.90]
-        : _draft ? NSColor.systemRedColor
+        : _draft ? OTColor(0xAD2446,0xFF91A6)
         : _typing ? OTAccent()
         : strongUnread ? OTColor(0x1E2536,0xE2E7F5)
         : _muted ? [OTSecondary() colorWithAlphaComponent:0.72] : OTSecondary();
@@ -225,9 +225,10 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     NSString *preview = [room[@"preview"] length] ? room[@"preview"] : room[@"topic"];
     NSString *who = room[@"typing_who"];
     _typing = !_draft && who.length > 0;
-    _detail.stringValue = _draft ? @"Draft" : _typing
+    NSString *excerpt = OTStripMarkdownSummary(preview);
+    _detail.stringValue = _draft ? (excerpt.length ? [@"Draft · " stringByAppendingString:excerpt] : @"Draft") : _typing
         ? ([who isEqualToString:title] ? @"Typing…" : [NSString stringWithFormat:@"%@ is typing…",who])
-        : OTStripMarkdownSummary(preview);
+        : excerpt;
     NSInteger count = [room[@"unread"] integerValue];
     _unread = count > 0;
     _badge.countText = count ? [room[@"unread"] stringValue] : @"";
