@@ -930,16 +930,17 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     NSInteger selected = -1;
     for (NSInteger i = 0; i < 3; i++) {
         if (![groups[i] count]) continue;
-        NSNumber *closed = model[fields[i]];
-        BOOL collapsed = closed.boolValue && !query.length;
-        NSString *title = titles[i];
-        if (collapsed) {
-            NSUInteger unread = 0;
-            for (NSDictionary *room in groups[i]) unread += [room[@"unread"] unsignedIntegerValue];
-            if (unread) title = [NSString stringWithFormat:@"%@ · %lu unread",title,(unsigned long)unread];
+        if (tab != 1) {
+            BOOL collapsed = [model[fields[i]] boolValue] && !query.length;
+            NSString *title = titles[i];
+            if (collapsed) {
+                NSUInteger unread = 0;
+                for (NSDictionary *room in groups[i]) unread += [room[@"unread"] unsignedIntegerValue];
+                if (unread) title = [NSString stringWithFormat:@"%@ · %lu unread",title,(unsigned long)unread];
+            }
+            [rows addObject:@{@"section":@(i),@"title":title,@"closed":@(collapsed)}];
+            if (collapsed) continue;
         }
-        [rows addObject:@{@"section":@(i),@"title":title,@"closed":@(collapsed)}];
-        if (collapsed) continue;
         for (NSDictionary *room in groups[i]) {
             if ([room[@"index"] isEqual:model[@"selected_room"]]) selected = rows.count;
             [rows addObject:room];
