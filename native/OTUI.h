@@ -115,7 +115,62 @@ static inline NSColor *OTChevronTint(void) {
 @interface OTAvatar : NSView
 @property BOOL selectedRing;
 - (void)configure:(NSString *)name initials:(NSString *)initials channel:(BOOL)channel;
+- (void)configure:(NSString *)name initials:(NSString *)initials channel:(BOOL)channel userID:(NSString *)userID;
 @end
+
+static inline BOOL OTIsASCIIHexChar(unichar c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+static inline BOOL OTIsUUIDAt(NSString *s, NSUInteger start) {
+    if (start + 36 > s.length) return NO;
+    if (start + 36 < s.length) {
+        unichar next = [s characterAtIndex:start + 36];
+        if ((next >= '0' && next <= '9') || (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') || next == '-') return NO;
+    }
+    for (NSUInteger i = 0; i < 36; i++) {
+        unichar c = [s characterAtIndex:start + i];
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (c != '-') return NO;
+        } else if (!OTIsASCIIHexChar(c)) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
+static inline NSString *OTNormalizedUUID(NSString *raw) {
+    if (![raw isKindOfClass:NSString.class]) return nil;
+    NSString *trimmed = [[raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
+    if (!trimmed.length) return nil;
+    NSString *marker = @"8:orgid:";
+    NSRange hit = [trimmed rangeOfString:marker];
+    while (hit.location != NSNotFound) {
+        NSUInteger start = NSMaxRange(hit);
+        if (OTIsUUIDAt(trimmed, start)) return [trimmed substringWithRange:NSMakeRange(start, 36)];
+        NSUInteger next = start;
+        if (next >= trimmed.length) break;
+        hit = [trimmed rangeOfString:marker options:0 range:NSMakeRange(next, trimmed.length - next)];
+    }
+    if (trimmed.length == 36 && OTIsUUIDAt(trimmed, 0)) return trimmed;
+    return nil;
+}
+
+static inline NSString *OTAvatarPhotoURL(NSString *userID) {
+    NSString *uuid = OTNormalizedUUID(userID);
+    if (!uuid.length) return nil;
+    return [NSString stringWithFormat:@"https://graph.microsoft.com/v1.0/users/%@/photos/96x96/$value", uuid];
+}
+
+static inline BOOL OTIsGraphAvatarURL(NSString *raw) {
+    if (![raw isKindOfClass:NSString.class]) return NO;
+    NSString *prefix = @"https://graph.microsoft.com/v1.0/users/";
+    NSString *suffix = @"/photos/96x96/$value";
+    if (![raw hasPrefix:prefix] || ![raw hasSuffix:suffix]) return NO;
+    if (raw.length != prefix.length + 36 + suffix.length) return NO;
+    NSString *mid = [raw substringWithRange:NSMakeRange(prefix.length, 36)];
+    return OTIsUUIDAt(mid, 0) && [mid isEqualToString:mid.lowercaseString];
+}
 
 @interface OTPresenceBadge : NSView
 @property(nonatomic,copy) NSString *availability;
@@ -396,6 +451,7 @@ static inline NSArray<NSString *> *OTMessageInlineImages(NSDictionary *msg) {
 - (BOOL)isLoadingURL:(NSString *)url;
 - (BOOL)didFailURL:(NSString *)url;
 - (void)loadURL:(NSString *)url graphURL:(NSString *)graphURL forceRetry:(BOOL)forceRetry;
+- (void)loadAvatarURL:(NSString *)url;
 - (void)loadPublicImage:(NSString *)raw into:(NSImageView *)target;
 - (void)seedImage:(NSImage *)image data:(NSData *)data forURL:(NSString *)url;
 - (void)setTestEndpointBase:(NSString *)base;

@@ -62,6 +62,9 @@ typedef void (^OTSkypeTokenWaiter)(NSString *token, NSUInteger generation);
     NSCache<NSString *, NSData *> *_publicDataCache;
     NSCache<NSString *, NSImage *> *_authCache;
     NSCache<NSString *, NSData *> *_authDataCache;
+    NSCache<NSString *, NSImage *> *_avatarCache;
+    NSMutableArray<NSString *> *_avatarQueue;
+    NSUInteger _avatarInFlight;
     NSMutableSet<NSString *> *_inFlight;
     NSMutableSet<NSString *> *_failedURLs;
     NSMutableSet<NSURLSessionTask *> *_activeTasks;
@@ -99,6 +102,10 @@ typedef void (^OTSkypeTokenWaiter)(NSString *token, NSUInteger generation);
         _authCache.countLimit = 48;
         _authDataCache = [NSCache new];
         _authDataCache.countLimit = 32;
+        _avatarCache = [NSCache new];
+        _avatarCache.countLimit = 256;
+        _avatarQueue = [NSMutableArray array];
+        _avatarInFlight = 0;
         _inFlight = [NSMutableSet set];
         _failedURLs = [NSMutableSet set];
         _activeTasks = [NSMutableSet set];
@@ -142,6 +149,9 @@ typedef void (^OTSkypeTokenWaiter)(NSString *token, NSUInteger generation);
             accountChanged = _accountID.length > 0 || nextAcct.length > 0 || _skypeToken.length > 0 || _directoryToken.length > 0 || _messagingToken.length > 0 || _graphToken.length > 0;
             [_authCache removeAllObjects];
             [_authDataCache removeAllObjects];
+            [_avatarCache removeAllObjects];
+            [_avatarQueue removeAllObjects];
+            _avatarInFlight = 0;
             [_failedURLs removeAllObjects];
             [_inFlight removeAllObjects];
             toCancel = _activeTasks.allObjects;
@@ -194,6 +204,9 @@ typedef void (^OTSkypeTokenWaiter)(NSString *token, NSUInteger generation);
         [_publicDataCache removeAllObjects];
         [_authCache removeAllObjects];
         [_authDataCache removeAllObjects];
+        [_avatarCache removeAllObjects];
+        [_avatarQueue removeAllObjects];
+        _avatarInFlight = 0;
         [_inFlight removeAllObjects];
         [_failedURLs removeAllObjects];
         toCancel = _activeTasks.allObjects;
@@ -226,6 +239,7 @@ typedef void (^OTSkypeTokenWaiter)(NSString *token, NSUInteger generation);
 
 - (NSImage *)cachedImageForURL:(NSString *)url {
     if (!url.length) return nil;
+    if (OTIsGraphAvatarURL(url)) return [_avatarCache objectForKey:url];
     if (OTPublicMediaURL(url)) return [_publicCache objectForKey:url];
     return [_authCache objectForKey:url];
 }
@@ -252,6 +266,15 @@ typedef void (^OTSkypeTokenWaiter)(NSString *token, NSUInteger generation);
 
 - (void)seedImage:(NSImage *)image data:(NSData *)data forURL:(NSString *)url {
     if (!url.length || !image) return;
+    if (OTIsGraphAvatarURL(url)) {
+        [_avatarCache setObject:image forKey:url];
+        @synchronized (_lock) {
+            [_failedURLs removeObject:url];
+            [_inFlight removeObject:url];
+        }
+        [self postUpdate:@{@"url": url, @"avatar": @YES}];
+        return;
+    }
     BOOL isPublic = OTPublicMediaURL(url);
     if (isPublic) {
         [_publicCache setObject:image forKey:url];
@@ -621,6 +644,74 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     [task resume];
 }
 
+- (void)drainAvatarQueueLocked {
+    while (_avatarInFlight < 6 && _avatarQueue.count > 0) {
+        NSString *next = _avatarQueue.firstObject;
+        [_avatarQueue removeObjectAtIndex:0];
+        if ([_avatarCache objectForKey:next]) {
+            [_inFlight removeObject:next];
+            continue;
+        }
+        _avatarInFlight += 1;
+        NSUInteger gen = _generation;
+        [self fetchAvatarURL:next generation:gen];
+    }
+}
+
+- (void)fetchAvatarURL:(NSString *)origURL generation:(NSUInteger)gen {
+    NSString *graphToken = _graphToken;
+    NSString *testBase = _testBase;
+    NSURL *reqURL = [self requestURLFor:origURL testBase:testBase];
+    if (!reqURL || !graphToken.length) {
+        if (_avatarInFlight > 0) _avatarInFlight -= 1;
+        [_inFlight removeObject:origURL];
+        if (testBase.length > 0) [self postUpdate:@{@"url": origURL, @"avatar": @YES}];
+        [self drainAvatarQueueLocked];
+        return;
+    }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:reqURL];
+    req.HTTPMethod = @"GET";
+    [req setValue:[@"Bearer " stringByAppendingString:graphToken] forHTTPHeaderField:@"Authorization"];
+    [req setValue:@"image/jpeg, image/png, image/webp, image/gif" forHTTPHeaderField:@"Accept"];
+    __block NSURLSessionDataTask *task = nil;
+    task = [_session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        [self untrackTask:task];
+        NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        NSImage *image = (!error && status >= 200 && status < 300) ? OTDecodeValidatedImage(data, 2 * 1024 * 1024) : nil;
+        BOOL notify = NO;
+        @synchronized (self->_lock) {
+            if (gen != self->_generation) return;
+            if (self->_avatarInFlight > 0) self->_avatarInFlight -= 1;
+            [self->_inFlight removeObject:origURL];
+            if (image) {
+                [self->_failedURLs removeObject:origURL];
+                [self->_avatarCache setObject:image forKey:origURL];
+                notify = YES;
+            } else {
+                [self->_failedURLs addObject:origURL];
+                notify = self->_testBase.length > 0;
+            }
+            [self drainAvatarQueueLocked];
+        }
+        if (notify) [self postUpdate:@{@"url": origURL, @"avatar": @YES}];
+    }];
+    [self trackTask:task kind:OTMediaTaskGraph];
+    [task resume];
+}
+
+- (void)loadAvatarURL:(NSString *)url {
+    if (!OTIsGraphAvatarURL(url)) return;
+    if ([_avatarCache objectForKey:url]) return;
+    @synchronized (_lock) {
+        BOOL offlineBlocked = NSApp.activationPolicy == NSApplicationActivationPolicyProhibited && !_testBase.length;
+        if (offlineBlocked || !_graphToken.length) return;
+        if ([_inFlight containsObject:url] || [_failedURLs containsObject:url]) return;
+        [_inFlight addObject:url];
+        [_avatarQueue addObject:url];
+        [self drainAvatarQueueLocked];
+    }
+}
+
 - (void)loadURL:(NSString *)url graphURL:(NSString *)graphURL forceRetry:(BOOL)forceRetry {
     if (!url.length) return;
     if ([self cachedImageForURL:url]) return;
@@ -738,19 +829,71 @@ static NSString *nameInitials(NSString *name) {
     NSString *_initials;
     OTIdentity _colors;
     BOOL _channel;
+    NSString *_photoURL;
+    BOOL _observing;
+}
+- (void)dealloc {
+    if (_observing) [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 - (NSView *)hitTest:(NSPoint)point { return nil; }
+- (void)avatarMediaUpdated:(NSNotification *)note {
+    if (!_photoURL.length) return;
+    if ([note.userInfo[@"authChanged"] boolValue]) {
+        [OTMediaStore.shared loadAvatarURL:_photoURL];
+        self.needsDisplay = YES;
+        return;
+    }
+    NSString *updated = note.userInfo[@"url"];
+    if ([updated isEqualToString:_photoURL]) self.needsDisplay = YES;
+}
 - (void)configure:(NSString *)name initials:(NSString *)initials channel:(BOOL)channel {
+    [self configure:name initials:initials channel:channel userID:nil];
+}
+- (void)configure:(NSString *)name initials:(NSString *)initials channel:(BOOL)channel userID:(NSString *)userID {
     _colors = identity(name);
     BOOL useInitials = initials.length && ![initials isEqual:@"?"] && [name canBeConvertedToEncoding:NSASCIIStringEncoding];
     _initials = channel ? @"#" : useInitials ? initials : nameInitials(name);
     _channel = channel;
+    NSString *nextURL = channel ? nil : OTAvatarPhotoURL(userID);
+    _photoURL = nextURL;
+    if (nextURL.length) {
+        if (!_observing) {
+            [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(avatarMediaUpdated:)
+                name:OTMediaDidUpdateNotification object:OTMediaStore.shared];
+            _observing = YES;
+        }
+        [OTMediaStore.shared loadAvatarURL:nextURL];
+    }
     self.needsDisplay = YES;
 }
 - (void)drawRect:(NSRect)dirty {
     CGFloat size = NSWidth(self.bounds);
     CGFloat radius = _channel ? size*.32 : size/2;
     NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:radius yRadius:radius];
+    NSImage *photo = (!_channel && _photoURL.length) ? [OTMediaStore.shared cachedImageForURL:_photoURL] : nil;
+    if (photo && photo.size.width > 0 && photo.size.height > 0) {
+        [NSGraphicsContext saveGraphicsState];
+        [path addClip];
+        NSGraphicsContext.currentContext.imageInterpolation = NSImageInterpolationHigh;
+        CGFloat bw = NSWidth(self.bounds), bh = NSHeight(self.bounds);
+        CGFloat scale = MAX(bw/photo.size.width, bh/photo.size.height);
+        CGFloat dw = photo.size.width*scale, dh = photo.size.height*scale;
+        NSRect dst = NSMakeRect((bw-dw)/2.0, (bh-dh)/2.0, dw, dh);
+        [photo drawInRect:dst fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:YES hints:nil];
+        [NSGraphicsContext restoreGraphicsState];
+        if (self.selectedRing) {
+            NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,0.75,0.75) xRadius:MAX(0,radius-0.75) yRadius:MAX(0,radius-0.75)];
+            ring.lineWidth = 1.25;
+            [[NSColor.whiteColor colorWithAlphaComponent:0.45] setStroke];
+            [ring stroke];
+        } else {
+            NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,0.25,0.25) xRadius:MAX(0,radius-0.25) yRadius:MAX(0,radius-0.25)];
+            ring.lineWidth = 0.5;
+            [[OTColor(0x000000,0xFFFFFF) colorWithAlphaComponent:OTIsDarkAppearance(self.effectiveAppearance) ? 0.14 : 0.08] setStroke];
+            [ring stroke];
+        }
+        return;
+    }
     NSColor *base = OTRGB(_colors.light);
     NSColor *top = OTRGB(_colors.tint);
     NSGradient *gradient = [[NSGradient alloc] initWithStartingColor:top endingColor:base];
@@ -1697,7 +1840,7 @@ static NSUInteger OTCountMessageFindOccurrences(NSDictionary *msg, NSString *que
     return total;
 }
 
-static void avatar(OTChatSurface *parent, NSString *initials, NSString *name, NSRect frame, BOOL channel) {
+static void avatar(OTChatSurface *parent, NSString *initials, NSString *name, NSRect frame, BOOL channel, NSString *userID) {
     if (!parent) return;
     OTAvatar *view = [parent reuse:OTAvatar.class];
     if (!view) {
@@ -1705,7 +1848,7 @@ static void avatar(OTChatSurface *parent, NSString *initials, NSString *name, NS
         [parent addSubview:view];
     }
     view.frame = frame;
-    [view configure:name initials:initials channel:channel];
+    [view configure:name initials:initials channel:channel userID:userID];
 }
 
 static NSScrollView *scrollView(NSView *parent, NSView *document, NSString *name) {
@@ -2623,6 +2766,7 @@ static NSString *OTMediaCaptionForMessage(NSDictionary *msg, NSString *url) {
 
 - (void)mediaUpdated:(NSNotification *)note {
     if (!self.visible || _currentIndex >= _urls.count) return;
+    if ([note.userInfo[@"avatar"] boolValue]) return;
     NSString *updated = note.userInfo[@"url"];
     if (!updated.length || [updated isEqualToString:_urls[_currentIndex]]) {
         [self refreshCurrent];
@@ -3452,6 +3596,7 @@ static NSString *OTMediaCaptionForMessage(NSDictionary *msg, NSString *url) {
 }
 
 - (void)mediaUpdated:(NSNotification *)note {
+    if ([note.userInfo[@"avatar"] boolValue]) return;
     BOOL authChanged = [note.userInfo[@"authChanged"] boolValue];
     NSString *url = note.userInfo[@"url"];
     if (!authChanged && !url.length) return;
@@ -4957,9 +5102,13 @@ static NSString *OTFormatCodeLanguage(NSString *lang) {
     }
     if (face && !continues) {
         CGFloat faceY = bubble ? y+cardH-32 : y+1;
-        avatar(doc,mine ? nil : msg[@"initials"],senderIdentity,NSMakeRect(margin,faceY,32,32),NO);
+        NSString *senderAvatarID = mine ? _model[@"own_avatar_id"] : msg[@"sender_avatar_id"];
+        if (![senderAvatarID length] && !mine && !channel && [_model[@"room_members"] count] <= 2 && [msg[@"sender"] isEqual:_room[@"title"]]) senderAvatarID = _room[@"avatar_id"];
+        avatar(doc,mine ? nil : msg[@"initials"],senderIdentity,NSMakeRect(margin,faceY,32,32),NO,senderAvatarID);
     } else if (threadFace) {
-        avatar(doc,mine ? nil : msg[@"initials"],senderIdentity,NSMakeRect(margin,y+6,24,24),NO);
+        NSString *senderAvatarID = mine ? _model[@"own_avatar_id"] : msg[@"sender_avatar_id"];
+        if (![senderAvatarID length] && !mine && !channel && [_model[@"room_members"] count] <= 2 && [msg[@"sender"] isEqual:_room[@"title"]]) senderAvatarID = _room[@"avatar_id"];
+        avatar(doc,mine ? nil : msg[@"initials"],senderIdentity,NSMakeRect(margin,y+6,24,24),NO,senderAvatarID);
     }
     return y + cardH + (bubble ? 2 : thread ? 3 : 7);
 }
@@ -5406,7 +5555,7 @@ static NSString *OTFormatCodeLanguage(NSString *lang) {
         NSRect avFrame = channel
             ? (compact ? NSMakeRect(8,9,26,26) : NSMakeRect(8,7,30,30))
             : (compact ? NSMakeRect(6,7,30,30) : NSMakeRect(5,5,34,34));
-        avatar(title,_room[@"initials"],_model[@"room_title"],avFrame,channel);
+        avatar(title,_room[@"initials"],_model[@"room_title"],avFrame,channel,isDirect ? _room[@"avatar_id"] : nil);
         if (isDirect && OTPresenceKnown(headerPresence)) {
             OTPresenceBadge *badge = title ? [title reuse:OTPresenceBadge.class] : nil;
             if (title && !badge) {

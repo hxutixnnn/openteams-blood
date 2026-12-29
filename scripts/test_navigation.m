@@ -1666,6 +1666,36 @@ int main(void) {
         assert(noteField && [noteField isKindOfClass:cleanTextCls]);
         assert(fwdSearch && [fwdSearch isKindOfClass:cleanCls]);
         puts("PASS Account, People, and Forward forms use OTCleanTextField");
+
+        NSString *pfpA = @"11111111-1111-1111-1111-111111111111";
+        NSString *pfpB = @"22222222-2222-2222-2222-222222222222";
+        NSImage *imgA = [[NSImage alloc] initWithSize:NSMakeSize(24, 24)];
+        [imgA lockFocus];
+        [NSColor.systemTealColor setFill];
+        NSRectFill(NSMakeRect(0, 0, 24, 24));
+        [imgA unlockFocus];
+        [OTMediaStore.shared resetForTesting];
+        [OTMediaStore.shared seedImage:imgA data:nil forURL:OTAvatarPhotoURL(pfpA)];
+        [OTMediaStore.shared seedImage:imgA data:nil forURL:OTAvatarPhotoURL(pfpB)];
+        NSMutableDictionary *pfpState = sample();
+        pfpState[@"own_avatar_id"] = pfpA;
+        pfpState[@"room_avatar_id"] = pfpB;
+        pfpState[@"room_members"] = @[@"Ada", @"Ben"];
+        pfpState[@"room_member_avatars"] = @[pfpA, pfpB];
+        NSMutableArray *pfpRooms = [pfpState[@"rooms"] mutableCopy];
+        NSMutableDictionary *pfpRoom0 = [pfpRooms[0] mutableCopy];
+        pfpRoom0[@"avatar_id"] = pfpB;
+        pfpRooms[0] = pfpRoom0;
+        pfpState[@"rooms"] = pfpRooms;
+        pfpState[@"panel"] = @"info";
+        present(app, pfpState);
+        assert([OTMediaStore.shared cachedImageForURL:OTAvatarPhotoURL(pfpA)] != nil);
+        pfpState[@"panel"] = @"status";
+        present(app, pfpState);
+        pfpState[@"panel"] = @"people";
+        present(app, pfpState);
+        [OTMediaStore.shared resetForTesting];
+        puts("PASS sidebar, Info, Account, and People accept profile photo IDs cleanly");
         return 0;
     }
 }

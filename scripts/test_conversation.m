@@ -244,6 +244,8 @@ typedef struct {
     int objfb_orig_calls;
     int objbad_calls;
     int objredir_calls;
+    int avatar_ok_calls;
+    int avatar_404_calls;
     const void *png_bytes;
     size_t png_len;
 } OTMediaMockServer;
@@ -302,6 +304,13 @@ static void *mediaMockLoop(void *arg) {
         } else if (strstr(buf, "GET /v1/objects/objredir/views/imgpsh_fullsize ")) {
             srv->objredir_calls += 1;
             sendHTTP(conn, 302, "text/plain", "Location: https://evil.example/a.png\r\n", "", 0);
+        } else if (strstr(buf, "GET /v1.0/users/11111111-2222-3333-4444-555555555555/photos/96x96/$value ")) {
+            srv->avatar_ok_calls += 1;
+            assert(strstr(buf, "Bearer graph-tok-1") != NULL || strstr(buf, "bearer graph-tok-1") != NULL);
+            sendHTTP(conn, 200, "image/png", NULL, srv->png_bytes, srv->png_len);
+        } else if (strstr(buf, "GET /v1.0/users/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/photos/96x96/$value ")) {
+            srv->avatar_404_calls += 1;
+            sendHTTP(conn, 404, "text/plain", NULL, "", 0);
         } else {
             sendHTTP(conn, 404, "text/plain", NULL, "", 0);
         }
@@ -396,11 +405,45 @@ static void checkMediaURLHelpersAndStore(void) {
     ot_app_set_media_auth("", "", "", "");
     assert(![OTMediaStore.shared cachedImageForURL:u1]);
 
+    NSString *okUUID = @"11111111-2222-3333-4444-555555555555";
+    NSString *missUUID = @"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    NSString *okURL = OTAvatarPhotoURL([@"https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/contacts/8:orgid:" stringByAppendingString:okUUID.uppercaseString]);
+    assert([okURL isEqual:@"https://graph.microsoft.com/v1.0/users/11111111-2222-3333-4444-555555555555/photos/96x96/$value"]);
+    assert([OTAvatarPhotoURL([@"8:orgid:" stringByAppendingString:missUUID]) isEqual:@"https://graph.microsoft.com/v1.0/users/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/photos/96x96/$value"]);
+    assert(!OTAvatarPhotoURL(@"transport-only"));
+    assert(!OTAvatarPhotoURL(@"8:orgid:11111111-2222-3333-4444-555555555555-extra"));
+    assert(!OTIsGraphAvatarURL(@"https://graph.microsoft.com/v1.0/users/bad/photos/96x96/$value"));
+
+    ot_app_set_media_auth("acct-pfp", "dir-tok-1", "", "graph-tok-1");
+    OTAvatar *av = [[OTAvatar alloc] initWithFrame:NSMakeRect(0, 0, 40, 40)];
+    [av configure:@"Jordan Lee" initials:@"JL" channel:NO userID:nil];
+    NSData *monoPixels = pixels(av);
+    __block BOOL sawAvatarFlag = NO;
+    id obs = [NSNotificationCenter.defaultCenter addObserverForName:OTMediaDidUpdateNotification
+        object:OTMediaStore.shared queue:nil usingBlock:^(NSNotification *note) {
+            if ([note.userInfo[@"avatar"] boolValue] && [note.userInfo[@"url"] isEqual:okURL]) sawAvatarFlag = YES;
+        }];
+    [av configure:@"Jordan Lee" initials:@"JL" channel:NO userID:okUUID];
+    assert(waitForMediaCondition(^BOOL { return [OTMediaStore.shared cachedImageForURL:okURL] != nil && sawAvatarFlag; }));
+    [NSNotificationCenter.defaultCenter removeObserver:obs];
+    NSData *photoPixels = pixels(av);
+    assert(![monoPixels isEqual:photoPixels]);
+    assert(srv.avatar_ok_calls == 1);
+
+    NSString *missURL = OTAvatarPhotoURL(missUUID);
+    [OTMediaStore.shared loadAvatarURL:missURL];
+    assert(waitForMediaCondition(^BOOL { return [OTMediaStore.shared didFailURL:missURL]; }));
+    assert(![OTMediaStore.shared cachedImageForURL:missURL] && srv.avatar_404_calls == 1);
+
+    ot_app_set_media_auth("acct-other", "", "", "");
+    assert(![OTMediaStore.shared cachedImageForURL:okURL]);
+    assert([pixels(av) isEqual:monoPixels]);
+
     [OTMediaStore.shared resetForTesting];
     srv.stop = 1;
     pthread_join(tid, NULL);
     close(srv.listen_fd);
-    puts("PASS media URL validators, authz/refresh/fallback/bad/redirect loopback, and account isolation");
+    puts("PASS media URL validators, authz/refresh/fallback/bad/redirect loopback, Graph avatar loading, and account isolation");
 }
 
 static NSUInteger countImageViews(NSView *root) {

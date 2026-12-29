@@ -200,7 +200,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 }
 - (void)configure:(NSDictionary *)room {
     NSString *title = room[@"title"];
-    [_avatar configure:title initials:room[@"initials"] channel:[room[@"channel"] boolValue]];
+    [_avatar configure:title initials:room[@"initials"] channel:[room[@"channel"] boolValue] userID:room[@"avatar_id"]];
     NSString *status = room[@"availability"];
     BOOL knownStatus = OTPresenceKnown(status);
     NSString *displayStatus = OTPresenceDisplayName(status);

@@ -551,6 +551,7 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
 }
 
 - (void)mediaUpdated:(NSNotification *)note {
+    if ([note.userInfo[@"avatar"] boolValue]) return;
     NSString *panel = _state[@"panel"];
     BOOL authChanged = [note.userInfo[@"authChanged"] boolValue];
     NSString *url = note.userInfo[@"url"];
@@ -799,18 +800,53 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
     return map;
 }
 
+- (NSDictionary<NSString *, NSString *> *)avatarByName {
+    NSMutableDictionary<NSString *, NSString *> *map = [NSMutableDictionary dictionary];
+    for (NSDictionary *room in _state[@"rooms"]) {
+        if (![room isKindOfClass:NSDictionary.class] || [room[@"channel"] boolValue]) continue;
+        NSString *title = room[@"title"];
+        NSString *aid = room[@"avatar_id"];
+        if ([title isKindOfClass:NSString.class] && title.length && [aid isKindOfClass:NSString.class] && aid.length)
+            map[title] = aid;
+    }
+    NSArray *members = _state[@"room_members"];
+    NSArray *memberAvatars = _state[@"room_member_avatars"];
+    for (NSUInteger i = 0; i < members.count && i < memberAvatars.count; i++) {
+        NSString *member = members[i];
+        NSString *aid = memberAvatars[i];
+        if ([member isKindOfClass:NSString.class] && member.length && [aid isKindOfClass:NSString.class] && aid.length)
+            map[member] = aid;
+    }
+    for (NSDictionary *c in _state[@"contacts_list"]) {
+        if (![c isKindOfClass:NSDictionary.class]) continue;
+        NSString *name = c[@"display_name"];
+        NSString *aid = c[@"id"];
+        if ([name isKindOfClass:NSString.class] && name.length && [aid isKindOfClass:NSString.class] && aid.length)
+            map[name] = aid;
+    }
+    NSString *ownName = _state[@"account_label"];
+    NSString *ownID = _state[@"own_avatar_id"];
+    if ([ownName isKindOfClass:NSString.class] && ownName.length && [ownID isKindOfClass:NSString.class] && ownID.length)
+        map[ownName] = ownID;
+    return map;
+}
+
 - (void)identity:(NSString *)name details:(NSArray<NSString *> *)details channel:(BOOL)channel actions:(NSArray<OTInspectorButton *> *)actions {
-    [self identity:name details:details channel:channel actions:actions presence:nil];
+    [self identity:name details:details channel:channel actions:actions presence:nil userID:nil];
 }
 
 - (void)identity:(NSString *)name details:(NSArray<NSString *> *)details channel:(BOOL)channel actions:(NSArray<OTInspectorButton *> *)actions presence:(NSString *)presence {
+    [self identity:name details:details channel:channel actions:actions presence:presence userID:nil];
+}
+
+- (void)identity:(NSString *)name details:(NSArray<NSString *> *)details channel:(BOOL)channel actions:(NSArray<OTInspectorButton *> *)actions presence:(NSString *)presence userID:(NSString *)userID {
     details = OTNonempty(details);
     CGFloat size = actions.count ? 38 : 46;
     CGFloat x = self.bodyInset+size+8;
     CGFloat w = MAX(1,_bodyWidth-size-10-actions.count*32);
     CGFloat start = _y;
     OTAvatar *avatar = [[OTAvatar alloc] initWithFrame:NSMakeRect(self.bodyInset,start,size,size)];
-    [avatar configure:name initials:nil channel:channel];
+    [avatar configure:name initials:nil channel:channel userID:userID];
     [_body addSubview:avatar];
     if (!channel && OTPresenceKnown(presence)) {
         CGFloat bs = size >= 44 ? 15 : 13;
@@ -993,6 +1029,7 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
 - (void)messages:(NSArray *)items saved:(BOOL)saved {
     if (saved && !items.count && ![_state[@"loading"] boolValue]) [self detail:@"No saved messages yet."];
     NSString *query = saved ? @"" : [_state[@"server_search"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSDictionary<NSString *, NSString *> *avatarMap = [self avatarByName];
     OTMessageResult *previous = nil;
     for (NSDictionary *item in items) {
         NSString *roomName = item[@"title"] ?: @"";
@@ -1006,7 +1043,8 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
         jump.textInset = offset;
         if (offset) {
             OTAvatar *avatar = [[OTAvatar alloc] initWithFrame:NSMakeRect(0,14,36,36)];
-            [avatar configure:senderName.length ? senderName : roomName initials:nil channel:NO];
+            NSString *uid = avatarMap[senderName] ?: avatarMap[roomName];
+            [avatar configure:senderName.length ? senderName : roomName initials:nil channel:NO userID:uid];
             [jump addSubview:avatar];
         }
         jump.previousResult = previous ?: (saved ? nil : _field);
@@ -1146,7 +1184,7 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
         OTInspectorButton *start = [self button:@"Start chat" event:@"StartChatWith" value:p[@"id"]];
         start.extra = p[@"name"] ?: @"";
         start.image = [NSImage imageWithSystemSymbolName:@"bubble.left" accessibilityDescription:nil];
-        [self identity:p[@"name"] details:@[p[@"email"] ?: @""] channel:NO actions:@[start]];
+        [self identity:p[@"name"] details:@[p[@"email"] ?: @""] channel:NO actions:@[start] presence:nil userID:p[@"id"]];
     }
 }
 
@@ -1264,7 +1302,7 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
 }
 
 - (void)status {
-    [self identity:_state[@"account_label"] details:@[_state[@"status_detail"] ?: @""] channel:NO actions:nil presence:_state[@"own_availability"]];
+    [self identity:_state[@"account_label"] details:@[_state[@"status_detail"] ?: @""] channel:NO actions:nil presence:_state[@"own_availability"] userID:_state[@"own_avatar_id"]];
     [self statusPill:_state[@"own_status_note"]];
     OTInspectorButton *sync = [self button:[_state[@"reconnect"] boolValue] ? @"Reconnect" : @"Sync" event:@"RefreshSession"];
     sync.enabled = ![_state[@"recovering"] boolValue] || [_state[@"reconnect"] boolValue];
@@ -1311,10 +1349,12 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
         [self links:invite[@"redeem_url"] title:@"Open invitation"];
     }
     NSDictionary<NSString *, NSString *> *presenceMap = [self presenceByName];
+    NSDictionary<NSString *, NSString *> *avatarMap = [self avatarByName];
     NSDictionary *profile = _state[@"selected_profile"];
     if ([profile[@"display_name"] length] || [profile[@"email"] length]) {
         [self separator];
-        [self identity:profile[@"display_name"] details:@[profile[@"email"] ?: @""] channel:NO actions:nil presence:presenceMap[profile[@"display_name"]]];
+        NSString *profileID = [profile[@"id"] length] ? profile[@"id"] : avatarMap[profile[@"display_name"]];
+        [self identity:profile[@"display_name"] details:@[profile[@"email"] ?: @""] channel:NO actions:nil presence:presenceMap[profile[@"display_name"]] userID:profileID];
         [self detail:OTJoined(@[profile[@"job_title"] ?: @"", profile[@"department"] ?: @"",
                                 profile[@"company"] ?: @"", profile[@"office"] ?: @""])];
         for (NSString *phone in profile[@"phones"]) [self detail:phone];
@@ -1328,8 +1368,9 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
         info.image = [NSImage imageWithSystemSymbolName:@"info.circle" accessibilityDescription:nil];
         OTInspectorButton *chat = [self button:@"Message" event:@"LookupPerson" value:[c[@"email"] length] ? c[@"email"] : c[@"display_name"]];
         chat.image = [NSImage imageWithSystemSymbolName:@"bubble.left" accessibilityDescription:nil];
+        NSString *contactID = [c[@"id"] length] ? c[@"id"] : avatarMap[c[@"display_name"]];
         [self identity:c[@"display_name"] details:@[c[@"email"] ?: @"", c[@"job_title"] ?: @""]
-               channel:NO actions:@[info,chat] presence:presenceMap[c[@"display_name"]]];
+               channel:NO actions:@[info,chat] presence:presenceMap[c[@"display_name"]] userID:contactID];
     }
 }
 
@@ -1733,7 +1774,8 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
     NSMutableArray<NSString *> *details = [NSMutableArray array];
     if (parts.count) [details addObject:[parts componentsJoinedByString:@"  ·  "]];
     [self identity:_state[@"room_title"] details:details channel:channel actions:nil
-          presence:isDirect ? _state[@"room_presence"] : nil];
+          presence:isDirect ? _state[@"room_presence"] : nil
+          userID:isDirect ? _state[@"room_avatar_id"] : nil];
     NSString *note = _state[@"room_status_note"];
     if (isDirect && [note isKindOfClass:NSString.class] && note.length) [self statusPill:note];
     [self actionRow:[self button:@"Find in chat" event:@"Find"] symbol:@"magnifyingglass"];
@@ -1745,6 +1787,8 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
     }
     if (members.count) {
         NSDictionary<NSString *, NSString *> *presenceMap = [self presenceByName];
+        NSDictionary<NSString *, NSString *> *avatarMap = [self avatarByName];
+        NSArray *memberAvatars = _state[@"room_member_avatars"];
         [self separator];
         [self title:[NSString stringWithFormat:@"Members (%lu)", (unsigned long)members.count]];
         NSUInteger shown = MIN(members.count, 20u);
@@ -1752,7 +1796,9 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
             NSString *member = members[i];
             if (![member isKindOfClass:NSString.class] || !member.length) continue;
             OTAvatar *face = [[OTAvatar alloc] initWithFrame:NSMakeRect(self.bodyInset, _y + 2, 24, 24)];
-            [face configure:member initials:nil channel:NO];
+            NSString *uid = (i < memberAvatars.count && [memberAvatars[i] isKindOfClass:NSString.class] && [memberAvatars[i] length])
+                ? memberAvatars[i] : avatarMap[member];
+            [face configure:member initials:nil channel:NO userID:uid];
             [_body addSubview:face];
             NSString *avail = presenceMap[member];
             if (OTPresenceKnown(avail)) {
@@ -1916,10 +1962,10 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
         return;
     }
     NSDictionary *keys = @{
-        @"info": @[@"messages",@"room_topic",@"room_members",@"room_pinned",@"room_muted",@"room_presence",@"room_status_note",@"rooms",@"account_label",@"own_availability"],
-        @"search": @[@"rooms", @"server_search", @"search_tab", @"search_complete", @"search_hits", @"people_hits"],
-        @"status": @[@"recovering", @"reconnect", @"account_label", @"status_detail", @"signed_out", @"dark_mode", @"own_availability", @"own_status_note", @"work_location"],
-        @"people": @[@"last_invitation", @"contacts_list", @"selected_profile", @"rooms"],
+        @"info": @[@"messages",@"room_topic",@"room_members",@"room_member_avatars",@"room_avatar_id",@"room_pinned",@"room_muted",@"room_presence",@"room_status_note",@"rooms",@"account_label",@"own_availability",@"own_avatar_id"],
+        @"search": @[@"rooms", @"server_search", @"search_tab", @"search_complete", @"search_hits", @"people_hits", @"contacts_list", @"room_members", @"room_member_avatars", @"own_avatar_id", @"account_label"],
+        @"status": @[@"recovering", @"reconnect", @"account_label", @"status_detail", @"signed_out", @"dark_mode", @"own_availability", @"own_status_note", @"work_location", @"own_avatar_id"],
+        @"people": @[@"last_invitation", @"contacts_list", @"selected_profile", @"rooms", @"own_avatar_id", @"account_label"],
         @"meetings": @[@"last_meeting", @"calendar_events"],
         @"tabs": @[@"chat_tabs"],
         @"forward": @[@"rooms", @"selected_room", @"forward_msg_sender", @"forward_msg_subject", @"forward_msg_excerpt", @"forward_msg_image_url", @"forward_msg_image_count"],
@@ -1927,7 +1973,7 @@ static NSImage *OTAvailabilityMenuImage(NSString *availability) {
         @"gif": @[@"gif_policy_label", @"gif_results"],
         @"file": @[@"preview_file_name", @"preview_file_url", @"preview_file_mime", @"preview_file_error",
                    @"preview_file_bytes", @"preview_file_text", @"preview_file_image_b64"],
-        @"saved": @[@"saved_entries"]
+        @"saved": @[@"saved_entries", @"rooms", @"contacts_list", @"room_members", @"room_member_avatars", @"own_avatar_id", @"account_label"]
     };
     NSMutableDictionary *state = [@{@"panel": panel, @"loading": model[@"loading"] ?: @NO} mutableCopy];
     for (NSString *key in keys[panel]) state[key] = model[key];

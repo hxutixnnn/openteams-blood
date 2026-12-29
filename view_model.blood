@@ -15,12 +15,14 @@ struct RoomRow {
     channel: bool
     availability: str
     draft: bool
+    avatar_id: str = ""
 }
 
 @derive(std.Json)
 struct ReplyRow {
     id: u64
     sender: str
+    sender_avatar_id: str = ""
     initials: str
     time: str
     arrival_ms: i64 = 0
@@ -49,6 +51,7 @@ struct MessageRow {
     continues_sender: bool = false
     id: u64
     sender: str
+    sender_avatar_id: str = ""
     initials: str
     time: str
     arrival_ms: i64
@@ -121,11 +124,16 @@ priv fn continues_sender(previous: teams.Message, current: teams.Message) -> boo
 }
 
 priv fn message_row(m: teams.Message, read_through: i64) -> MessageRow {
+    message_row_with_own(m, read_through, "")
+}
+
+priv fn message_row_with_own(m: teams.Message, read_through: i64, own_avatar_id: str) -> MessageRow {
     let replies = Vec.with_capacity<ReplyRow>(m.replies.len())
     for r in m.replies {
         replies.push(ReplyRow {
             id: r.id
             sender: r.sender.clone()
+            sender_avatar_id: if r.from_me { own_avatar_id.clone() } else { teams.avatar_oid(r.sender_id) }
             initials: r.initials.clone()
             time: if r.arrival_ms > 0 { "" } else { r.time.clone() }
             arrival_ms: r.arrival_ms
@@ -152,6 +160,7 @@ priv fn message_row(m: teams.Message, read_through: i64) -> MessageRow {
     MessageRow {
         id: m.id
         sender: m.sender.clone()
+        sender_avatar_id: if m.from_me { own_avatar_id.clone() } else { teams.avatar_oid(m.sender_id) }
         initials: m.initials.clone()
         time: if m.arrival_ms > 0 { "" } else { m.time.clone() }
         arrival_ms: m.arrival_ms
@@ -248,12 +257,14 @@ struct DesktopView {
     signed_out: bool
     live: bool
     own_availability: str
+    own_avatar_id: str = ""
     rt_connected: bool
     own_status_note: str
     work_location: str
     room_title: str = ""
     room_topic: str = ""
     room_id: u64 = 0
+    room_avatar_id: str = ""
     room_pinned: bool = false
     room_muted: bool = false
     room_channel: bool = false
@@ -264,6 +275,7 @@ struct DesktopView {
     room_unread_divider: u64 = 0
     room_unread_count: u64 = 0
     room_members: Vec<str> = Vec.new<str>()
+    room_member_avatars: Vec<str> = Vec.new<str>()
     show_undo: bool = false
     rooms: Vec<RoomRow>
     messages: Vec<MessageRow> = Vec.new<MessageRow>()
@@ -344,6 +356,7 @@ priv fn populate_rooms(mut model: DesktopView, s: State) {
             channel: r.kind == .Channel
             availability: r.availability.clone()
             draft: if i == s.selected_room { !s.composer.value.is_empty() } else { !r.draft.is_empty() }
+            avatar_id: if r.kind == .Channel { "" } else { teams.avatar_oid(r.peer_mri) }
         })
         if r.kind == .Direct { model.mention_names.push(r.title.clone()) }
     }
@@ -352,6 +365,7 @@ priv fn populate_rooms(mut model: DesktopView, s: State) {
     model.room_title = room.title.clone()
     model.room_topic = room.topic.clone()
     model.room_id = room.id
+    model.room_avatar_id = if room.kind == .Channel { "" } else { teams.avatar_oid(room.peer_mri) }
     model.room_pinned = room.pinned
     model.room_muted = room.muted
     model.room_channel = room.kind == .Channel
@@ -360,6 +374,7 @@ priv fn populate_rooms(mut model: DesktopView, s: State) {
     model.room_status_note = if room.kind == .Channel { "" } else { room.status_note.clone() }
     model.room_loaded = room.messages_loaded
     model.room_members = room.member_names.clone()
+    model.room_member_avatars = room.member_avatar_oids.clone()
     if room.unread_divider_count > 0 && !room.messages.is_empty() {
         let matched: u64 = 0
         let first_id: u64 = 0
@@ -384,7 +399,7 @@ priv fn populate_rooms(mut model: DesktopView, s: State) {
                 model.quoted_reply_id = message.replies[k].id
             }
         }
-        let row = message_row(message, room.read_by_peer_ms)
+        let row = message_row_with_own(message, room.read_by_peer_ms, model.own_avatar_id)
         row.continues_sender = !model.room_channel && i > 0 && continues_sender(room.messages[i - 1], message)
         model.messages.push(move row)
     }
@@ -463,6 +478,10 @@ fn view_json(s: State) -> str {
         signed_out: s.auth_ctrl.tier == .SignedOut && s.rooms.is_empty()
         live: s.auth_ctrl.tier == .Live
         own_availability: s.own_availability.clone()
+        own_avatar_id: match s.auth_ctrl.session {
+            .Some(sess) => teams.avatar_oid(sess.account_id)
+            .None => ""
+        }
         rt_connected: s.rt_connected
         own_status_note: s.own_status_note.clone()
         work_location: location_label(s)

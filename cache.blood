@@ -23,6 +23,7 @@ pub struct CachedRoom {
     pub unread: u64 = 0
     pub muted: bool = false
     pub pinned: bool = false
+    pub peer_mri: str = ""
 }
 
 @derive(std.Json)

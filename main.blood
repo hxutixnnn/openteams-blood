@@ -198,6 +198,7 @@ struct State {
     manage_panel_open: bool = false
     rename_field: TextInput = TextInput {}
     cache_hydrated: bool = false
+    room_picked_by_user: bool = false
     pending_delete_room: Option<str> = .None
     media_sync: media.MediaSync = media.MediaSync {}
     extras_sync: extras.ExtrasSync = extras.ExtrasSync {}
@@ -737,6 +738,7 @@ fn hydrate_cache(mut s: State, sess: auth.TeamsSession) needs { auth.MacNative, 
                 draft: cr.draft.clone()
                 muted: cr.muted
                 pinned: cr.pinned
+                peer_mri: cr.peer_mri.clone()
                 team_id: if graph { parts[1].clone() } else { "" }
                 channel_id: if graph { parts[2].clone() } else { "" }
                 kind: if graph { .Channel } else { .Direct }
@@ -752,7 +754,7 @@ fn hydrate_cache(mut s: State, sess: auth.TeamsSession) needs { auth.MacNative, 
             s.next_room_id += 1
         }
         s.rooms = move hydrated
-        restore_room(mut s, 0)
+        restore_room(mut s, default_room_index(s.rooms))
         sync_dock_badge(s)
     }
     if !snap.drafts.is_empty() {
@@ -774,6 +776,7 @@ fn persist_cache(s: State) needs { auth.MacNative, std.sys.Env, std.sys.Fs } {
             unread: s.rooms[i].unread
             muted: s.rooms[i].muted
             pinned: s.rooms[i].pinned
+            peer_mri: s.rooms[i].peer_mri.clone()
         })
     }
     let _ = rc.save(cache.Snapshot {
@@ -882,13 +885,39 @@ fn restore_room(mut s: State, index: u64) {
     s.thread_reply_target_id = .None
 }
 
+fn default_room_index(rooms: Vec<teams.Room>) -> u64 {
+    for i in 0..rooms.len() {
+        if rooms[i].kind == .Direct && rooms[i].pinned { return i }
+    }
+    for i in 0..rooms.len() {
+        if rooms[i].kind == .Direct { return i }
+    }
+    for i in 0..rooms.len() {
+        if rooms[i].pinned { return i }
+    }
+    0u64
+}
+
 fn install_rooms(mut s: State, move combined: Vec<teams.Room>, selected_remote: str) {
     let next = for i in 0..combined.len() {
         if !selected_remote.is_empty() && combined[i].remote_id == selected_remote { break Option.Some(i) }
     } else { .None }
     if next.is_none() { switch_thread(mut s, .None) }
     s.rooms = move combined
-    if next is .Some(ix) { s.selected_room = ix } else { restore_room(mut s, 0) }
+    if next is .Some(ix) {
+        if !s.room_picked_by_user && s.rooms[ix].kind == .Channel {
+            let def = default_room_index(s.rooms)
+            if def < s.rooms.len() && s.rooms[def].kind == .Direct {
+                restore_room(mut s, def)
+            } else {
+                s.selected_room = ix
+            }
+        } else {
+            s.selected_room = ix
+        }
+    } else {
+        restore_room(mut s, default_room_index(s.rooms))
+    }
 }
 
 fn merge_rooms(mut s: State, move incoming: Vec<teams.Room>) {
@@ -918,6 +947,9 @@ fn merge_rooms(mut s: State, move incoming: Vec<teams.Room>) {
                 }
                 if room.member_names.is_empty() {
                     room.member_names = s.rooms[j].member_names.clone()
+                    room.member_avatar_oids = s.rooms[j].member_avatar_oids.clone()
+                } else if room.member_avatar_oids.is_empty() && room.member_names.len() == s.rooms[j].member_avatar_oids.len() {
+                    room.member_avatar_oids = s.rooms[j].member_avatar_oids.clone()
                 }
                 room.availability = s.rooms[j].availability.clone()
                 room.status_note = s.rooms[j].status_note.clone()
@@ -1133,6 +1165,7 @@ fn set_msg_delivery(mut s: State, remote_chat: str, local_id: u64, is_reply: boo
 fn select_room(mut s: State, ix: u64, move cmds: Timers) -> Timers needs { auth.MacNative, std.sys.Env, std.sys.Fs } {
     close_all_panels(mut s)
     if ix < s.rooms.len() {
+        s.room_picked_by_user = true
         if s.selected_room < s.rooms.len() {
             s.rooms[s.selected_room].draft = s.composer.value.clone()
             if s.selected_room != ix {
