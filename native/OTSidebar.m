@@ -864,6 +864,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
         button.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightSemibold];
         button.contentTintColor = OTSecondary();
         button.tag = [item[@"section"] integerValue];
+        button.accessibilityLabel = [button.title stringByAppendingString:[item[@"closed"] boolValue] ? @", collapsed" : @", expanded"];
         NSImage *chevron = [NSImage imageWithSystemSymbolName:[item[@"closed"] boolValue] ? @"chevron.right" : @"chevron.down" accessibilityDescription:nil];
         button.image = [chevron imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:9.5 weight:NSFontWeightSemibold]];
         button.imagePosition = NSImageLeft;
@@ -930,8 +931,15 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     for (NSInteger i = 0; i < 3; i++) {
         if (![groups[i] count]) continue;
         NSNumber *closed = model[fields[i]];
-        [rows addObject:@{@"section":@(i),@"title":titles[i],@"closed":query.length ? @NO : closed}];
-        if (closed.boolValue && !query.length) continue;
+        BOOL collapsed = closed.boolValue && !query.length;
+        NSString *title = titles[i];
+        if (collapsed) {
+            NSUInteger unread = 0;
+            for (NSDictionary *room in groups[i]) unread += [room[@"unread"] unsignedIntegerValue];
+            if (unread) title = [NSString stringWithFormat:@"%@ · %lu unread",title,(unsigned long)unread];
+        }
+        [rows addObject:@{@"section":@(i),@"title":title,@"closed":@(collapsed)}];
+        if (collapsed) continue;
         for (NSDictionary *room in groups[i]) {
             if ([room[@"index"] isEqual:model[@"selected_room"]]) selected = rows.count;
             [rows addObject:room];

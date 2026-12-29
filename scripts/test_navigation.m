@@ -477,8 +477,22 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
         NSView *cell = [list viewAtColumn:0 row:3 makeIfNecessary:YES];
         assert([cell.accessibilityLabel containsString:sample[2]] && [cell.accessibilityLabel containsString:@"3 unread"]);
     }
+    state[@"collapsed_chats"] = @YES;
+    for (NSNumber *count in @[@3,@0]) {
+        NSMutableDictionary *activity = [roomsWithActivity[1] mutableCopy];
+        activity[@"unread"] = count;
+        roomsWithActivity[1] = activity;
+        state[@"rooms"] = [roomsWithActivity copy];
+        present(app,state);
+        NSButton *header = [list viewAtColumn:0 row:2 makeIfNecessary:YES];
+        assert([header.title isEqual:(count.integerValue ? @"Chats · 3 unread" : @"Chats")]);
+        assert([header.accessibilityLabel hasSuffix:@", collapsed"]);
+    }
+    state[@"collapsed_chats"] = @NO;
     state[@"rooms"] = originalRooms;
     present(app,state);
+    NSButton *expanded = [list viewAtColumn:0 row:2 makeIfNecessary:YES];
+    assert([expanded.accessibilityLabel isEqual:@"Chats, expanded"]);
     NSScroller *bar = list.enclosingScrollView.verticalScroller;
     NSRect track = [bar convertRect:bar.bounds toView:app.sidebar];
     assert(NSMaxY(track) <= NSMinY(nav.frame) && NSMinY(nav.frame)-NSMaxY(track) <= OTEdgeFade);
