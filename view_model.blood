@@ -8,6 +8,7 @@ struct RoomRow {
     topic: str
     initials: str
     preview: str
+    typing_who: str = ""
     last_arrival_ms: i64
     unread: u64
     pinned: bool
@@ -349,6 +350,7 @@ priv fn populate_rooms(mut model: DesktopView, s: State) {
             topic: r.topic.clone()
             initials: r.initials.clone()
             preview: r.preview.clone()
+            typing_who: r.typing_who.clone()
             last_arrival_ms: r.last_arrival_ms
             unread: r.unread
             pinned: r.pinned

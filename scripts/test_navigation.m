@@ -464,6 +464,21 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
     NSView *nav = chats.superview;
     NSTableView *list = control(app.sidebar,NSTableView.class,@"Conversations");
     assert(list && list.enclosingScrollView.contentInsets.bottom >= NSHeight(nav.frame)+OTTabInset);
+    NSArray *originalRooms = state[@"rooms"];
+    NSMutableArray *roomsWithActivity = [originalRooms mutableCopy];
+    for (NSArray *sample in @[@[@"Jordan Lee",@NO,@"Typing…"], @[@"Avery",@NO,@"Avery is typing…"],
+                              @[@"Avery",@YES,@"Draft"], @[@"",@NO,@"Ready"]]) {
+        NSMutableDictionary *activity = [room(1,@"Jordan Lee",@"JL",@"Ready") mutableCopy];
+        activity[@"typing_who"] = sample[0];
+        activity[@"draft"] = sample[1];
+        roomsWithActivity[1] = activity;
+        state[@"rooms"] = [roomsWithActivity copy];
+        present(app,state);
+        NSView *cell = [list viewAtColumn:0 row:3 makeIfNecessary:YES];
+        assert([cell.accessibilityLabel containsString:sample[2]] && [cell.accessibilityLabel containsString:@"3 unread"]);
+    }
+    state[@"rooms"] = originalRooms;
+    present(app,state);
     NSScroller *bar = list.enclosingScrollView.verticalScroller;
     NSRect track = [bar convertRect:bar.bounds toView:app.sidebar];
     assert(NSMaxY(track) <= NSMinY(nav.frame) && NSMinY(nav.frame)-NSMaxY(track) <= OTEdgeFade);

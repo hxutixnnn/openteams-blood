@@ -140,7 +140,7 @@
 @property NSImageView *mute;
 @property NSTextField *name, *detail, *time;
 @property OTUnreadBadge *badge;
-@property BOOL unread, draft, muted, hideSeparator;
+@property BOOL unread, draft, typing, muted, hideSeparator;
 @end
 
 static NSTextField *line(CGFloat size, NSFontWeight weight) {
@@ -182,6 +182,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     _time.textColor = selected ? [NSColor.whiteColor colorWithAlphaComponent:.88] : strongUnread ? OTColor(0x3647B8,0xC9D2FF) : OTSecondary();
     _detail.textColor = selected ? [NSColor.whiteColor colorWithAlphaComponent:.90]
         : _draft ? NSColor.systemRedColor
+        : _typing ? OTAccent()
         : strongUnread ? OTColor(0x1E2536,0xE2E7F5)
         : _muted ? [OTSecondary() colorWithAlphaComponent:0.72] : OTSecondary();
     self.needsDisplay = YES;
@@ -222,7 +223,11 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
             timeStyle:today ? NSDateFormatterShortStyle : NSDateFormatterNoStyle];
     }
     NSString *preview = [room[@"preview"] length] ? room[@"preview"] : room[@"topic"];
-    _detail.stringValue = _draft ? @"Draft" : OTStripMarkdownSummary(preview);
+    NSString *who = room[@"typing_who"];
+    _typing = !_draft && who.length > 0;
+    _detail.stringValue = _draft ? @"Draft" : _typing
+        ? ([who isEqualToString:title] ? @"Typing…" : [NSString stringWithFormat:@"%@ is typing…",who])
+        : OTStripMarkdownSummary(preview);
     NSInteger count = [room[@"unread"] integerValue];
     _unread = count > 0;
     _badge.countText = count ? [room[@"unread"] stringValue] : @"";

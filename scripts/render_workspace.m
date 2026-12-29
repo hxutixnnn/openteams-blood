@@ -53,7 +53,7 @@ static NSMutableDictionary *workspace(void) {
         @"rooms":@[
             room(0,@"Design review",@"DR",@"Let’s go with the second one.",25,@{@"pinned":@YES}),
             room(1,@"Jordan Lee",@"JL",@"The slides are ready.",20,@{@"availability":@"Available",@"unread":@3}),
-            room(2,@"Morgan Chen",@"MC",@"See you at ten.",15,@{@"availability":@"Busy"}),
+            room(2,@"Morgan Chen",@"MC",@"See you at ten.",15,@{@"availability":@"Busy",@"typing_who":@"Morgan Chen"}),
             room(3,@"Planning",@"PL",@"I moved the review to Friday.",10,@{@"muted":@YES}),
             room(4,@"Mac client",@"MC",@"New build available",5,@{@"channel":@YES,@"unread":@6}),
             room(5,@"Announcements",@"AN",@"Welcome to the team!",0,@{@"channel":@YES})
