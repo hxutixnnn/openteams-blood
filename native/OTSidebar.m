@@ -590,6 +590,8 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 @property NSTextField *empty;
 @property NSButton *clear;
 @property NSArray *rows;
+@property NSArray *filteredRooms;
+@property NSNumber *selectedRoomIndex;
 @property BOOL applying;
 @end
 
@@ -778,9 +780,14 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
 }
 - (NSNumber *)roomForCommand:(NSString *)command index:(NSInteger)index {
     NSArray *matches = _page.hidden ? nil : _page.matchingChats;
-    NSArray *rows = matches ?: _rows;
+    BOOL unreadOnly = [command isEqual:@"StepUnread"];
+    NSArray *rows = matches ?: (unreadOnly ? _filteredRooms : _rows);
     NSInteger count = rows.count, selected = _list.selectedRow;
-    if (matches) {
+    if (unreadOnly) {
+        selected = -1;
+        for (NSInteger i = 0; i < count; i++)
+            if ([rows[i][@"index"] isEqual:_selectedRoomIndex]) { selected = i; break; }
+    } else if (matches) {
         selected = -1;
         NSNumber *current = _list.selectedRow >= 0 && _list.selectedRow < (NSInteger)_rows.count
             ? _rows[_list.selectedRow][@"id"] : nil;
@@ -795,7 +802,7 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
     if (selected < 0 && direction < 0) selected = 0;
     for (NSInteger step=1; step<=count; step++) {
         NSDictionary *item = rows[(count+selected+direction*step)%count];
-        if (item[@"id"] && (![command isEqual:@"StepUnread"] || [item[@"unread"] integerValue]>0)) return item[@"id"];
+        if (item[@"id"] && (!unreadOnly || [item[@"unread"] integerValue]>0)) return item[@"id"];
     }
     return nil;
 }
@@ -924,6 +931,8 @@ static NSTextField *line(CGFloat size, NSFontWeight weight) {
             ![room[@"preview"] localizedCaseInsensitiveContainsString:query]) continue;
         [groups[[room[@"pinned"] boolValue] ? 0 : channel ? 2 : 1] addObject:room];
     }
+    _filteredRooms = [[groups[0] arrayByAddingObjectsFromArray:groups[1]] arrayByAddingObjectsFromArray:groups[2]];
+    _selectedRoomIndex = model[@"selected_room"];
     NSArray *titles = @[@"Pinned",@"Chats",@"Channels"];
     NSArray *fields = @[@"collapsed_pinned",@"collapsed_chats",@"collapsed_channels"];
     NSMutableArray *rows = [NSMutableArray array];

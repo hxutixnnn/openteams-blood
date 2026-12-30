@@ -487,6 +487,10 @@ static void checkNavigation(OTApp *app, NSMutableDictionary *state) {
         NSButton *header = [list viewAtColumn:0 row:2 makeIfNecessary:YES];
         assert([header.title isEqual:(count.integerValue ? @"Chats · 3 unread" : @"Chats")]);
         assert([header.accessibilityLabel hasSuffix:@", collapsed"]);
+        for (NSInteger direction = 0; direction <= 1; direction++) {
+            NSNumber *hidden = [app.sidebar roomForCommand:@"StepUnread" index:direction];
+            assert(count.integerValue ? [hidden isEqual:@2] : !hidden);
+        }
         state[@"filter_tab"] = @1;
         present(app,state);
         assert(list.numberOfRows == (count.integerValue ? 1 : 0));
