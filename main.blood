@@ -3717,7 +3717,7 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, Desktop, auth.MacNative } {
+    provide { std.sys.Host, Desktop, auth.MacNative, ui.WindowHost } {
         let args = std.os.args()
         if args.len() >= 1 && args[0] == "--verify-live-auth" {
             return auth.run_live_verify()
@@ -3826,7 +3826,10 @@ pub fn main() -> u8 {
                 }
             }
         }
-        run_window(move state, start_live)
+        for arg in args {
+            if arg == "--appkit" || arg == "--headless-render" { return run_window(move state, start_live) }
+        }
+        run_pora(move state, start_live)
     }
 }
 

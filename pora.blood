@@ -1,0 +1,196 @@
+namespace openteams_blood
+
+enum Intent { Action(Msg), Wake }
+
+struct WorkspaceUI {
+    state: State
+    timers: Timers = Timers {}
+    waking: bool = false
+    theme: poraui.theme.Theme
+}
+
+fn appearance(dark: bool) -> poraui.theme.Theme {
+    poraui.theme.Theme.skin(if dark { .Dark } else { .Light }, .Poracode)
+}
+
+fn run_pora(move s: State, live: bool) -> u8 needs { ui.WindowHost, Desktop, auth.MacNative, std.sys.Env, std.sys.Fs } {
+    let theme = appearance(s.dark_mode)
+    let app = WorkspaceUI { state: move s, theme }
+    let r = ui.app.Runner.open<ui.app.Main, Intent>()
+    defer r.close()
+    let first = true
+    while !r.should_exit() {
+        r.sh.clear()
+        r.sh.window(ui.app.MAIN, "OpenTeams", 1120.0, 760.0)
+        r.reconcile_windows()
+        if first {
+            if !r.is_open(ui.app.MAIN) { return 2u8 }
+            first = false
+            if live {
+                let _sent = r.send(mut app, ui.app.MAIN, Intent.Action(.SignIn)) { mut model, move event, mut sink => dispatch(mut model, move event, mut sink) }
+            }
+        }
+        let pump = r.begin_pre_shell()
+        loop {
+            match move pump {
+                .Done => {
+                    if r.is_post_route() { break }
+                    if r.check_quit_after_step() { return 0u8 }
+                    r.reconcile_wakes()
+                    r.begin_post_route()
+                    pump = r.poll_and_begin_route()
+                }
+                .Draw { slot } => {
+                    let leased = r.take_slot(slot)
+                    if move leased is .Some(lw) {
+                        defer r.restore_slot(slot, move lw)
+                        paint(app, mut lw.session.scene.draft)
+                    }
+                    pump = r.after_draw()
+                }
+                .On { slot, msg } => {
+                    let sink = r.begin_on_any(slot)
+                    dispatch(mut app, move msg, mut sink)
+                    pump = r.end_on_any(slot, move sink)
+                }
+                .ShellChange { .. } => pump = .Done
+            }
+        }
+    }
+    0u8
+}
+
+fn dispatch(mut app: WorkspaceUI, move intent: Intent, mut cmds: ui.Cmds<Intent>) needs { Desktop, auth.MacNative, std.sys.Env, std.sys.Fs } {
+    // Take ownership while the reducer consumes and returns the timer queue.
+    {
+        let timers = std.mem.replace(mut app.timers, Timers {})
+        timers.now = Desktop.now_ms()
+        let dark = app.state.dark_mode
+        match move intent {
+            .Wake => app.waking = false
+            .Action(msg) => {
+                if msg is .SignOut { timers = Timers { now: timers.now } }
+                timers = on(mut app.state, move msg, move timers)
+            }
+        }
+        for _i in 0..32u64 {
+            let .Some(tick) = timers.due() else { break }
+            timers = on(mut app.state, move tick, move timers)
+        }
+        if dark != app.state.dark_mode { app.theme = appearance(app.state.dark_mode) }
+        if !app.waking && timers.wait_ms() != std.u64.MAX {
+            app.waking = true
+            cmds.after(std.time.Duration { ns: 50000000 }, .Wake)
+        }
+        app.timers = move timers
+    }
+}
+
+fn action(mut v: ui.View<Intent>, key: str, label: str, t: poraui.theme.Theme, move msg: Msg) {
+    poraui.button(mut v, key, label, t, poraui.Button { variant: .Secondary }, Intent.Action(move msg))
+}
+
+fn paint(app: WorkspaceUI, mut v: ui.View<Intent>) {
+    let t = app.theme
+    poraui.page(mut v, "page", t) { mut v =>
+        v.row("workspace", ui.Box { h: .Fill, gap: 20.0, pad: ui.Insets.all(20.0) }) { mut v =>
+            sidebar(app.state, mut v, t)
+            conversation(app.state, mut v, t)
+        }
+    }
+}
+
+fn sidebar(s: State, mut v: ui.View<Intent>, t: poraui.theme.Theme) {
+    v.col("sidebar", ui.Box { w: .Fixed(260.0), h: .Fill, gap: 12.0 }) { mut v =>
+        poraui.heading(mut v, "brand", "OpenTeams", t, .H2)
+        poraui.input(mut v, "find", "Find a conversation", s.search.value, t, poraui.Input {}) { move text => Intent.Action(.SearchChange(move text)) }
+        v.scroll("rooms", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+            let query = std.text.ascii_lower_str(s.search.value.trim())
+            for i in 0..s.rooms.len() {
+                let room = s.rooms[i]
+                if !query.is_empty() && !std.text.ascii_lower_str(room.title).contains(query) { continue }
+                v.col_ix(room.id, ui.Box {}) { mut v =>
+                    poraui.button(mut v, "select", room.title, t, poraui.Button { variant: if i == s.selected_room { .Primary } else { .Ghost } }, Intent.Action(.SelectRoom(room.id)))
+                    if room.unread > 0 { poraui.text(mut v, "unread", "Unread", t, poraui.Text {}) }
+                }
+            }
+        }
+        poraui.text(mut v, "account", s.auth_ctrl.account_label, t, poraui.Text {})
+        action(mut v, "theme", if s.dark_mode { "Light mode" } else { "Dark mode" }, t, .ToggleTheme)
+        if s.auth_ctrl.session is .Some(_) { action(mut v, "out", "Sign out", t, .SignOut) }
+    }
+}
+
+fn conversation(s: State, mut v: ui.View<Intent>, t: poraui.theme.Theme) {
+    v.col("conversation", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+        if s.selected_room >= s.rooms.len() {
+            poraui.heading(mut v, "welcome", "Your conversations", t, .H1)
+            poraui.text(mut v, "status", s.auth_ctrl.status_detail, t, poraui.Text {})
+            poraui.button(mut v, "login", "Sign in with Microsoft", t, poraui.Button {}, Intent.Action(.SignIn))
+        } else {
+            let room = s.rooms[s.selected_room]
+            poraui.heading(mut v, "title", room.title, t, .H2)
+            v.row("tools", ui.Box { gap: 8.0 }) { mut v =>
+                action(mut v, "read", "Mark read", t, .MarkRead(room.id))
+                action(mut v, "pin", "Toggle pin", t, .TogglePinRoom(room.id))
+                action(mut v, "mute", "Toggle mute", t, .ToggleMuteRoom(room.id))
+            }
+            v.scroll("history", ui.Box { h: .Fill, gap: 16.0 }) { mut v =>
+                for m in room.messages {
+                    v.col_ix(m.id, ui.Box { gap: 6.0 }) { mut v =>
+                        poraui.heading(mut v, "sender", m.sender, t, .H5)
+                        poraui.text(mut v, "time", m.time, t, poraui.Text {})
+                        poraui.text(mut v, "body", if m.deleted { "Message deleted" } else { m.body }, t, poraui.Text {})
+                        if !m.deleted {
+                            v.row("actions", ui.Box { gap: 6.0 }) { mut v =>
+                                action(mut v, "thread", "Replies", t, .OpenThread(m.id))
+                                action(mut v, "save", if m.saved { "Unsave" } else { "Save" }, t, .ToggleSaveMessage(m.id))
+                                if m.from_me { action(mut v, "edit", "Edit", t, .StartEdit(m.id)) }
+                            }
+                        }
+                        if s.open_thread_msg_id == .Some(m.id) {
+                            for reply in m.replies {
+                                v.col_ix(reply.id, ui.Box { pad: ui.Insets.all(8.0) }) { mut v =>
+                                    poraui.heading(mut v, "author", reply.sender, t, .H6)
+                                    poraui.text(mut v, "reply", reply.body, t, poraui.Text {})
+                                }
+                            }
+                            poraui.input(mut v, "response", "Write a reply", s.thread_composer.value, t, poraui.Input {}) { move text => Intent.Action(.ThreadComposerChange(move text)) }
+                            action(mut v, "submit", "Reply", t, .SendThreadReply)
+                            action(mut v, "close", "Close replies", t, .CloseThread)
+                        }
+                    }
+                }
+            }
+            if s.editing_msg_id is .Some(_) {
+                poraui.input(mut v, "edit", "Edit message", s.edit_field.value, t, poraui.Input {}) { move text => Intent.Action(.EditFieldChange(move text)) }
+                action(mut v, "commit", "Save changes", t, .CommitEdit)
+                action(mut v, "cancel", "Cancel", t, .CancelEdit)
+            } else {
+                poraui.input(mut v, "draft", "Write a message", s.composer.value, t, poraui.Input {}) { move text => Intent.Action(.ComposerChange(move text)) }
+                poraui.button(mut v, "send", "Send", t, poraui.Button {}, Intent.Action(.SendMessage))
+            }
+        }
+    }
+}
+
+
+test "Pora intents preserve drafts across room selection during recovery" {
+    provide { std.sys.Host, Desktop, auth.MacNative } {
+        let s = empty_state()
+        s.auth_ctrl.tier = .Offline
+        for id in 1u64..3u64 {
+            s.rooms.push(teams.Room { id, remote_id: "room-${id}", title: "Room", initials: "R", topic: "", kind: .Direct, avatar_rgb: 0, unread: 1, messages: Vec.new<teams.Message>(), preview: "" })
+        }
+        let app = WorkspaceUI { state: move s, theme: appearance(false) }
+        let sink = ui.Cmds.new<Intent>()
+        dispatch(mut app, .Action(.SearchChange("Room")), mut sink)
+        assert app.state.search.value == "Room"
+        dispatch(mut app, .Action(.ComposerChange("first")), mut sink)
+        dispatch(mut app, .Action(.SelectRoom(2)), mut sink)
+        assert app.state.selected_room == 1 && app.state.composer.value.is_empty()
+        dispatch(mut app, .Action(.SelectRoom(1)), mut sink)
+        dispatch(mut app, .Action(.SendMessage), mut sink)
+        assert app.state.composer.value == "first" && !app.state.outbox.has_pending()
+    }
+}
