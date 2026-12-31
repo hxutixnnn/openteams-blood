@@ -117,6 +117,7 @@ enum Msg {
     CloseFilePreview
     PickFile
     AttachFile(str)
+    DismissBanner
 }
 
 struct ReplyDraft {
@@ -1318,7 +1319,8 @@ fn local_during_recovery(msg: Msg) -> bool {
     msg is .ShowConversation || msg is .ToggleInfoPanel || msg is .ToggleStatusPanel ||
     msg is .OpenThread(_) || msg is .CloseThread || msg is .SetThreadReplyTarget(_) ||
     msg is .ComposerChange(_) || msg is .EditFieldChange(_) || msg is .ThreadComposerChange(_) ||
-    msg is .CopyText(_) || msg is .CopyMsgLink(_) || msg is .EscapeKey || msg is .CancelEdit
+    msg is .CopyText(_) || msg is .CopyMsgLink(_) || msg is .EscapeKey || msg is .CancelEdit ||
+    msg is .DismissBanner
 }
 
 fn reset_workspace(mut s: State) {
@@ -3446,6 +3448,9 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                 s.edit_field.set("")
             }
         }
+        .DismissBanner => {
+            s.status_banner = ""
+        }
         .SignIn => {
             if s.auth_ctrl.tier == .Offline {
                 let ms = s.auth_ctrl.open_signin()
@@ -3717,7 +3722,7 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, Desktop, auth.MacNative } {
+    provide { std.sys.Host, Desktop, auth.MacNative, ui.WindowHost } {
         let args = std.os.args()
         if args.len() >= 1 && args[0] == "--verify-live-auth" {
             return auth.run_live_verify()
@@ -3826,7 +3831,10 @@ pub fn main() -> u8 {
                 }
             }
         }
-        run_window(move state, start_live)
+        for arg in args {
+            if arg == "--appkit" || arg == "--headless-render" { return run_window(move state, start_live) }
+        }
+        run_pora(move state, start_live)
     }
 }
 

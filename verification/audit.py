@@ -49,6 +49,9 @@ def prepare(path):
     (path / "src").mkdir()
     for pattern in ("*.blood", "src/*.blood"):
         for file in ROOT.glob(pattern):
+            # The offline probe replaces main and has no window host dependencies.
+            if file.name == "pora.blood":
+                continue
             shutil.copyfile(file, path / file.relative_to(ROOT))
     (path / "package.blood").write_text("""Package {
         name: "openteams_blood"

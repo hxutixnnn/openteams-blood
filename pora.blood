@@ -1,0 +1,701 @@
+namespace openteams_blood
+
+// The PoraUI conversation window over the shared reducer.
+// Widgets emit Intent.Action into the existing Msg pipeline; Wake only lets timers run
+// while the user is idle, so token refresh, sync and delivery stay on schedule.
+
+enum Intent { Action(Msg), Wake }
+
+struct WorkspaceUI {
+    state: State
+    timers: Timers = Timers {}
+    waking: bool = false
+    theme: poraui.theme.Theme
+}
+
+fn appearance(dark: bool) -> poraui.theme.Theme {
+    poraui.theme.Theme.skin(if dark { .Dark } else { .Light }, .Poracode)
+}
+
+fn run_pora(move s: State, live: bool) -> u8 needs { ui.WindowHost, Desktop, auth.MacNative, std.sys.Env, std.sys.Fs } {
+    let theme = appearance(s.dark_mode)
+    let app = WorkspaceUI { state: move s, theme }
+    let r = ui.app.Runner.open<ui.app.Main, Intent>()
+    defer r.close()
+    let first = true
+    while !r.should_exit() {
+        r.sh.clear()
+        r.sh.window(ui.app.MAIN, "OpenTeams", 1120.0, 760.0)
+        r.reconcile_windows()
+        if first {
+            if !r.is_open(ui.app.MAIN) { return 2u8 }
+            first = false
+            if live {
+                let _sent = r.send(mut app, ui.app.MAIN, Intent.Action(.SignIn)) { mut model, move event, mut sink => dispatch(mut model, move event, mut sink) }
+            }
+        }
+        let pump = r.begin_pre_shell()
+        loop {
+            match move pump {
+                .Done => {
+                    if r.is_post_route() { break }
+                    if r.check_quit_after_step() { return 0u8 }
+                    r.reconcile_wakes()
+                    r.begin_post_route()
+                    pump = r.poll_and_begin_route()
+                }
+                .Draw { slot } => {
+                    let leased = r.take_slot(slot)
+                    if move leased is .Some(lw) {
+                        defer r.restore_slot(slot, move lw)
+                        paint(app, mut lw.session.scene.draft)
+                    }
+                    pump = r.after_draw()
+                }
+                .On { slot, msg } => {
+                    let sink = r.begin_on_any(slot)
+                    dispatch(mut app, move msg, mut sink)
+                    pump = r.end_on_any(slot, move sink)
+                }
+                .ShellChange { .. } => pump = .Done
+            }
+        }
+    }
+    0u8
+}
+
+fn dispatch(mut app: WorkspaceUI, move intent: Intent, mut cmds: ui.Cmds<Intent>) needs { Desktop, auth.MacNative, std.sys.Env, std.sys.Fs } {
+    // Take ownership while the reducer consumes and returns the timer queue.
+    {
+        let timers = std.mem.replace(mut app.timers, Timers {})
+        timers.now = Desktop.now_ms()
+        let dark = app.state.dark_mode
+        match move intent {
+            .Wake => app.waking = false
+            .Action(msg) => {
+                if msg is .SignOut { timers = Timers { now: timers.now } }
+                timers = on(mut app.state, move msg, move timers)
+            }
+        }
+        for _i in 0..32u64 {
+            let .Some(tick) = timers.due() else { break }
+            timers = on(mut app.state, move tick, move timers)
+        }
+        if dark != app.state.dark_mode { app.theme = appearance(app.state.dark_mode) }
+        if !app.waking && timers.wait_ms() != std.u64.MAX {
+            app.waking = true
+            cmds.after(std.time.Duration { ns: 50000000 }, .Wake)
+        }
+        app.timers = move timers
+    }
+}
+
+fn account_name(s: State) -> str {
+    let label = s.auth_ctrl.account_label.trim()
+    if label.is_empty() || label == "Not signed in" { return "OpenTeams" }
+    label
+}
+
+fn room_visible(s: State, room: teams.Room) -> bool {
+    let query = std.text.ascii_lower_str(s.search.value.trim())
+    if !query.is_empty() {
+        if !std.text.ascii_lower_str(room.title).contains(query) &&
+            !std.text.ascii_lower_str(room.preview).contains(query) &&
+            !std.text.ascii_lower_str(room.topic).contains(query) { return false }
+    }
+    if s.filter_tab == 1u64 { return room.unread > 0 }
+    if s.filter_tab == 2u64 { return room.kind == .Direct }
+    if s.filter_tab == 3u64 { return room.kind == .Channel }
+    true
+}
+
+fn count_visible(s: State) -> u64 {
+    let n = 0u64
+    for i in 0..s.rooms.len() {
+        if room_visible(s, s.rooms[i]) { n += 1u64 }
+    }
+    n
+}
+
+fn delivery_label(state: u8) -> str {
+    if state == 2u8 { return "Failed" }
+    if state == 1u8 { return "Sending" }
+    "Sent"
+}
+
+fn delivery_color(state: u8) -> poraui.core.Color {
+    if state == 2u8 { return .Danger }
+    if state == 1u8 { return .Warning }
+    .Success
+}
+
+fn lookup_problem(s: State) -> str {
+    match s.lookup_feedback {
+        .Problem(text) => text.clone()
+        _ => ""
+    }
+}
+
+fn paint(app: WorkspaceUI, mut v: ui.View<Intent>) {
+    let t = app.theme
+    poraui.page(mut v, "page", t) { mut v =>
+        v.col("shell", ui.Box { w: .Fill, h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            top_bar(app.state, mut v, t)
+            poraui.separator(mut v, "bar-rule", .Horizontal, t)
+            v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }) { mut v =>
+                sidebar(app.state, mut v, t)
+                conversation(app.state, mut v, t)
+            }
+        }
+        overlays(app.state, mut v, t)
+    }
+}
+
+fn top_bar(s: State, mut v: ui.View<Intent>, t: poraui.theme.Theme) {
+    v.row("top", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+        poraui.avatar(mut v, "me", account_name(s), t, poraui.Avatar { size: 30.0, color: .Accent })
+        v.col("who", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+            poraui.heading(mut v, "brand", "OpenTeams", t, .H4)
+            poraui.text(mut v, "detail", s.auth_ctrl.status_detail, t, poraui.Text { muted: true })
+        }
+        poraui.badge(mut v, "link", if s.rt_connected { "Live" } else { "Idle" }, t, if s.rt_connected { .Success } else { .Warning }, { mut _v => })
+        v.col("grow", ui.Box { w: .Fill, h: .Hug }) { mut _v => }
+        poraui.kbd(mut v, "kbd-search", "⌘K", t)
+        poraui.toolbar(mut v, "tools", "Workspace actions", t) { mut v =>
+            poraui.toggle_button(mut v, "theme", if s.dark_mode { "Dark" } else { "Light" }, s.dark_mode, t, poraui.Button { variant: .Ghost, icon: .Some(if s.dark_mode { .Moon } else { .Sun }) }, Intent.Action(.ToggleTheme))
+            poraui.button(mut v, "refresh", "Refresh", t, poraui.Button { variant: .Ghost, icon: .Some(.RefreshCw) }, Intent.Action(.RefreshSession))
+            poraui.toggle_button(mut v, "side", "Sidebar", s.sidebar_visible, t, poraui.Button { variant: .Ghost, icon: .Some(.Users) }, Intent.Action(.ToggleSidebar))
+            if s.auth_ctrl.session is .Some(_) {
+                poraui.button(mut v, "out", "Sign out", t, poraui.Button { variant: .Ghost }, Intent.Action(.SignOut))
+            } else {
+                poraui.button(mut v, "in", "Sign in", t, poraui.Button { icon: .Some(.User) }, Intent.Action(.SignIn))
+            }
+        }
+    }
+}
+
+fn sidebar(s: State, mut v: ui.View<Intent>, t: poraui.theme.Theme) {
+    v.col("sidebar", ui.Box { w: .Fixed(320.0), h: .Fill, gap: 10.0 }) { mut v =>
+        poraui.search_field(mut v, "find", "Search chats, channels, people", s.search.value, t, poraui.Input { icon: .Some(.Search) }) { move q => Intent.Action(.SearchChange(move q)) }
+        poraui.tabs(mut v, "filters", [
+            poraui.Item { key: "all", label: "All" }
+            poraui.Item { key: "unread", label: "Unread" }
+            poraui.Item { key: "chats", label: "Chats" }
+            poraui.Item { key: "channels", label: "Channels" }
+        ], s.filter_tab, t, poraui.Tabs { size: .Sm }, { nav => Intent.Action(.SetFilter(nav.index)) })
+        if !s.cache_hydrated && s.rooms.len() == 0 {
+            v.col("loading", ui.Box { gap: 8.0 }) { mut v =>
+                poraui.skeleton(mut v, "sk1", t, 260.0, 18.0)
+                poraui.skeleton(mut v, "sk2", t, 210.0, 18.0)
+                poraui.skeleton(mut v, "sk3", t, 240.0, 18.0)
+            }
+        }
+        if count_visible(s) == 0 {
+            poraui.empty_state(mut v, "no-rooms", t, poraui.EmptyState {
+                title: if s.filter_tab == 1u64 { "Nothing unread" } else { "No conversations" }
+                description: if s.auth_ctrl.tier == .Live { "Nothing matches this filter yet." } else { "Sign in to load your Teams chats and channels." }
+                icon: .Some(.Inbox)
+            }, { mut v =>
+                if s.auth_ctrl.tier != .Live {
+                    poraui.button(mut v, "empty-in", "Sign in", t, poraui.Button { icon: .Some(.User) }, Intent.Action(.SignIn))
+                }
+            })
+        } else {
+            v.scroll("rooms", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+                for i in 0..s.rooms.len() {
+                    if !room_visible(s, s.rooms[i]) { continue }
+                    room_card(s, s.rooms[i], i == s.selected_room, mut v, t)
+                }
+            }
+        }
+        poraui.separator(mut v, "side-rule", .Horizontal, t)
+        v.row("side-foot", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            poraui.text(mut v, "count", "${s.rooms.len()} conversations", t, poraui.Text { muted: true })
+            v.col("grow2", ui.Box { w: .Fill, h: .Hug }) { mut _v => }
+            poraui.link(mut v, "open-search", "Search", .Accent, false, t, Intent.Action(.ToggleSearchPanel))
+        }
+    }
+}
+
+fn room_card(s: State, room: teams.Room, selected: bool, mut v: ui.View<Intent>, t: poraui.theme.Theme) {
+    poraui.card(mut v, "room-${room.id}", t, poraui.Card { level: if selected { .Default } else { .Secondary }, padding: 10.0, gap: 8.0 }, { mut v =>
+        v.row("head", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+            poraui.avatar(mut v, "av", room.initials, t, poraui.Avatar { size: 34.0, soft: !selected })
+            v.col("text", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                v.row("title-row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                    poraui.heading(mut v, "name", room.title, t, .H5)
+                    if room.unread > 0 {
+                        poraui.badge(mut v, "unread", "${room.unread}", t, .Accent, { mut _v => })
+                    }
+                }
+                poraui.text(mut v, "preview", if room.preview.is_empty() { room.topic } else { room.preview }, t, poraui.Text { muted: true })
+            }
+            if room.muted {
+                poraui.badge(mut v, "muted", "muted", t, .Default, { mut _v => })
+            }
+        }
+        v.row("meta", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            if !room.typing_who.is_empty() {
+                poraui.chip(mut v, "typing", "${room.typing_who} is typing", t, poraui.Chip { color: .Accent })
+            }
+            if !room.availability.is_empty() {
+                poraui.chip(mut v, "presence", room.availability, t, poraui.Chip {})
+            }
+            if room.pinned {
+                poraui.chip(mut v, "pin", "Pinned", t, poraui.Chip { icon: .Some(.Pin) })
+            }
+            if room.kind == .Channel {
+                poraui.chip(mut v, "kind", "Channel", t, poraui.Chip { icon: .Some(.Hash) })
+            }
+        }
+        poraui.button(mut v, "open", if selected { "Open" } else { "Select" }, t, poraui.Button { variant: if selected { .Primary } else { .Ghost }, edge: .Alone }, Intent.Action(.SelectRoom(room.id)))
+    })
+}
+
+fn conversation(s: State, mut v: ui.View<Intent>, t: poraui.theme.Theme) {
+    v.col("conversation", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+        if s.selected_room >= s.rooms.len() {
+            poraui.empty_state(mut v, "welcome", t, poraui.EmptyState {
+                title: "Welcome to OpenTeams"
+                description: s.auth_ctrl.status_detail.clone()
+                icon: .Some(.MessageSquare)
+                surface: .Secondary
+            }, { mut v =>
+                poraui.button(mut v, "welcome-in", "Sign in", t, poraui.Button { icon: .Some(.User) }, Intent.Action(.SignIn))
+            })
+        } else {
+            let room = s.rooms[s.selected_room]
+            chat_header(s, room, mut v, t)
+            message_area(s, room, mut v, t)
+            composer_area(s, room, mut v, t)
+        }
+    }
+}
+
+fn chat_header(s: State, room: teams.Room, mut v: ui.View<Intent>, t: poraui.theme.Theme) {
+    poraui.surface(mut v, "header", t, .Secondary, ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+            poraui.avatar(mut v, "av", room.initials, t, poraui.Avatar { size: 40.0 })
+            v.col("who", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                v.row("title-row", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                    poraui.heading(mut v, "title", room.title, t, .H3)
+                    if room.unread > 0 {
+                        poraui.badge(mut v, "new", "${room.unread} new", t, .Accent, { mut _v => })
+                    }
+                    if !room.status_note.is_empty() {
+                        poraui.chip(mut v, "note", room.status_note, t, poraui.Chip { icon: .Some(.Clock) })
+                    }
+                }
+                poraui.text(mut v, "topic", if room.topic.is_empty() { if room.kind == .Channel { "Channel" } else { "Direct message" } } else { room.topic }, t, poraui.Text { muted: true })
+            }
+            if s.auth_ctrl.tier != .Live {
+                poraui.spinner(mut v, "sync", "Syncing", t, .Warning, 16.0)
+            }
+            if s.pending_image_room is .Some(_) {
+                poraui.progress_bar(mut v, "upload", "Uploading", .None, t, poraui.Progress { width: 140.0, height: 6.0, show_value: false })
+            }
+        }
+        v.row("acts", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            poraui.button_group(mut v, "tools", .Horizontal) { mut v =>
+                poraui.toggle_button(mut v, "pin", "Pin", room.pinned, t, poraui.Button { variant: .Ghost, icon: .Some(.Pin) }, Intent.Action(.TogglePinRoom(room.id)))
+                poraui.toggle_button(mut v, "mute", "Mute", room.muted, t, poraui.Button { variant: .Ghost, icon: .Some(.BellOff) }, Intent.Action(.ToggleMuteRoom(room.id)))
+                poraui.toggle_button(mut v, "search", "Search", s.search_panel_open, t, poraui.Button { variant: .Ghost, icon: .Some(.Search) }, Intent.Action(.ToggleSearchPanel))
+                poraui.toggle_button(mut v, "saved", "Saved", s.saved_panel_open, t, poraui.Button { variant: .Ghost, icon: .Some(.Bookmark) }, Intent.Action(.ToggleSavedPanel))
+                poraui.toggle_button(mut v, "info", "Details", s.info_panel_open, t, poraui.Button { variant: .Ghost, icon: .Some(.Settings) }, Intent.Action(.ToggleInfoPanel))
+                poraui.toggle_button(mut v, "status", "Status", s.status_panel_open, t, poraui.Button { variant: .Ghost, icon: .Some(.CircleUser) }, Intent.Action(.ToggleStatusPanel))
+            }
+            v.col("grow", ui.Box { w: .Fill, h: .Hug }) { mut _v => }
+            poraui.button(mut v, "read", "Mark read", t, poraui.Button { variant: .Tertiary, icon: .Some(.Check) }, Intent.Action(.MarkRead(room.id)))
+            poraui.button(mut v, "all-read", "Mark all read", t, poraui.Button { variant: .Ghost }, Intent.Action(.MarkAllRead))
+        }
+    }
+}
+
+fn message_area(s: State, room: teams.Room, mut v: ui.View<Intent>, t: poraui.theme.Theme) {
+    v.scroll("history", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+        if room.messages.len() == 0 {
+            poraui.empty_state(mut v, "no-messages", t, poraui.EmptyState {
+                title: "No messages yet"
+                description: "Start the conversation from the composer below."
+                icon: .Some(.MessageCircle)
+            }, { mut _v => })
+        } else {
+            for m in room.messages {
+                message_card(s, m, mut v, t)
+            }
+        }
+    }
+}
+
+fn message_card(s: State, m: teams.Message, mut v: ui.View<Intent>, t: poraui.theme.Theme) {
+    poraui.card(mut v, "msg-${m.id}", t, poraui.Card { level: if m.from_me { .Tertiary } else { .Secondary }, padding: 12.0, gap: 8.0 }, { mut v =>
+        v.row("head", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+            poraui.avatar(mut v, "av", m.initials, t, poraui.Avatar { size: 30.0, color: if m.from_me { .Accent } else { .Default }, soft: true })
+            v.col("who", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                v.row("who-row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                    poraui.heading(mut v, "sender", m.sender, t, .H6)
+                    poraui.text(mut v, "time", m.time, t, poraui.Text { muted: true })
+                    if m.edited {
+                        poraui.badge(mut v, "edited", "edited", t, .Default, { mut _v => })
+                    }
+                    if m.importance > 0u8 {
+                        poraui.badge(mut v, "importance", if m.importance > 1u8 { "Urgent" } else { "Important" }, t, .Danger, { mut _v => })
+                    }
+                    if m.pinned {
+                        poraui.badge(mut v, "pinned", "pinned", t, .Accent, { mut _v => })
+                    }
+                    if m.saved {
+                        poraui.badge(mut v, "saved", "saved", t, .Success, { mut _v => })
+                    }
+                }
+                poraui.text(mut v, "body", if m.deleted { "This message was deleted." } else { m.body }, t, poraui.Text { size: 13.0, line_height: 18.0 })
+                if !m.translated_body.is_empty() {
+                    poraui.text(mut v, "translated", m.translated_body, t, poraui.Text { muted: true, size: 12.0 })
+                }
+            }
+            if m.from_me {
+                poraui.badge(mut v, "delivery", delivery_label(m.delivery_state), t, delivery_color(m.delivery_state), { mut _v => })
+            }
+        }
+        if m.attachments.len() > 0 || m.reactions.len() > 0 {
+            v.row("marks", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                for i in 0..m.attachments.len() {
+                    poraui.chip(mut v, "att-${i}", m.attachments[i], t, poraui.Chip { icon: .Some(.FileText) })
+                }
+                for i in 0..m.reactions.len() {
+                    poraui.chip(mut v, "reaction-${i}", "${m.reactions[i].key} ${m.reactions[i].count}", t, poraui.Chip { color: if m.reactions[i].by_me { .Accent } else { .Default } })
+                }
+            }
+        }
+        if !m.href.is_empty() {
+            poraui.link(mut v, "href", "Open the link in Teams", .Accent, false, t, Intent.Action(.OpenMsgUrl(m.href.clone())))
+        }
+        poraui.button_group(mut v, "actions", .Horizontal) { mut v =>
+            poraui.toggle_button(mut v, "save", "Save", m.saved, t, poraui.Button { variant: .Ghost, icon: .Some(.Bookmark) }, Intent.Action(.ToggleSaveMessage(m.id)))
+            poraui.toggle_button(mut v, "sticky", "Pin message", m.pinned, t, poraui.Button { variant: .Ghost, icon: .Some(.Pin) }, Intent.Action(.TogglePinMessage(m.id)))
+            if !m.deleted {
+                poraui.button(mut v, "copy", "Copy link", t, poraui.Button { variant: .Ghost }, Intent.Action(.CopyMsgLink(m.id)))
+                poraui.button(mut v, "quote", "Quote", t, poraui.Button { variant: .Ghost }, Intent.Action(.SetThreadReplyTarget(.Some(m.id))))
+                if m.translated_body.is_empty() {
+                    poraui.button(mut v, "translate", "Translate", t, poraui.Button { variant: .Ghost }, Intent.Action(.TranslateMsg(m.id)))
+                }
+                poraui.button(mut v, "reply", "Reply", t, poraui.Button { variant: .Ghost }, Intent.Action(.OpenThread(m.id)))
+            }
+            if m.from_me && !m.deleted {
+                poraui.button(mut v, "edit", "Edit", t, poraui.Button { variant: .Ghost }, Intent.Action(.StartEdit(m.id)))
+                poraui.button(mut v, "delete", "Delete", t, poraui.Button { variant: .Ghost }, Intent.Action(.DeleteMsg(m.id)))
+            }
+            if m.importance > 1u8 && !m.urgent_acked {
+                poraui.button(mut v, "ack", "Acknowledge", t, poraui.Button { variant: .DangerSoft }, Intent.Action(.AckUrgent(m.id)))
+            }
+        }
+        let expanded = s.open_thread_msg_id == .Some(m.id)
+        let title = if m.replies.len() == 0 { "Replies" } else { "${m.replies.len()} replies" }
+        let toggle = if expanded { Intent.Action(.CloseThread) } else { Intent.Action(.OpenThread(m.id)) }
+        poraui.disclosure(mut v, "thread", title, expanded, t, poraui.Disclosure { plain: true, height: if m.replies.len() == 0 { 64.0 } else { 96.0 } }, move toggle, { mut v =>
+            if m.replies.len() == 0 {
+                poraui.text(mut v, "none", "No replies yet. Open the thread to answer first.", t, poraui.Text { muted: true })
+            } else {
+                for reply in m.replies {
+                    v.row_ix(reply.id, ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                        poraui.avatar(mut v, "av", reply.initials, t, poraui.Avatar { size: 24.0, soft: true })
+                        v.col("reply", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                            poraui.text(mut v, "sender", "${reply.sender} · ${reply.time}", t, poraui.Text { size: 11.0, muted: true })
+                            poraui.text(mut v, "text", if reply.deleted { "This reply was deleted." } else { reply.body }, t, poraui.Text { size: 12.0 })
+                        }
+                        poraui.badge(mut v, "state", delivery_label(reply.delivery_state), t, delivery_color(reply.delivery_state), { mut _v => })
+                    }
+                }
+            }
+        })
+    })
+}
+
+fn composer_area(s: State, room: teams.Room, mut v: ui.View<Intent>, t: poraui.theme.Theme) {
+    poraui.card(mut v, "composer", t, poraui.Card { level: .Default, padding: 12.0, gap: 8.0 }, { mut v =>
+        if s.editing_msg_id is .Some(_) {
+            poraui.field(mut v, "edit-field", "Editing message", true, t) { mut v =>
+                poraui.input(mut v, "edit-input", "Edit message", s.edit_field.value, t, poraui.Input { icon: .Some(.Pencil) }) { move text => Intent.Action(.EditFieldChange(move text)) }
+            }
+            v.row("edit-actions", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                poraui.button(mut v, "commit", "Save changes", t, poraui.Button { icon: .Some(.Check) }, Intent.Action(.CommitEdit))
+                poraui.close_button(mut v, "cancel-edit", "Cancel edit", t, Intent.Action(.CancelEdit))
+            }
+        } else {
+            poraui.field(mut v, "compose-field", "Message to ${room.title}", false, t) { mut v =>
+                poraui.input_group(mut v, "draft", "Write a message", s.composer.value, poraui.Affixes { prefix: "", suffix: "" }, t, poraui.Input { icon: .Some(.MessageSquare) }) { move text => Intent.Action(.ComposerChange(move text)) }
+            }
+            v.row("compose-actions", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                poraui.toggle_button(mut v, "importance", if s.composer_importance > 1u8 { "Urgent" } else { "Important" }, s.composer_importance > 0u8, t, poraui.Button { variant: .Ghost, icon: .Some(.TriangleAlert) }, Intent.Action(.CycleImportance))
+                poraui.button(mut v, "attach", "Attach", t, poraui.Button { variant: .Secondary, icon: .Some(.FileUp) }, Intent.Action(.PickFile))
+                poraui.button(mut v, "image", "Image", t, poraui.Button { variant: .Ghost, icon: .Some(.Image) }, Intent.Action(.PickImage))
+                poraui.button(mut v, "gif", "GIF", t, poraui.Button { variant: .Ghost }, Intent.Action(.ToggleGifPanel))
+                v.col("grow", ui.Box { w: .Fill, h: .Hug }) { mut _v => }
+                poraui.kbd(mut v, "kbd-send", "⌘↵", t)
+                poraui.button(mut v, "send", "Send", t, poraui.Button { icon: .Some(.Send) }, Intent.Action(.SendMessage))
+            }
+        }
+    })
+}
+
+fn overlays(s: State, mut v: ui.View<Intent>, t: poraui.theme.Theme) {
+    if s.search_panel_open { search_drawer(s, mut v, t) }
+    if s.saved_panel_open { saved_drawer(s, mut v, t) }
+    if s.info_panel_open { info_drawer(s, mut v, t) }
+    if s.status_panel_open { status_drawer(s, mut v, t) }
+    if s.gif_panel_open { gif_drawer(s, mut v, t) }
+    if s.open_thread_msg_id is .Some(_) { thread_modal(s, mut v, t) }
+    if !s.status_banner.is_empty() {
+        poraui.toast(mut v, poraui.Toast { key: "banner", title: s.status_banner.clone(), detail: "Dismiss when ready.", color: .Warning }, t, Intent.Action(.DismissBanner))
+    }
+}
+
+fn search_drawer(s: State, mut v: ui.View<Intent>, t: poraui.theme.Theme) {
+    poraui.drawer(mut v, "search-drawer", "Search", .Right, t, poraui.Panel { width: 420.0, header_icon: .Some(.Search) }, Intent.Action(.ToggleSearchPanel)) { mut v =>
+        poraui.input(mut v, "query", "Search messages and people", s.server_search.value, t, poraui.Input { icon: .Some(.Search) }) { move text => Intent.Action(.ServerSearchChange(move text)) }
+        poraui.tabs(mut v, "scope", [
+            poraui.Item { key: "messages", label: "Messages" }
+            poraui.Item { key: "people", label: "People" }
+        ], s.search_tab, t, poraui.Tabs {}, { nav => Intent.Action(.SetSearchTab(nav.index)) })
+        v.row("run", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            poraui.button(mut v, "go", "Search", t, poraui.Button { icon: .Some(.Search) }, Intent.Action(.RunServerSearch))
+            poraui.text(mut v, "scope-hint", if s.search_tab == 1u64 { "Directory lookup" } else { "Message history" }, t, poraui.Text { muted: true })
+        }
+        let problem = lookup_problem(s)
+        if !problem.is_empty() {
+            poraui.alert(mut v, "problem", t, poraui.Alert { title: "Search problem", description: problem, color: .Danger }, .None)
+        }
+        if s.lookup_feedback is .Waiting {
+            poraui.spinner(mut v, "waiting", "Searching", t, .Accent, 18.0)
+        }
+        poraui.separator(mut v, "search-rule", .Horizontal, t)
+        if s.search_tab == 1u64 {
+            if s.people_hits.len() == 0 {
+                poraui.empty_state(mut v, "no-people", t, poraui.EmptyState { title: "No people found", description: "Search the directory by name or email.", icon: .Some(.Users) }, { mut _v => })
+            } else {
+                for p in s.people_hits {
+                    poraui.card(mut v, "person-${p.id}", t, poraui.Card { level: .Secondary, padding: 10.0 }, { mut v =>
+                        v.row("row", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+                            poraui.avatar(mut v, "av", p.name, t, poraui.Avatar { size: 30.0 })
+                            v.col("who", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                                poraui.heading(mut v, "name", p.name, t, .H6)
+                                poraui.text(mut v, "email", p.email, t, poraui.Text { muted: true })
+                            }
+                            poraui.button(mut v, "chat", "Chat", t, poraui.Button { variant: .Secondary, icon: .Some(.MessageSquare) }, Intent.Action(.StartChatWith(p.id.clone(), p.name.clone())))
+                        }
+                    })
+                }
+            }
+        } else {
+            if s.search_hits.len() == 0 {
+                poraui.empty_state(mut v, "no-hits", t, poraui.EmptyState { title: "No messages found", description: "Try a shorter phrase or another spelling.", icon: .Some(.Search) }, { mut _v => })
+            } else {
+                for h in s.search_hits {
+                    poraui.card(mut v, "hit-${h.id}", t, poraui.Card { level: .Secondary, padding: 10.0, gap: 6.0 }, { mut v =>
+                        v.row("row", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                            poraui.avatar(mut v, "av", h.sender, t, poraui.Avatar { size: 26.0, soft: true })
+                            v.col("who", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                                poraui.heading(mut v, "sender", h.sender, t, .H6)
+                                poraui.text(mut v, "title", h.title, t, poraui.Text { muted: true })
+                            }
+                            poraui.button(mut v, "jump", "Open", t, poraui.Button { variant: .Tertiary }, Intent.Action(.JumpToHit(h.chat.clone(), h.id.clone())))
+                        }
+                        poraui.text(mut v, "preview", h.preview, t, poraui.Text { size: 12.0 })
+                    })
+                }
+            }
+        }
+    }
+}
+
+fn saved_drawer(s: State, mut v: ui.View<Intent>, t: poraui.theme.Theme) {
+    poraui.drawer(mut v, "saved-drawer", "Saved", .Right, t, poraui.Panel { width: 420.0, header_icon: .Some(.Bookmark) }, Intent.Action(.ToggleSavedPanel)) { mut v =>
+        poraui.text(mut v, "count", "${s.saved_entries.len()} saved messages", t, poraui.Text { muted: true })
+        poraui.separator(mut v, "saved-rule", .Horizontal, t)
+        if s.saved_entries.len() == 0 {
+            poraui.empty_state(mut v, "no-saved", t, poraui.EmptyState { title: "Nothing saved", description: "Save a message to find it here later.", icon: .Some(.Bookmark) }, { mut _v => })
+        } else {
+            for e in s.saved_entries {
+                poraui.card(mut v, "saved-${e.message_id}", t, poraui.Card { level: .Secondary, padding: 10.0, gap: 6.0 }, { mut v =>
+                    poraui.heading(mut v, "title", e.title, t, .H6)
+                    poraui.text(mut v, "preview", e.preview, t, poraui.Text { size: 12.0, muted: true })
+                    v.row("foot", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                        poraui.text(mut v, "sender", e.sender, t, poraui.Text { muted: true })
+                        v.col("grow", ui.Box { w: .Fill, h: .Hug }) { mut _v => }
+                        poraui.button(mut v, "open", "Open", t, poraui.Button { variant: .Tertiary }, Intent.Action(.JumpToHit(e.chat_id.clone(), e.message_id.clone())))
+                    }
+                })
+            }
+        }
+    }
+}
+
+fn info_drawer(s: State, mut v: ui.View<Intent>, t: poraui.theme.Theme) {
+    poraui.drawer(mut v, "info-drawer", "Details", .Right, t, poraui.Panel { width: 400.0, header_icon: .Some(.Settings) }, Intent.Action(.ToggleInfoPanel)) { mut v =>
+        if s.selected_room >= s.rooms.len() {
+            poraui.empty_state(mut v, "no-room", t, poraui.EmptyState { title: "No conversation selected", description: "Pick a chat or channel first.", icon: .Some(.Inbox) }, { mut _v => })
+        } else {
+            let room = s.rooms[s.selected_room]
+            poraui.fieldset(mut v, "about", "About", t) { mut v =>
+                poraui.label(mut v, "room-title", room.title, false, t)
+                poraui.text(mut v, "room-topic", if room.topic.is_empty() { "No topic set." } else { room.topic }, t, poraui.Text { muted: true })
+                v.row("marks", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    poraui.badge(mut v, "kind", if room.kind == .Channel { "Channel" } else { "Chat" }, t, .Default, { mut _v => })
+                    poraui.badge(mut v, "unread", "${room.unread} unread", t, if room.unread > 0 { .Accent } else { .Default }, { mut _v => })
+                    if !room.availability.is_empty() {
+                        poraui.chip(mut v, "presence", room.availability, t, poraui.Chip {})
+                    }
+                }
+            }
+            poraui.fieldset(mut v, "prefs", "Notifications", t) { mut v =>
+                poraui.switch(mut v, "pin", "Pinned", room.pinned, t, poraui.Choice {}, Intent.Action(.TogglePinRoom(room.id)))
+                poraui.switch(mut v, "mute", "Muted", room.muted, t, poraui.Choice {}, Intent.Action(.ToggleMuteRoom(room.id)))
+            }
+            poraui.fieldset(mut v, "people", "People", t) { mut v =>
+                if room.member_names.len() == 0 {
+                    poraui.text(mut v, "nobody", "The member list has not loaded yet.", t, poraui.Text { muted: true })
+                } else {
+                    for i in 0..room.member_names.len() {
+                        v.row_ix(i, ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                            poraui.avatar(mut v, "av", room.member_names[i], t, poraui.Avatar { size: 26.0, soft: true })
+                            poraui.text(mut v, "name", room.member_names[i], t, poraui.Text {})
+                        }
+                    }
+                }
+            }
+            poraui.separator(mut v, "info-rule", .Horizontal, t)
+            v.row("manage", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                poraui.button(mut v, "schedule", "Scheduled", t, poraui.Button { variant: .Secondary, icon: .Some(.Clock) }, Intent.Action(.ToggleSchedulePanel))
+                poraui.button(mut v, "manage", "Manage", t, poraui.Button { variant: .Secondary, icon: .Some(.Settings) }, Intent.Action(.ToggleManagePanel))
+                poraui.button(mut v, "people-panel", "People", t, poraui.Button { variant: .Secondary, icon: .Some(.Users) }, Intent.Action(.TogglePeoplePanel))
+            }
+        }
+    }
+}
+
+fn status_drawer(s: State, mut v: ui.View<Intent>, t: poraui.theme.Theme) {
+    poraui.drawer(mut v, "status-drawer", "Status", .Right, t, poraui.Panel { width: 360.0, header_icon: .Some(.CircleUser) }, Intent.Action(.ToggleStatusPanel)) { mut v =>
+        poraui.label(mut v, "availability", "Availability", false, t)
+        v.row("avail", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            poraui.toggle_button(mut v, "available", "Available", s.own_availability == "Available", t, poraui.Button { variant: .Secondary }, Intent.Action(.SetOwnAvailability("Available")))
+            poraui.toggle_button(mut v, "busy", "Busy", s.own_availability == "Busy", t, poraui.Button { variant: .Secondary }, Intent.Action(.SetOwnAvailability("Busy")))
+            poraui.toggle_button(mut v, "away", "Away", s.own_availability == "Away", t, poraui.Button { variant: .Secondary }, Intent.Action(.SetOwnAvailability("Away")))
+        }
+        poraui.field(mut v, "note-field", "Status note", false, t) { mut v =>
+            poraui.input(mut v, "note", "What are you working on?", s.status_note_field.value, t, poraui.Input {}) { move text => Intent.Action(.StatusNoteChange(move text)) }
+        }
+        v.row("note-actions", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            poraui.button(mut v, "save-note", "Save note", t, poraui.Button { icon: .Some(.Check) }, Intent.Action(.SaveOwnStatusNote))
+            if !s.own_status_note.is_empty() {
+                poraui.text(mut v, "current", s.own_status_note, t, poraui.Text { muted: true })
+            }
+        }
+        poraui.separator(mut v, "status-rule", .Horizontal, t)
+        poraui.switch(mut v, "dark", "Dark appearance", s.dark_mode, t, poraui.Choice {}, Intent.Action(.ToggleTheme))
+        poraui.text(mut v, "tier", s.auth_ctrl.status_detail, t, poraui.Text { muted: true })
+        if s.auth_ctrl.tier != .Live {
+            poraui.alert(mut v, "signed-out", t, poraui.Alert { title: "Not connected", description: "Sign in to send, react and receive live updates.", color: .Warning }, .None)
+        }
+    }
+}
+
+fn gif_drawer(s: State, mut v: ui.View<Intent>, t: poraui.theme.Theme) {
+    poraui.drawer(mut v, "gif-drawer", "GIFs", .Right, t, poraui.Panel { width: 420.0 }, Intent.Action(.ToggleGifPanel)) { mut v =>
+        poraui.input(mut v, "gif-query", "Search GIFs", s.gif_query_field.value, t, poraui.Input { icon: .Some(.Image) }) { move text => Intent.Action(.GifQueryChange(move text)) }
+        v.row("gif-run", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            poraui.button(mut v, "gif-go", "Search", t, poraui.Button { icon: .Some(.Search) }, Intent.Action(.RunGifSearch))
+            if !s.gif_policy_label.is_empty() {
+                poraui.chip(mut v, "policy", s.gif_policy_label, t, poraui.Chip { color: .Warning })
+            }
+        }
+        if s.gif_results.len() == 0 {
+            poraui.empty_state(mut v, "no-gifs", t, poraui.EmptyState { title: "No GIFs yet", description: "Search for a reaction to send.", icon: .Some(.Image) }, { mut _v => })
+        } else {
+            for i in 0..s.gif_results.len() {
+                poraui.card(mut v, "gif-${i}", t, poraui.Card { level: .Secondary, padding: 10.0 }, { mut v =>
+                    v.row("row", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                        poraui.text(mut v, "title", s.gif_results[i].title, t, poraui.Text {})
+                        v.col("grow", ui.Box { w: .Fill, h: .Hug }) { mut _v => }
+                        poraui.button(mut v, "send", "Send", t, poraui.Button { variant: .Tertiary }, Intent.Action(.SendGif(i)))
+                    }
+                })
+            }
+        }
+    }
+}
+
+fn thread_modal(s: State, mut v: ui.View<Intent>, t: poraui.theme.Theme) {
+    poraui.modal(mut v, "thread-modal", "Thread", t, poraui.Panel { width: 560.0, header_icon: .Some(.MessageCircle) }, Intent.Action(.CloseThread)) { mut v =>
+        if s.selected_room >= s.rooms.len() {
+            poraui.text(mut v, "none", "No conversation selected.", t, poraui.Text { muted: true })
+        } else {
+            let room = s.rooms[s.selected_room]
+            let found = false
+            for m in room.messages {
+                if s.open_thread_msg_id == .Some(m.id) {
+                    found = true
+                    poraui.card(mut v, "root", t, poraui.Card { level: .Secondary, padding: 12.0, gap: 6.0 }, { mut v =>
+                        v.row("row", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                            poraui.avatar(mut v, "av", m.initials, t, poraui.Avatar { size: 28.0, soft: true })
+                            v.col("who", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                                poraui.heading(mut v, "sender", m.sender, t, .H6)
+                                poraui.text(mut v, "time", m.time, t, poraui.Text { muted: true })
+                            }
+                        }
+                        poraui.text(mut v, "body", m.body, t, poraui.Text { size: 13.0 })
+                    })
+                    poraui.separator(mut v, "modal-rule", .Horizontal, t)
+                    if m.replies.len() == 0 {
+                        poraui.empty_state(mut v, "no-replies", t, poraui.EmptyState { title: "No replies yet", description: "Write the first reply below.", icon: .Some(.MessageCircle) }, { mut _v => })
+                    } else {
+                        for reply in m.replies {
+                            poraui.card(mut v, "reply-${reply.id}", t, poraui.Card { level: .Default, padding: 10.0, gap: 4.0 }, { mut v =>
+                                v.row("row", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                                    poraui.avatar(mut v, "av", reply.initials, t, poraui.Avatar { size: 24.0, soft: true })
+                                    poraui.text(mut v, "sender", "${reply.sender} · ${reply.time}", t, poraui.Text { muted: true })
+                                    v.col("grow", ui.Box { w: .Fill, h: .Hug }) { mut _v => }
+                                    poraui.badge(mut v, "state", delivery_label(reply.delivery_state), t, delivery_color(reply.delivery_state), { mut _v => })
+                                }
+                                poraui.text(mut v, "text", if reply.deleted { "This reply was deleted." } else { reply.body }, t, poraui.Text { size: 13.0 })
+                            })
+                        }
+                    }
+                }
+            }
+            if !found {
+                poraui.text(mut v, "missing", "That message is no longer in this conversation.", t, poraui.Text { muted: true })
+            }
+            poraui.field(mut v, "reply-field", "Reply to the thread", false, t) { mut v =>
+                poraui.input(mut v, "reply-input", "Write a reply", s.thread_composer.value, t, poraui.Input { icon: .Some(.Send) }) { move text => Intent.Action(.ThreadComposerChange(move text)) }
+            }
+            v.row("modal-actions", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                poraui.button(mut v, "send-reply", "Reply", t, poraui.Button { icon: .Some(.Send) }, Intent.Action(.SendThreadReply))
+                poraui.close_button(mut v, "modal-close", "Close thread", t, Intent.Action(.CloseThread))
+            }
+        }
+    }
+}
+
+test "Pora intents preserve drafts across room selection during recovery" {
+    provide { std.sys.Host, Desktop, auth.MacNative } {
+        let s = empty_state()
+        s.auth_ctrl.tier = .Offline
+        for id in 1u64..3u64 {
+            s.rooms.push(teams.Room { id, remote_id: "room-${id}", title: "Room", initials: "R", topic: "", kind: .Direct, avatar_rgb: 0, unread: 1, messages: Vec.new<teams.Message>(), preview: "" })
+        }
+        let app = WorkspaceUI { state: move s, theme: appearance(false) }
+        let sink = ui.Cmds.new<Intent>()
+        dispatch(mut app, .Action(.SearchChange("Room")), mut sink)
+        assert app.state.search.value == "Room"
+        assert count_visible(app.state) == 2u64
+        dispatch(mut app, .Action(.SetFilter(1u64)), mut sink)
+        dispatch(mut app, .Action(.ComposerChange("first")), mut sink)
+        dispatch(mut app, .Action(.SelectRoom(2)), mut sink)
+        assert app.state.selected_room == 1 && app.state.composer.value.is_empty()
+        dispatch(mut app, .Action(.SelectRoom(1)), mut sink)
+        dispatch(mut app, .Action(.SendMessage), mut sink)
+        assert app.state.composer.value == "first" && !app.state.outbox.has_pending()
+        dispatch(mut app, .Action(.DismissBanner), mut sink)
+        assert app.state.status_banner.is_empty()
+    }
+}
