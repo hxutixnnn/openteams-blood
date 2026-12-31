@@ -117,6 +117,7 @@ enum Msg {
     CloseFilePreview
     PickFile
     AttachFile(str)
+    DismissBanner
 }
 
 struct ReplyDraft {
@@ -1318,7 +1319,8 @@ fn local_during_recovery(msg: Msg) -> bool {
     msg is .ShowConversation || msg is .ToggleInfoPanel || msg is .ToggleStatusPanel ||
     msg is .OpenThread(_) || msg is .CloseThread || msg is .SetThreadReplyTarget(_) ||
     msg is .ComposerChange(_) || msg is .EditFieldChange(_) || msg is .ThreadComposerChange(_) ||
-    msg is .CopyText(_) || msg is .CopyMsgLink(_) || msg is .EscapeKey || msg is .CancelEdit
+    msg is .CopyText(_) || msg is .CopyMsgLink(_) || msg is .EscapeKey || msg is .CancelEdit ||
+    msg is .DismissBanner
 }
 
 fn reset_workspace(mut s: State) {
@@ -3445,6 +3447,9 @@ fn handle(mut s: State, move msg: Msg, move cmds: Timers) -> Timers needs { auth
                 s.editing_msg_id = .None
                 s.edit_field.set("")
             }
+        }
+        .DismissBanner => {
+            s.status_banner = ""
         }
         .SignIn => {
             if s.auth_ctrl.tier == .Offline {
